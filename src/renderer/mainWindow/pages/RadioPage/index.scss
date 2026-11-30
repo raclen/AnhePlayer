@@ -423,6 +423,18 @@
             text-overflow: ellipsis;
             white-space: nowrap;
         }
+
+        &.p-radio-explorer__search-more {
+            align-items: center;
+            color: #38d6a2;
+            font-size: 13px;
+
+            &:disabled {
+                opacity: 0.65;
+                background: transparent;
+                cursor: default;
+            }
+        }
     }
 }
 

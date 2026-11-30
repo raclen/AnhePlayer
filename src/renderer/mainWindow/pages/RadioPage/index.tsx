@@ -139,10 +139,12 @@ export default function RadioPage() {
     const tuningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const { stations, facets, status, retry } = useRadioExplorer(filters);
-    const { results: searchResults, status: searchStatus } = useRadioSearch(
-        searchQuery,
-        searchOpen,
-    );
+    const {
+        results: searchResults,
+        status: searchStatus,
+        canLoadMore: canLoadMoreSearch,
+        loadMore: loadMoreSearch,
+    } = useRadioSearch(searchQuery, searchOpen);
 
     const allStations = useMemo(() => {
         if (
@@ -743,13 +745,7 @@ export default function RadioPage() {
                         <X size={15} />
                     </button>
                     {searchQuery.trim() && (
-                        <div className="p-radio-explorer__search-results">
-                            {searchStatus === RequestStatus.Pending && (
-                                <span>{t('common.loading')}…</span>
-                            )}
-                            {searchStatus === RequestStatus.Error && (
-                                <span>{t('status.load_error')}</span>
-                            )}
+                        <div key={searchQuery.trim()} className="p-radio-explorer__search-results">
                             {searchResults.map((station) => (
                                 <button
                                     type="button"
@@ -771,6 +767,29 @@ export default function RadioPage() {
                                     </span>
                                 </button>
                             ))}
+                            {searchStatus === RequestStatus.Pending && !canLoadMoreSearch && (
+                                <span role="status">{t('common.loading')}…</span>
+                            )}
+                            {searchStatus === RequestStatus.Error && (
+                                <span role="status">{t('status.load_error')}</span>
+                            )}
+                            {searchStatus === RequestStatus.Done &&
+                                searchResults.length === 0 &&
+                                !canLoadMoreSearch && <span role="status">{t('radio.empty')}</span>}
+                            {canLoadMoreSearch && (
+                                <button
+                                    className="p-radio-explorer__search-more"
+                                    type="button"
+                                    onClick={loadMoreSearch}
+                                    disabled={searchStatus === RequestStatus.Pending}
+                                >
+                                    {searchStatus === RequestStatus.Pending
+                                        ? `${t('common.loading')}…`
+                                        : searchStatus === RequestStatus.Error
+                                          ? t('common.retry')
+                                          : t('radio.search_more')}
+                                </button>
+                            )}
                         </div>
                     )}
                 </section>

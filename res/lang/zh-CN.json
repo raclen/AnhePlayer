@@ -114,6 +114,7 @@
         "description": "发现并收听来自世界各地的直播广播。",
         "search_placeholder": "搜索电台名称...",
         "search_station": "搜索电台",
+        "search_more": "加载更多电台",
         "view_mode": "电台探索视图",
         "globe": "地球",
         "genre_nebula": "流派星云",

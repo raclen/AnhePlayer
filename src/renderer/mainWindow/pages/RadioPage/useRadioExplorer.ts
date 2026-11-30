@@ -7,6 +7,7 @@ import {
     searchStations,
     type IRadioBrowserFacets,
     type IRadioStationFilters,
+    type IRadioStationSearchResult,
 } from '@infra/radioBrowser/renderer';
 
 const EMPTY_FACETS: IRadioBrowserFacets = { countries: [], languages: [], tags: [] };
@@ -66,36 +67,69 @@ export function useRadioExplorer(filters: IRadioStationFilters) {
     };
 }
 
+interface IRadioSearchState extends IRadioStationSearchResult {
+    query: string;
+    status: RequestStatus;
+}
+
 export function useRadioSearch(query: string, enabled: boolean) {
-    const [results, setResults] = useState<IRadioBrowserMusicItem[]>([]);
-    const [status, setStatus] = useState<RequestStatus>(RequestStatus.Idle);
-    const generationRef = useRef(0);
+    const keyword = enabled ? query.trim() : '';
+    const [search, setSearch] = useState<IRadioSearchState | null>(null);
+    const requestRef = useRef<symbol | null>(null);
+
+    const loadPage = useCallback(async (query: string, offset: number) => {
+        if (requestRef.current) return;
+        const request = Symbol();
+        requestRef.current = request;
+        setSearch((previous) => ({
+            query,
+            data: offset > 0 && previous?.query === query ? previous.data : [],
+            nextOffset: offset,
+            isEnd: false,
+            status: RequestStatus.Pending,
+        }));
+
+        try {
+            const page = await searchStations({ query }, offset);
+            if (requestRef.current !== request) return;
+            setSearch((previous) => {
+                if (previous?.query !== query) return previous;
+                const stations = new Map(
+                    [...previous.data, ...page.data].map((station) => [station.id, station]),
+                );
+                return { ...page, query, data: [...stations.values()], status: RequestStatus.Done };
+            });
+        } catch {
+            if (requestRef.current !== request) return;
+            setSearch((previous) => previous && { ...previous, status: RequestStatus.Error });
+        } finally {
+            if (requestRef.current === request) requestRef.current = null;
+        }
+    }, []);
 
     useEffect(() => {
-        const normalized = query.trim();
-        if (!enabled || normalized.length === 0) {
-            generationRef.current++;
-            setResults([]);
-            setStatus(RequestStatus.Idle);
-            return;
-        }
+        setSearch(null);
+        if (!keyword) return;
+        const timer = setTimeout(() => void loadPage(keyword, 0), 260);
+        return () => {
+            clearTimeout(timer);
+            requestRef.current = null;
+        };
+    }, [keyword, loadPage]);
 
-        const generation = ++generationRef.current;
-        const timer = setTimeout(async () => {
-            setStatus(RequestStatus.Pending);
-            try {
-                const response = await searchStations({ query: normalized }, 0, 10);
-                if (generation !== generationRef.current) return;
-                setResults(response.data.slice(0, 10));
-                setStatus(RequestStatus.Done);
-            } catch {
-                if (generation !== generationRef.current) return;
-                setStatus(RequestStatus.Error);
+    const current = search?.query === keyword ? search : null;
+    const status = current?.status ?? (keyword ? RequestStatus.Pending : RequestStatus.Idle);
+    const canLoadMore =
+        !!current && !current.isEnd && (current.nextOffset > 0 || status === RequestStatus.Error);
+
+    return {
+        results: current?.data ?? [],
+        status,
+        canLoadMore,
+        loadMore: () => {
+            if (current && canLoadMore && status !== RequestStatus.Pending) {
+                void loadPage(keyword, current.nextOffset);
             }
-        }, 260);
-
-        return () => clearTimeout(timer);
-    }, [enabled, query]);
-
-    return { results, status };
+        },
+    };
 }
