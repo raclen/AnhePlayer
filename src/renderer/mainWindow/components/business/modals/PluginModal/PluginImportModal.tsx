@@ -6,8 +6,8 @@ import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Input } from '@renderer/mainWindow/components/ui/Input';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
-import { LOCAL_PLUGIN_NAME } from '@common/constant';
 import pluginManager from '@infra/pluginManager/renderer';
+import PlaylistImportSources from './PlaylistImportSources';
 import './index.scss';
 
 type ImportType = 'importMusicItem' | 'importMusicSheet';
@@ -23,7 +23,7 @@ interface PluginImportModalProps {
  * PluginImportModal — 导入单曲/歌单弹窗
  *
  * 单步流程：输入 URL → 加载 → 成功后链式打开 AddMusicToSheetModal
- * 未指定 plugin 时：先选择平台（支持 importMusicSheet 的插件，不含本地）再输入
+ * 未指定插件时可选择平台链接，或从洛雪本地文件导入歌单。
  */
 export default function PluginImportModal({ close, plugin, type }: PluginImportModalProps) {
     const { t } = useTranslation();
@@ -68,25 +68,8 @@ export default function PluginImportModal({ close, plugin, type }: PluginImportM
 
     // ── 未指定插件：先选择平台 ──
     if (!selectedPlugin) {
-        const candidates = pluginManager
-            .getSupportedPlugin('importMusicSheet')
-            .filter((p) => p.platform !== LOCAL_PLUGIN_NAME);
         return (
-            <Modal open onClose={close} title={t('plugin.method_import_music_sheet')} size="md">
-                <div className="plugin-modal__sheet-list">
-                    {candidates.map((p) => (
-                        <button
-                            key={p.hash}
-                            type="button"
-                            className="plugin-modal__sheet-item"
-                            onClick={() => setSelectedPlugin(p)}
-                        >
-                            <ListPlus size={16} />
-                            <span>{p.platform}</span>
-                        </button>
-                    ))}
-                </div>
-            </Modal>
+            <PlaylistImportSources close={close} type={type} onSelectPlugin={setSelectedPlugin} />
         );
     }
 

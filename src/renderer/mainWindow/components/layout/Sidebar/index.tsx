@@ -68,7 +68,7 @@ export default function Sidebar() {
     }, []);
 
     const handleImportSheet = useCallback(() => {
-        // 不传 plugin：先在弹窗内选择平台，再输入歌单链接
+        // 不指定插件：可以选择洛雪文件，也可以按平台导入链接。
         showModal('PluginImportModal', { type: 'importMusicSheet' });
     }, []);
 

@@ -5,6 +5,11 @@
  * 在 bridge runtime 和 renderer 代码中均可使用。
  */
 
+/** 洛雪文件只记录平台代码；同一平台在不同脚本里可以有不同的显示名。 */
+export function matchesPluginPlatform(plugin: IPlugin.IPluginDelegate, platform: string): boolean {
+    return plugin.platform === platform || plugin.lxSourceKey === platform;
+}
+
 /**
  * 重置单个媒体项：设置 platform，删除所有 $-前缀内部字段。
  * 用于插件方法返回值的标准化处理。

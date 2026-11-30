@@ -441,6 +441,12 @@ Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*anhe*' } | ForEac
 
 ---
 
+### 3.5 洛雪歌单的列表 ID、播放 ID 和平台显示名不可混用
+
+洛雪歌单可以混合平台。导入时逐曲读取 `source`，不要从歌单来源或文件名推断。v2 曲目顶层的 `id` 是列表内部标识；传给音源的 `songmid` 来自 `meta.songId`，酷狗按 `meta.hash` 取流，QQ 的数字 `songId` 则在 `meta.id`。歌单存储使用稳定的平台代码，播放、歌词和下载查找插件时也要支持代码，不可假定脚本的 `platform` 显示名就等于它。
+
+---
+
 ## 四、已知问题（非本次引入）
 
 - `components/ui/MediaGrid` 用裸 `data.map` 渲染，未做虚拟化（`SongTable`/`QueueDrawer` 已用 react-virtuoso）；被 ArtistPage / RecommendSheetsPage / SearchPage 使用，结果集大时是内存隐患。

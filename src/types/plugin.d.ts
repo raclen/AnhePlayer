@@ -69,6 +69,8 @@ declare namespace IPlugin {
     interface IPluginDefine {
         /** 来源名 */
         platform: string;
+        /** 洛雪平台代码（如 kg）；脚本自定义的 platform 显示名不一定等于此值。 */
+        lxSourceKey?: string;
         /** 匹配的版本号 */
         appVersion?: string;
         /** 插件版本 */

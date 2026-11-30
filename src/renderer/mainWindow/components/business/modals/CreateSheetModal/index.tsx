@@ -14,14 +14,19 @@ export interface CreateSheetModalProps {
     close: () => void;
     /** 创建后自动添加到新歌单的歌曲（可选） */
     initMusicItems?: IMusic.IMusicItem[];
+    suggestedName?: string;
 }
 
 /**
  * CreateSheetModal — 新建歌单弹窗（业务组件）
  */
-export default function CreateSheetModal({ close, initMusicItems }: CreateSheetModalProps) {
+export default function CreateSheetModal({
+    close,
+    initMusicItems,
+    suggestedName,
+}: CreateSheetModalProps) {
     const { t } = useTranslation();
-    const [name, setName] = useState('');
+    const [name, setName] = useState(() => (suggestedName ?? '').slice(0, SHEET_NAME_MAX_LENGTH));
     const [loading, setLoading] = useState(false);
     const submittingRef = useRef(false);
 

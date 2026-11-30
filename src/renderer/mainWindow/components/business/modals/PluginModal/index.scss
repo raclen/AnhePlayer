@@ -176,8 +176,13 @@
         transition: background-color var(--duration-normal) var(--ease-standard);
         text-align: left;
 
-        &:hover {
+        &:hover:not(:disabled) {
             background: var(--color-fill-subtle-hover);
+        }
+
+        &:disabled {
+            opacity: var(--opacity-disabled);
+            cursor: not-allowed;
         }
 
         svg {

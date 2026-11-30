@@ -2488,6 +2488,7 @@ export async function executeLxPluginCode(
             const supportedSearchType = Object.keys(sourceSearchers) as IMedia.SupportMediaType[];
             const instance: IPlugin.IPluginInstance = {
                 platform,
+                lxSourceKey: sourceKey,
                 sourceName: resolvedSourceName,
                 version: meta.version,
                 author: meta.author,

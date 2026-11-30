@@ -17,6 +17,7 @@ import sanitizeFileName from '@common/sanitizeFileName';
 import delay from '@common/delay';
 import { safeParse, safeStringify } from '@common/safeSerialize';
 import { CONTEXT_BRIDGE_KEY as PLUGIN_KEY } from '@infra/pluginManager/common/constant';
+import { matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
 import type {
     IDownloadProgress,
@@ -321,7 +322,7 @@ class DownloadStore {
         const pluginMod = (window as any)[PLUGIN_KEY];
         if (!pluginMod) throw new Error('插件系统不可用');
         const plugins = (await pluginMod.getAllPlugins()) as IPlugin.IPluginDelegate[];
-        const plugin = plugins.find((p) => p.platform === musicItem.platform);
+        const plugin = plugins.find((p) => matchesPluginPlatform(p, musicItem.platform));
         if (!plugin) throw new Error(`未找到平台插件：${musicItem.platform}`);
         return (await pluginMod.getMediaSource({
             hash: plugin.hash,

@@ -18,6 +18,7 @@ import type {
 import { QUALITY_KEYS, LOCAL_PLUGIN_HASH } from '@common/constant';
 import { tauriInvoke } from '@infra/tauriBridge/ipc';
 import { CONTEXT_BRIDGE_KEY } from '../common/constant';
+import { matchesPluginPlatform } from '../common/mediaUtil';
 import { sortByPluginOrder } from '../common/sortByOrder';
 import {
     store,
@@ -221,13 +222,17 @@ function getPluginByPlatform(platform: string): IPlugin.IPluginDelegate | undefi
     const activeHash = store.get(activeSourceHashAtom);
     const plugins = store.get(pluginsAtom);
     if (activeHash) {
-        const match = plugins.find((p) => p.sourceHash === activeHash && p.platform === platform);
+        const match = plugins.find(
+            (p) => p.sourceHash === activeHash && matchesPluginPlatform(p, platform),
+        );
         if (match) return match;
     }
     const meta = store.get(pluginMetaAtom);
-    const enabled = plugins.find((p) => p.platform === platform && meta[p.hash]?.enabled !== false);
+    const enabled = plugins.find(
+        (p) => matchesPluginPlatform(p, platform) && meta[p.hash]?.enabled !== false,
+    );
     if (enabled) return enabled;
-    return plugins.find((p) => p.platform === platform);
+    return plugins.find((p) => matchesPluginPlatform(p, platform));
 }
 
 /** 设置当前激活的音源源文件哈希 */

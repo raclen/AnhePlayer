@@ -24,6 +24,7 @@ import { CONTEXT_BRIDGE_KEY as META_KEY } from '@infra/mediaMeta/common/constant
 import { CONTEXT_BRIDGE_KEY as SHEET_KEY } from '@infra/musicSheet/common/constant';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
 import { methodNormalizers } from '@infra/pluginManager/main/normalizer';
+import { matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
 import {
     getMediaSourceAdapter,
     type IGetMediaSourceAdapterParams,
@@ -849,7 +850,7 @@ class TauriPluginManagerService {
             for (const loaded of this.plugins.values()) {
                 if (
                     loaded.sourceHash === activeSourceHash &&
-                    loaded.delegate.platform === platform
+                    matchesPluginPlatform(loaded.delegate, platform)
                 ) {
                     return loaded;
                 }
@@ -857,14 +858,14 @@ class TauriPluginManagerService {
         }
         for (const loaded of this.plugins.values()) {
             if (
-                loaded.delegate.platform === platform &&
+                matchesPluginPlatform(loaded.delegate, platform) &&
                 this.pluginMeta[loaded.hash]?.enabled !== false
             ) {
                 return loaded;
             }
         }
         for (const loaded of this.plugins.values()) {
-            if (loaded.delegate.platform === platform) {
+            if (matchesPluginPlatform(loaded.delegate, platform)) {
                 return loaded;
             }
         }
