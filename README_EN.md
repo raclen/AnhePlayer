@@ -1,65 +1,65 @@
 <div align="center">
 
-<img src="./res/logo.svg" width="96" height="96" alt="Anhe Player logo" />
+<img src="./res/logo.svg" width="96" height="96" alt="AnhePlayer logo" />
 
-# Anhe Player
+# AnhePlayer
 
-A modern, lightweight desktop music player tailored for Windows with LX sound source plugin support.
+A Windows music player for your local library, LX Music playlists, online music sources and radio stations.
 
-English | [简体中文](./README.md)
+English | [简体中文](./README.md) | [Android app](https://github.com/raclen/AnhePlayer-Mobile)
 
 [![License](https://img.shields.io/github/license/raclen/AnhePlayer?style=flat&color=blue)](./LICENSE)
 [![Version](https://img.shields.io/github/package-json/v/raclen/AnhePlayer?style=flat&color=orange)](./package.json)
-[![Release](https://img.shields.io/github/v/release/raclen/AnhePlayer?style=flat&color=green)](https://github.com/raclen/AnhePlayer/releases)
-[![Downloads](https://img.shields.io/github/downloads/raclen/AnhePlayer/total?style=flat&color=brightgreen)](https://github.com/raclen/AnhePlayer/releases)
+[![Release](https://img.shields.io/github/v/release/raclen/AnhePlayer?style=flat&color=green)](https://anhe-player.loc.cc)
+[![Downloads](https://img.shields.io/github/downloads/raclen/AnhePlayer/total?style=flat&color=brightgreen)](https://anhe-player.loc.cc)
 [![Stars](https://img.shields.io/github/stars/raclen/AnhePlayer?style=flat&color=yellow)](https://github.com/raclen/AnhePlayer/stargazers)
 
 </div>
 
 ## Overview
 
-Anhe Player is a modern desktop music player built exclusively for Windows, powered by the lightweight **Tauri v2** native engine. It focuses on local data management, external-plugin playback parsing, and UI customization. It contains no ads and does not collect or upload your personal data.
+Play music from your PC with its embedded artwork and lyrics. Playlists and listening history are stored locally; backups can be saved to a file or to your own WebDAV server.
 
-The modern refactor features an isolated **Web Worker LX sound source sandbox** paired with a zero-cost **Tauri IPC ContextBridge adapter**, drastically reducing memory and CPU overhead while offering lightning-fast cold boot times.
+The desktop app uses **Tauri v2 and Rust**. LX source scripts run in a Web Worker sandbox. The interface is in Simplified Chinese; menu labels below include the text you will see in the app.
 
-<img width="1022" height="692" alt="image" src="https://img.meituan.net/content/1a7c6bc9cfc1c3f7dfa9a95d2a194cf0337799.png" />
+<img width="1022" height="692" alt="AnhePlayer desktop interface" src="https://img.meituan.net/content/1a7c6bc9cfc1c3f7dfa9a95d2a194cf0337799.png" />
 
 ## Download
 
-Download the latest release from [GitHub Releases](https://github.com/raclen/AnhePlayer/releases).
+Download the **Windows 10 / 11 (x64)** installer from the [official website](https://anhe-player.loc.cc). Choose either the `.exe` or the `.msi`; both install the same player. The current release does not include a portable ZIP.
 
-Currently supports **Windows (10 / 11)**:
-
-- **Windows Installers** (`.msi` / `.exe`)
-- **Windows Portable Edition** (Unzip and run)
+Already installed? Open **Settings → About → Check for updates** (设置 → 关于 → 检查更新). The app verifies the downloaded update's signature before you choose to install and restart.
 
 ## Features
 
-| Feature                       | Description                                                                         |
-| ----------------------------- | ----------------------------------------------------------------------------------- |
-| Windows Desktop App           | Deeply optimized for Windows with sub-second cold boot and minimal memory footprint |
-| Plugin-based playback parsing | Supports LX `.js` plugins for playback URL parsing                                  |
-| Source redirect               | Routes playback requests to available parser sources                                |
-| Multi-quality playback        | Supports low, standard, high, and super quality options when provided by plugins    |
-| Theme packs                   | Customizes colors, backgrounds, and the overall app appearance                      |
-| Local data                    | App data stays on your device and personal data is not uploaded                     |
+| Feature                | What you can do                                                                                                                                                                                                                                                                                                                                               |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Library and lyrics     | Scan folders and browse by song, artist, album or directory. Read embedded artwork and lyrics, search for lyrics, adjust their timing or show them in a separate desktop window.                                                                                                                                                                              |
+| Online discovery       | Enable a source to search the platforms it supports: Kugou, NetEase, QQ Music, Kuwo, Migu or Qishui. Qishui song searches support pagination. Kugou, NetEase and QQ Music also have charts and popular playlists. Sign in to NetEase for daily picks, Private Radar and Personal FM.                                                                          |
+| Playlists              | Create, rename, favorite and search playlists. Import an LX playlist file or a playlist link from a supported platform.                                                                                                                                                                                                                                       |
+| Playback and downloads | Queue a track to play next, shuffle or repeat, change speed or select an output device. After 15 seconds with no progress, the player follows your setting: try another source, skip or pause. On switching sources it tries to resume where playback stopped. Set the download directory, quality, number of simultaneous downloads and file naming pattern. |
+| Radio                  | Explore stations on a globe or in the nebula view, or search by name. Search returns up to 40 stations per page; use **加载更多电台** to see more. Save favorites, revisit listening history or filter by region, language and bitrate.                                                                                                                       |
+| Startup and appearance | In **设置 → 定制 → 启动页**, choose Favorites (default), Local Music, Recently Played, Charts, Popular Playlists, NetEase Recommendations or Radio. The choice applies on the next launch, not when restoring from the tray. You can also change themes, rename the sidebar or hide the NetEase and Radio entries.                                            |
+| Backup and migration   | Back up to a local file or WebDAV, restore from a backup or import data from an older version.                                                                                                                                                                                                                                                                |
 
-## Plugins
+## Import a playlist
 
-Anhe Player does not ship with built-in playback parser plugins. You can install LX `.js` plugin files or add http(s) plugin links ending in `.js` from the plugin manager.
+You don't need a source script or a platform account to import an LX playlist file. To play the online tracks afterwards, enable a source that supports their platforms.
 
-Sources declared by installed plugins are adapted into playback parser sources and can be used for playback parsing, multi-quality switching, and source redirect.
+1. In LX Music, export a **playlist**, not settings or a full backup. In AnhePlayer, click **导入歌单** next to **创建的歌单** in the sidebar and select **洛雪歌单文件（.lxmc / .json）**.
+2. Open the file. If it contains several playlists, choose one. Supported online tracks keep their order and original platforms; duplicate, invalid or unsupported entries are skipped.
+3. Add the tracks to an existing playlist or create one using the exported name. This imports track information, not audio files. If you have a share link instead, select its platform from the same import menu.
 
-Plugin capability summary:
+## Sources and troubleshooting
 
-```text
-Playback parsing    LX musicUrl parsing, multi-quality switching, source redirect
-Install             Local .js file, remote .js link
-```
+- **Install or switch sources:** Open **插件管理 → 安装插件** and select a local LX `.js` file or an HTTP(S) link to one. You can keep several source packs installed. Turning on a pack's switch makes it active and turns the others off; no reinstall is needed.
+- **A song appears but will not play:** The app does not bundle a song playback source. A catalog result does not guarantee a stream or a particular audio quality. In the plugin manager, click **检测** to check each platform; hover over a platform badge to see why a check failed.
+- **Playback stops:** Open **设置 → 关于 → 日志与错误排查** to inspect, copy or export logs for playback, buffering, source changes and network errors. Logs stay on your PC unless you share them.
+- **Network proxy:** The app connects directly by default and does not inherit the Windows proxy. To use an HTTP proxy, configure it under **设置 → 网络** and restart for web requests to use it. Optional credentials are supported; the app does not change system settings.
 
 ## Theme Packs
 
-Anhe Player supports theme packs for UI customization. The app includes light and pure black themes, and the theme marketplace also ships a set of curated themes you can install directly.
+AnhePlayer includes light and pure black themes. You can also install a theme pack from the theme marketplace.
 
 A theme pack can be a folder or a `.mftheme` archive:
 
@@ -107,11 +107,11 @@ Curated themes currently available in the marketplace:
 
 ### Requirements
 
-| Dependency | Version | Note                                                 |
-| ---------- | ------- | ---------------------------------------------------- |
-| Node.js    | 22      | Frontend & build runtime                             |
-| pnpm       | 9+      | Package manager                                      |
-| Rust       | 1.80+   | Tauri v2 core compilation (Optional, only for Tauri) |
+| Dependency | Version | Note                                                                                                                   |
+| ---------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Node.js    | 22      | Frontend & build runtime                                                                                               |
+| pnpm       | 9+      | Package manager                                                                                                        |
+| Rust       | stable  | Required for Tauri development and builds; on Windows, install Visual Studio C++ Build Tools and the WebView2 Runtime. |
 
 > For comprehensive architecture design and migration details, please refer to the [Tauri Migration & Architecture Guide](./TAURI_MIGRATION_GUIDE.md).
 
