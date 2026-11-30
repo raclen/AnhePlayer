@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "anhe-player"
-version = "1.0.54"
+version = "1.0.55"
 dependencies = [
  "dirs 5.0.1",
  "env_logger",

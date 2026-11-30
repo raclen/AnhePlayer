@@ -384,7 +384,9 @@ type IParsedSheetLink = {
 };
 
 function readPluginHeader(code: string): Record<string, string> {
-    const match = code.match(/\/\*\*([\s\S]*?)\*\//);
+    // 洛雪音源头部存在 /** 与 /*! 两种写法（如「独家音源 v8」使用 /*!），两种都要识别
+    const match =
+        code.match(/^\uFEFF?\s*\/\*[!*]?([\s\S]*?)\*\//) ?? code.match(/\/\*\*([\s\S]*?)\*\//);
     if (!match) return {};
 
     const meta: Record<string, string> = {};
@@ -2298,9 +2300,20 @@ const LX_MUSIC_SHEET_INFO_GETTERS: Record<string, ILxMusicSheetInfoGetter> = {
  * 只匹配字面量 lx 会把这些插件误判为非洛雪脚本。
  */
 function looksLikeLxPlugin(code: string): boolean {
-    if (!/globalThis/.test(code)) return false;
-    return /globalThis\s*(?:\.\s*lx|\[\s*['"]lx['"]\s*\]|\[\s*['"]\\x6c\\x78['"]\s*\]|\[\s*['"]\\u006c\\u0078['"]\s*\])/i.test(
-        code,
+    if (
+        /globalThis\s*(?:\.\s*lx|\[\s*['"]lx['"]\s*\]|\[\s*['"]\\x6c\\x78['"]\s*\]|\[\s*['"]\\u006c\\u0078['"]\s*\])/i.test(
+            code,
+        )
+    ) {
+        return true;
+    }
+
+    // 深度混淆的音源（如「独家音源 v8」）把 lx 访问藏在运行时解码的字符串里，
+    // 源码中只剩 globalThis['SERVER_SCRIPT_CONFIG'] 这类配置赋值，字面量匹配不到。
+    // 这类脚本仍保留洛雪插件头部的 @name/@version 元信息，用头部兜底识别。
+    const header = code.slice(0, 4000).match(/^\uFEFF?\s*\/\*!?([\s\S]*?)\*\//);
+    return (
+        !!header && /@name[ \t]+\S/.test(header[1]) && /@(?:version|author)[ \t]+\S/.test(header[1])
     );
 }
 
@@ -2467,6 +2480,8 @@ export async function executeLxPluginCode(
         for (const [sourceKey, source] of Object.entries(initedPayload.sources)) {
             if (source?.type && source.type !== 'music') continue;
             if (source?.actions && !source.actions.includes('musicUrl')) continue;
+            // local 是洛雪的本地文件伪音源，没有网络取流能力，不注册成可播放音源
+            if (sourceKey === 'local') continue;
 
             const platform = source.name ?? `${meta.name ?? '洛雪音源'}-${sourceKey}`;
             const sourceSearchers = LX_MEDIA_SEARCHERS[sourceKey] ?? {};
