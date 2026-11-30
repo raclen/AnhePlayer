@@ -541,7 +541,9 @@
             "restart": "重启应用生效"
         },
         "customize": {
-            "subtitle": "自定义品牌名称与侧边栏入口",
+            "subtitle": "自定义品牌名称、启动页与侧边栏入口",
+            "startup_page_label": "启动页",
+            "startup_page_desc": "下次启动播放器时打开的页面",
             "brand_name_label": "左上角名称",
             "brand_name_desc": "自定义侧边栏顶部的品牌名称，留空使用默认「Anhe」",
             "hidden_nav_label": "隐藏侧边栏入口",

@@ -1,7 +1,7 @@
 import { createHashRouter, Navigate } from 'react-router';
 import App from './App';
-import { localSheetRoute, RoutePaths } from './routes';
-import { DEFAULT_FAVORITE_SHEET_ID } from '@infra/musicSheet/common/constant';
+import { RoutePaths, startupPageRoute } from './routes';
+import appConfig from '@infra/appConfig/renderer';
 
 import SearchPage from './pages/SearchPage';
 import ToplistPage from './pages/ToplistPage';
@@ -20,15 +20,20 @@ import SettingPage from './pages/SettingPage';
 import ThemePage from './pages/ThemePage';
 import NotFoundPage from './pages/NotFoundPage';
 
+function StartupPageRedirect() {
+    // 路由表先于配置初始化创建，进入根路由时再读取已保存的选择。
+    const page = appConfig.getConfigByKey('customize.startupPage');
+    return <Navigate to={startupPageRoute(page)} replace />;
+}
+
 const router = createHashRouter([
     {
         path: '/',
         Component: App,
         children: [
-            // ── 首屏：跳转到「我喜欢」歌单 ──
             {
                 index: true,
-                element: <Navigate to={localSheetRoute(DEFAULT_FAVORITE_SHEET_ID)} replace />,
+                Component: StartupPageRedirect,
             },
 
             // ── 搜索 ──

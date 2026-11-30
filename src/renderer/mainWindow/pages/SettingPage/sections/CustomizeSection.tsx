@@ -3,9 +3,10 @@ import { SettingsCard } from '../components/SettingsCard';
 import { SettingRow } from '../components/SettingRow';
 import { Input } from '@renderer/mainWindow/components/ui/Input';
 import { CheckboxGroup } from '@renderer/mainWindow/components/ui/CheckboxGroup';
+import { Select } from '@renderer/mainWindow/components/ui/Select';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { useBufferedConfigInput } from '../hooks/useBufferedConfigInput';
-import { RoutePaths } from '@renderer/mainWindow/routes';
+import { resolveStartupPage, RoutePaths, STARTUP_PAGE_OPTIONS } from '@renderer/mainWindow/routes';
 
 /** 可隐藏的侧边栏入口，取值与路由段常量保持一致 */
 type HiddenNavItem = 'netease-recommend' | 'radio';
@@ -24,13 +25,14 @@ function isHiddenNavItem(value: string): value is HiddenNavItem {
 /**
  * 定制设置
  *
- * 配置项：customize.brandName、customize.hiddenNavItems
+ * 配置项：customize.brandName、customize.startupPage、customize.hiddenNavItems
  * 品牌名为空时回退默认名称；隐藏项仅影响侧边栏入口，路由与页面本身保持可用。
  */
 export function CustomizeSection() {
     const { t } = useTranslation();
 
     const brandName = useBufferedConfigInput('customize.brandName');
+    const [startupPage, setStartupPage] = useConfigValue('customize.startupPage');
     const [hiddenNavItems, setHiddenNavItems] = useConfigValue('customize.hiddenNavItems');
 
     return (
@@ -48,6 +50,20 @@ export function CustomizeSection() {
                         onBlur={brandName.handleBlur}
                         placeholder="Anhe"
                         allowClear
+                    />
+                }
+            />
+            <SettingRow
+                label={t('settings.customize.startup_page_label')}
+                description={t('settings.customize.startup_page_desc')}
+                control={
+                    <Select
+                        value={resolveStartupPage(startupPage)}
+                        options={STARTUP_PAGE_OPTIONS.map(({ value, labelKey }) => ({
+                            value,
+                            label: t(labelKey),
+                        }))}
+                        onChange={(value) => setStartupPage(resolveStartupPage(value))}
                     />
                 }
             />

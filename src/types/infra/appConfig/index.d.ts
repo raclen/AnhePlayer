@@ -16,6 +16,15 @@ export interface IAudioOutputDevice {
     groupId: string;
 }
 
+export type StartupPage =
+    | 'favorite'
+    | 'local-music'
+    | 'recently-played'
+    | 'toplist'
+    | 'recommend-sheets'
+    | 'netease-recommend'
+    | 'radio';
+
 interface _IAppConfig {
     '$schema-version': number;
     'normal.closeBehavior': 'exit_app' | 'minimize';
@@ -99,6 +108,8 @@ interface _IAppConfig {
 
     /** 定制：左上角品牌名称（留空使用默认名称 Anhe） */
     'customize.brandName': string;
+    /** 定制：主窗口启动时打开的页面 */
+    'customize.startupPage': StartupPage;
     /** 定制：侧边栏「在线」分组中需要隐藏的入口 */
     'customize.hiddenNavItems': Array<'netease-recommend' | 'radio'>;
 

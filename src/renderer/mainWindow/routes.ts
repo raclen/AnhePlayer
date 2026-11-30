@@ -5,6 +5,9 @@
 // 所有路由路径统一在此定义，避免硬编码散落在多处。
 // Sidebar、router.tsx、编程式导航均从此处引用。
 
+import type { StartupPage } from '@appTypes/infra/appConfig';
+import { DEFAULT_FAVORITE_SHEET_ID } from '@infra/musicSheet/common/constant';
+
 /** 静态路由路径（无动态参数） */
 export const RoutePaths = {
     /** 排行榜 */
@@ -44,6 +47,28 @@ export const RoutePaths = {
 } as const;
 
 export type RoutePath = (typeof RoutePaths)[keyof typeof RoutePaths];
+
+export const STARTUP_PAGE_OPTIONS: { value: StartupPage; labelKey: string }[] = [
+    { value: DEFAULT_FAVORITE_SHEET_ID, labelKey: 'media.default_favorite_sheet_name' },
+    { value: RoutePaths.LocalMusic, labelKey: 'local_music.title' },
+    { value: RoutePaths.RecentlyPlayed, labelKey: 'history.title' },
+    { value: RoutePaths.Toplist, labelKey: 'toplist.title' },
+    { value: RoutePaths.RecommendSheets, labelKey: 'playlist.recommend' },
+    { value: RoutePaths.NeteaseRecommend, labelKey: 'netease.nav_title' },
+    { value: RoutePaths.Radio, labelKey: 'radio.title' },
+];
+
+export function resolveStartupPage(value: unknown): StartupPage {
+    return (
+        STARTUP_PAGE_OPTIONS.find((option) => option.value === value)?.value ??
+        DEFAULT_FAVORITE_SHEET_ID
+    );
+}
+
+export function startupPageRoute(value: unknown) {
+    const page = resolveStartupPage(value);
+    return page === DEFAULT_FAVORITE_SHEET_ID ? localSheetRoute(page) : `/${page}`;
+}
 
 // ── 带参数的路由辅助函数 ──
 

@@ -36,6 +36,7 @@ const defaultAppConfig: IAppConfig = {
     'backup.resumeBehavior': 'append',
     'normal.language': 'zh-CN',
     'customize.brandName': '',
+    'customize.startupPage': 'favorite',
     'customize.hiddenNavItems': [],
     // 默认直连；用户可在设置 → 网络里手动填写 HTTP 代理
     'network.proxy.enabled': false,
