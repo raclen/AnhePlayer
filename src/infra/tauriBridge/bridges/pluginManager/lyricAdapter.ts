@@ -13,6 +13,7 @@
 import { isSameMedia } from '@common/mediaKey';
 import type { IMediaMeta } from '@appTypes/infra/mediaMeta';
 import { tauriInvoke } from '../../ipc';
+import { matchTrackAcrossPlugins } from './trackMatcher';
 
 /** getLyric 适配器所需的参数 */
 export interface IGetLyricParams {
@@ -313,58 +314,47 @@ export async function getLyricAdapterWeb(
         }
     }
 
-    // ─── Step 5: 自动匹配——联网搜索歌词并缓存 ───
+    // ─── Step 5: 自动匹配——跨平台精确搜索匹配歌词并缓存 ───
     const autoMatchEnabled = deps.isAutoMatchEnabled ? await deps.isAutoMatchEnabled() : false;
     if (autoMatchEnabled && musicItem.title && deps.listLyricSearchPlugins) {
-        const query = `${musicItem.title}${musicItem.artist ? ` ${musicItem.artist}` : ''}`.trim();
         const plugins = deps.listLyricSearchPlugins();
-
-        for (const { platform } of plugins) {
-            // 不向歌曲自身所属插件重复请求（Step 3 已尝试过）
-            if (platform === musicItem.platform) continue;
-
-            try {
-                const searchResult = await deps.callPluginMethod({
-                    platform,
-                    method: 'search',
-                    args: [query, 1, 'lyric'],
-                });
-
-                const firstItem = searchResult?.data?.[0];
-                if (!firstItem) continue;
-
+        const matched = await matchTrackAcrossPlugins<{
+            rawLrc?: string;
+            translation?: string;
+        }>({
+            musicItem,
+            plugins,
+            searchType: 'lyric',
+            callPluginMethod: deps.callPluginMethod,
+            excludeOwnPlatform: true,
+            extract: async (candidate, platform) => {
                 const lyricSource = await deps.callPluginMethod({
                     platform,
                     method: 'getLyric',
-                    args: [firstItem],
+                    args: [candidate],
                 });
+                if (!lyricSource?.rawLrc && !lyricSource?.translation) return null;
+                return {
+                    rawLrc: lyricSource.rawLrc ?? lyricSource.translation,
+                    translation: lyricSource.rawLrc ? lyricSource.translation : undefined,
+                };
+            },
+        });
 
-                if (lyricSource?.rawLrc || lyricSource?.translation) {
-                    let matchedRawLrc = lyricSource.rawLrc;
-                    let matchedTranslation = lyricSource.translation;
-                    // 仅有翻译无原文时，将翻译提升为原文
-                    if (!matchedRawLrc) {
-                        matchedRawLrc = matchedTranslation;
-                        matchedTranslation = undefined;
-                    }
+        if (matched) {
+            // 回写缓存到 mediaMeta，下次无需再联网
+            await deps.mediaMeta.setMeta(musicItem.platform, String(musicItem.id), {
+                associatedLyric: {
+                    musicItem: matched.candidate,
+                    rawLrc: matched.result.rawLrc,
+                    translation: matched.result.translation,
+                },
+            });
 
-                    // 回写缓存到 mediaMeta，下次无需再联网
-                    await deps.mediaMeta.setMeta(musicItem.platform, String(musicItem.id), {
-                        associatedLyric: {
-                            musicItem: firstItem,
-                            rawLrc: matchedRawLrc,
-                            translation: matchedTranslation,
-                        },
-                    });
-
-                    return {
-                        rawLrc: matchedRawLrc,
-                        translation: matchedTranslation,
-                    };
-                }
-            } catch {
-                // 当前插件搜索/取词失败，尝试下一个
-            }
+            return {
+                rawLrc: matched.result.rawLrc,
+                translation: matched.result.translation,
+            };
         }
     }
 

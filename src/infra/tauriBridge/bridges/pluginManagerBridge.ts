@@ -37,7 +37,7 @@ import type {
 } from '@appTypes/infra/pluginManager';
 import { tauriInvoke } from '../ipc';
 import { getLyricAdapterWeb } from './pluginManager/lyricAdapter';
-import localPluginDefine from './pluginManager/localPlugin';
+import localPluginDefine, { configureLocalPluginDeps } from './pluginManager/localPlugin';
 import { resolveLxSourceName } from '@infra/pluginManager/common/lxSourceNameResolver';
 
 /** localStorage 首帧缓存键 */
@@ -210,7 +210,24 @@ class TauriPluginManagerService {
 
         await this.loadMeta();
 
-        // 注册内建「本地」插件
+        // 注册内建「本地」插件，并注入封面自动匹配依赖
+        configureLocalPluginDeps({
+            callPluginMethod: (p) => this.callPluginMethod(p as any),
+            listMusicSearchPlugins: () => this.listSearchPlugins('music'),
+            isAutoMatchCoverEnabled: async () =>
+                (await this.getConfigByKey('playMusic.autoMatchCover')) !== false,
+            getMatchedArtwork: async (platform, musicId) => {
+                const mod = (window as any)[META_KEY];
+                const meta = await mod?.getMeta?.(platform, musicId);
+                return typeof meta?.matchedArtwork === 'string' && meta.matchedArtwork
+                    ? meta.matchedArtwork
+                    : null;
+            },
+            saveMatchedArtwork: async (platform, musicId, artwork) => {
+                const mod = (window as any)[META_KEY];
+                await mod?.setMeta?.(platform, musicId, { matchedArtwork: artwork });
+            },
+        });
         this.registerBuiltinPlugin(localPluginDefine, LOCAL_PLUGIN_HASH);
 
         // 迁移 1.0.19 旧布局（<userData>/plugins/*.js）到新目录
@@ -877,12 +894,17 @@ class TauriPluginManagerService {
      * 供 lyricAdapter 的自动匹配（Step 5）枚举候选歌词源。
      */
     private listLyricSearchPlugins(): Array<{ platform: string }> {
+        return this.listSearchPlugins('lyric');
+    }
+
+    /** 列出支持指定搜索类型且已启用的插件平台名 */
+    private listSearchPlugins(searchType: 'music' | 'lyric'): Array<{ platform: string }> {
         const result: Array<{ platform: string }> = [];
         for (const loaded of this.plugins.values()) {
             const { delegate, hash } = loaded;
             if (
                 delegate.supportedMethod?.includes('search') &&
-                delegate.supportedSearchType?.includes('lyric' as any) &&
+                delegate.supportedSearchType?.includes(searchType as any) &&
                 this.pluginMeta[hash]?.enabled !== false
             ) {
                 result.push({ platform: delegate.platform });

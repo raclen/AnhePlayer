@@ -18,6 +18,8 @@ export interface IMediaMeta {
     };
     /** 用户设置的歌词时间偏移（秒），正值歌词提前，负值延后 */
     lyricOffset?: number;
+    /** 为无本地封面的曲目自动匹配并缓存的在线封面 URL */
+    matchedArtwork?: string;
 }
 
 /** setMeta patch 类型：null 表示删除该字段（RFC 7396） */

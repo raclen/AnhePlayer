@@ -13,6 +13,7 @@ const defaultAppConfig: IAppConfig = {
     'playMusic.caseSensitiveInSearch': false,
     'playMusic.playError': 'retry_with_source',
     'playMusic.whenDeviceRemoved': 'play',
+    'playMusic.autoMatchCover': true,
     'radio.bitrate': 'all',
     'radio.countryCode': '',
     'radio.language': '',

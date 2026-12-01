@@ -47,6 +47,8 @@ interface _IAppConfig {
     'playMusic.audioOutputDevice': IAudioOutputDevice | null;
     /** 设备变化时 */
     'playMusic.whenDeviceRemoved': 'pause' | 'play';
+    /** 本地歌曲无封面时自动联网搜索匹配 */
+    'playMusic.autoMatchCover': boolean;
 
     /** 电台：筛选码率 */
     'radio.bitrate': 'all' | '128' | '192' | '320';

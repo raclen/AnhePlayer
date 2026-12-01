@@ -11,6 +11,28 @@
  */
 import { LOCAL_PLUGIN_NAME, SUPPORTED_AUDIO_EXTS } from '@common/constant';
 import { tauriInvoke } from '../../ipc';
+import { matchTrackAcrossPlugins, type TrackCallPluginMethodFn } from './trackMatcher';
+
+export interface ILocalPluginDeps {
+    callPluginMethod: TrackCallPluginMethodFn;
+    listMusicSearchPlugins: () => Array<{ platform: string }>;
+    isAutoMatchCoverEnabled: () => Promise<boolean> | boolean;
+    getMatchedArtwork: (platform: string, musicId: string) => Promise<string | null>;
+    saveMatchedArtwork: (platform: string, musicId: string, artwork: string) => Promise<void>;
+}
+
+let localPluginDeps: ILocalPluginDeps | null = null;
+
+/** 注入本地插件的在线封面自动匹配与缓存依赖 */
+export function configureLocalPluginDeps(deps: ILocalPluginDeps): void {
+    localPluginDeps = deps;
+}
+
+const COVER_MISS_TTL_MS = 5 * 60 * 1000;
+const missedCoverCache = new Map<string, number>();
+
+const SIDECAR_IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.JPG', '.JPEG', '.PNG', '.WEBP'];
+const COMMON_COVER_NAMES = ['cover', 'Cover', 'folder', 'Folder'];
 
 // ─── 工具 ───
 
@@ -113,6 +135,42 @@ async function readEmbeddedCover(filePath: string): Promise<string | null> {
     }
 }
 
+async function isReadableFile(filePath: string): Promise<boolean> {
+    try {
+        return !!(await tauriInvoke<boolean>('fs_is_file', { path: filePath }));
+    } catch {
+        return false;
+    }
+}
+
+/** 读取同目录同名图片或通用 `cover.*` / `folder.*` 封面 */
+async function readSidecarCover(filePath: string): Promise<string | null> {
+    const i = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'));
+    const dir = i >= 0 ? filePath.slice(0, i + 1) : '';
+    const base = stripExt(getBaseName(filePath));
+    if (!dir) return null;
+
+    if (base) {
+        for (const ext of SIDECAR_IMAGE_EXTS) {
+            const candidate = `${dir}${base}${ext}`;
+            if (await isReadableFile(candidate)) {
+                return toAssetUrl(candidate);
+            }
+        }
+    }
+
+    for (const coverName of COMMON_COVER_NAMES) {
+        for (const ext of SIDECAR_IMAGE_EXTS) {
+            const candidate = `${dir}${coverName}${ext}`;
+            if (await isReadableFile(candidate)) {
+                return toAssetUrl(candidate);
+            }
+        }
+    }
+
+    return null;
+}
+
 /** 读取内嵌歌词文本；任一环节失败返回 null，交给适配器继续下一步 */
 async function readEmbeddedLyric(filePath: string): Promise<string | null> {
     try {
@@ -191,9 +249,78 @@ const localPluginDefine: IPlugin.IPluginInstance = {
         // 已有 artwork 时直接返回，避免重复导出缓存文件。
         if ((musicItem as any)?.artwork) return null;
         const localPath = resolveLocalPath(musicItem);
-        if (!localPath) return null;
-        const artwork = await readEmbeddedCover(localPath);
-        return artwork ? { artwork } : null;
+        if (localPath) {
+            const embedded = await readEmbeddedCover(localPath);
+            if (embedded) return { artwork: embedded };
+
+            const sidecar = await readSidecarCover(localPath);
+            if (sidecar) return { artwork: sidecar };
+        }
+
+        const deps = localPluginDeps;
+        if (!deps || !musicItem?.id) return null;
+        const platform = musicItem.platform || LOCAL_PLUGIN_NAME;
+        const musicId = String(musicItem.id);
+
+        let cached: string | null = null;
+        try {
+            cached = await deps.getMatchedArtwork(platform, musicId);
+        } catch {
+            cached = null;
+        }
+        if (cached) return { artwork: cached };
+
+        const enabled = await deps.isAutoMatchCoverEnabled();
+        if (!enabled) return null;
+
+        const negKey = `${platform}\u0000${musicId}`;
+        const missedAt = missedCoverCache.get(negKey);
+        if (missedAt !== undefined && Date.now() - missedAt < COVER_MISS_TTL_MS) {
+            return null;
+        }
+
+        const matched = await matchTrackAcrossPlugins<string>({
+            musicItem: musicItem as IMusic.IMusicItem,
+            plugins: deps.listMusicSearchPlugins(),
+            searchType: 'music',
+            callPluginMethod: deps.callPluginMethod,
+            excludeOwnPlatform: true,
+            extract: async (candidate, targetPlatform): Promise<string | null> => {
+                if (typeof candidate?.artwork === 'string' && candidate.artwork.trim()) {
+                    return candidate.artwork.trim();
+                }
+                try {
+                    const info = await deps.callPluginMethod({
+                        platform: targetPlatform,
+                        method: 'getMusicInfo',
+                        args: [candidate],
+                    });
+                    if (typeof info?.artwork === 'string' && info.artwork.trim()) {
+                        return info.artwork.trim();
+                    }
+                } catch {
+                    // ignore
+                }
+                return null;
+            },
+        });
+
+        if (matched?.result) {
+            missedCoverCache.delete(negKey);
+            try {
+                await deps.saveMatchedArtwork(platform, musicId, matched.result);
+            } catch {
+                /* 持久化缓存失败不影响本次返回 */
+            }
+            return { artwork: matched.result };
+        }
+
+        missedCoverCache.set(negKey, Date.now());
+        if (missedCoverCache.size > 128) {
+            const oldestKey = missedCoverCache.keys().next().value;
+            if (oldestKey !== undefined) missedCoverCache.delete(oldestKey);
+        }
+        return null;
     },
 };
 

@@ -460,6 +460,8 @@
             "case_sensitive_desc": "开启后搜索时区分大小写",
             "case_insensitive": "不区分",
             "case_sensitive": "区分",
+            "auto_match_cover_label": "自动匹配本地封面",
+            "auto_match_cover_desc": "本地歌曲无内嵌或同目录封面时，自动联网匹配并缓存",
             "radio_title": "电台偏好",
             "radio_subtitle": "配置电台探索时的默认码率、国家/地区与语言筛选",
             "radio_bitrate_label": "电台码率",

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { SettingsCard } from '../components/SettingsCard';
 import { SettingRow } from '../components/SettingRow';
 import { Select } from '@renderer/mainWindow/components/ui/Select';
+import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import appConfig from '@infra/appConfig/renderer';
 import { getFacets, type IRadioBrowserFacets } from '@infra/radioBrowser/renderer';
@@ -25,6 +26,7 @@ export function PlaybackSection() {
     const [playError, setPlayError] = useConfigValue('playMusic.playError');
     const [whenDeviceRemoved, setWhenDeviceRemoved] = useConfigValue('playMusic.whenDeviceRemoved');
     const [caseSensitive, setCaseSensitive] = useConfigValue('playMusic.caseSensitiveInSearch');
+    const [autoMatchCover, setAutoMatchCover] = useConfigValue('playMusic.autoMatchCover');
 
     // 电台偏好配置
     const [radioBitrate, setRadioBitrate] = useConfigValue('radio.bitrate');
@@ -268,6 +270,13 @@ export function PlaybackSection() {
                                 { value: 'true', label: t('settings.playback.case_sensitive') },
                             ]}
                         />
+                    }
+                />
+                <SettingRow
+                    label={t('settings.playback.auto_match_cover_label')}
+                    description={t('settings.playback.auto_match_cover_desc')}
+                    control={
+                        <Toggle checked={autoMatchCover ?? true} onChange={setAutoMatchCover} />
                     }
                 />
             </SettingsCard>

@@ -1069,6 +1069,9 @@ class TrackPlayer {
             id: musicItem.id,
         };
         this.setCurrentMusic(enriched, false);
+        if (!musicItem.artwork && enriched.artwork) {
+            addToRecentlyPlayed(enriched).catch(() => {});
+        }
     }
 
     /**
