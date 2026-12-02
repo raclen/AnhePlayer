@@ -9,6 +9,7 @@
  */
 import { compare } from 'compare-versions';
 import appConfig from '@infra/appConfig/renderer';
+import backup from '@infra/backup/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
 import { syncKV } from '@renderer/common/kvStore';
@@ -19,6 +20,14 @@ export function runPostBootstrapTasks(): void {
     autoUpdatePlugins();
     checkAppUpdate();
     checkLegacyMigration();
+    initWebDavAutoSync();
+}
+
+/** 初始化 WebDAV 歌单自动同步 */
+function initWebDavAutoSync(): void {
+    backup.initAutoSync().catch((err: unknown) => {
+        console.error('[PostBootstrap] Init WebDAV auto-sync failed:', err);
+    });
 }
 
 /** 自动更新插件 */

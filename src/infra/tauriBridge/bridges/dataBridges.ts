@@ -105,6 +105,10 @@ export function registerDataBridges(): void {
         backupToWebDAV: () => backupStore.backupToWebDAV(),
         restoreFromWebDAV: (mode: any) => backupStore.restoreFromWebDAV(mode),
         testWebDAV: () => backupStore.testWebDAV(),
+        syncWebDAV: () => backupStore.syncWebDAV(),
+        getSyncStatus: () => backupStore.getSyncStatus(),
+        onSyncStatus: (cb: (status: any) => void) => backupStore.onSyncStatus(cb),
+        initAutoSync: () => backupStore.initAutoSync(),
         onProgress: (cb: (progress: any) => void) => backupStore.onProgress(cb),
     };
 }

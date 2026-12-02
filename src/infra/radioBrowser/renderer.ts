@@ -2,8 +2,14 @@ import { tauriInvoke } from '@infra/tauriBridge/ipc';
 import {
     RADIO_BROWSER_PLATFORM,
     type IRadioBrowserMusicItem,
+    isRadioStationId,
     isSafeRadioRemoteUrl,
 } from '@common/radioBrowser';
+import {
+    loadRadioDirectory,
+    MAX_EXPLORE_STATIONS,
+    type IRadioDirectoryLoadOptions,
+} from './directoryCache';
 
 // 发现服务器：all.api 在部分网络下直连不可达，改用实测可通的节点域名
 const DISCOVERY_BASES = [
@@ -14,13 +20,18 @@ const CACHE_KEY = 'radioBrowser.lastServer';
 const CACHE_TTL = 24 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT = 15_000;
 const MAX_SERVER_ATTEMPTS = 4;
-const EXPLORE_CACHE_TTL = 5 * 60 * 1000;
-const EXPLORE_CACHE_LIMIT = 4;
-const MAX_EXPLORE_STATIONS = 1200;
+const SEARCH_PAGE_SIZE = 40;
+const MAX_SEARCH_OFFSET = 8000;
 
 interface IHttpResponse {
     statusCode: number;
     body: string;
+    headers?: Record<string, string>;
+}
+
+interface IRadioResponse<T> {
+    data: T;
+    canCache: boolean;
 }
 
 interface ICachedServer {
@@ -37,8 +48,6 @@ interface IRadioBrowserStation {
     name?: unknown;
     url?: unknown;
     url_resolved?: unknown;
-    homepage?: unknown;
-    favicon?: unknown;
     tags?: unknown;
     country?: unknown;
     countrycode?: unknown;
@@ -69,12 +78,6 @@ export interface IRadioStationFilters {
     bitrateMax?: number;
 }
 
-export interface IRadioStationSearchResult {
-    data: IRadioBrowserMusicItem[];
-    isEnd: boolean;
-    nextOffset: number;
-}
-
 export interface IRadioFacetOption {
     value: string;
     label: string;
@@ -86,15 +89,6 @@ export interface IRadioBrowserFacets {
     languages: IRadioFacetOption[];
     tags: IRadioFacetOption[];
     partial?: boolean;
-}
-
-export interface IRadioExploreResult {
-    data: IRadioBrowserMusicItem[];
-    fetchedAt: number;
-}
-
-interface IExploreCacheEntry extends IRadioExploreResult {
-    expiresAt: number;
 }
 
 class RadioBrowserRequestError extends Error {
@@ -109,7 +103,6 @@ class RadioBrowserRequestError extends Error {
 let preferredBaseUrl = '';
 let discoveryPromise: Promise<string[]> | null = null;
 let facetsPromise: Promise<IRadioBrowserFacets> | null = null;
-const exploreCache = new Map<string, IExploreCacheEntry>();
 
 function normalizeText(value: unknown): string {
     return typeof value === 'string' ? value.trim() : '';
@@ -163,7 +156,6 @@ function getCachedServer(): string | null {
         }
         return baseUrl;
     } catch {
-        localStorage.removeItem(CACHE_KEY);
         return null;
     }
 }
@@ -207,7 +199,25 @@ async function withTimeout<T>(promise: Promise<T>): Promise<T> {
     }
 }
 
-async function requestFromBase<T>(baseUrl: string, path: string): Promise<T> {
+function allowsDirectoryCache(headers: Record<string, string> = {}): boolean {
+    return !Object.entries(headers).some(([key, value]) => {
+        const name = key.toLowerCase();
+        if (name !== 'cache-control' && name !== 'pragma') return false;
+        return value
+            .toLowerCase()
+            .split(',')
+            .some((directive) => {
+                const token = directive.split('=', 1)[0].trim();
+                return (
+                    token === 'no-cache' ||
+                    (name === 'cache-control' &&
+                        (token === 'no-store' || token === 'must-revalidate'))
+                );
+            });
+    });
+}
+
+async function requestFromBase<T>(baseUrl: string, path: string): Promise<IRadioResponse<T>> {
     const version = normalizeText((globalThis as any).globalContext?.appVersion) || 'unknown';
     const url = `${baseUrl}${path}`;
     let response: IHttpResponse;
@@ -235,10 +245,13 @@ async function requestFromBase<T>(baseUrl: string, path: string): Promise<T> {
     } catch {
         // Remote origin 调试或 Rust 网络不可用时，回退到支持 CORS 的官方接口。
         response = await withTimeout(
-            fetch(url, { headers: { Accept: 'application/json' } }).then(async (result) => ({
-                statusCode: result.status,
-                body: await result.text(),
-            })),
+            fetch(url, { cache: 'no-store', headers: { Accept: 'application/json' } }).then(
+                async (result) => ({
+                    statusCode: result.status,
+                    body: await result.text(),
+                    headers: Object.fromEntries(result.headers.entries()),
+                }),
+            ),
         );
     }
 
@@ -250,7 +263,10 @@ async function requestFromBase<T>(baseUrl: string, path: string): Promise<T> {
     }
 
     try {
-        return JSON.parse(response.body) as T;
+        return {
+            data: JSON.parse(response.body) as T,
+            canCache: allowsDirectoryCache(response.headers),
+        };
     } catch {
         throw new RadioBrowserRequestError('Radio Browser returned invalid JSON');
     }
@@ -262,7 +278,7 @@ async function discoverServers(): Promise<string[]> {
             // 逐个尝试发现域名：任一成功即用其结果，全部失败时退回候选列表本身
             for (const base of DISCOVERY_BASES) {
                 try {
-                    const servers = await requestFromBase<IRadioBrowserServer[]>(
+                    const { data: servers } = await requestFromBase<IRadioBrowserServer[]>(
                         base,
                         '/json/servers',
                     );
@@ -295,13 +311,17 @@ async function getServerCandidates(): Promise<string[]> {
     return Array.from(new Set([...discovered, ...DISCOVERY_BASES]));
 }
 
-async function requestJson<T>(path: string): Promise<T> {
+async function requestJson<T>(
+    path: string,
+    validate?: (data: T) => void,
+): Promise<IRadioResponse<T>> {
     const candidates = await getServerCandidates();
     let lastError: unknown = new RadioBrowserRequestError('No Radio Browser server available');
 
     for (const baseUrl of candidates.slice(0, MAX_SERVER_ATTEMPTS)) {
         try {
             const result = await requestFromBase<T>(baseUrl, path);
+            validate?.(result.data);
             rememberServer(baseUrl);
             return result;
         } catch (error) {
@@ -322,21 +342,46 @@ async function requestJson<T>(path: string): Promise<T> {
     throw lastError;
 }
 
+function validateStationRows(rows: IRadioBrowserStation[]): void {
+    if (
+        !Array.isArray(rows) ||
+        (rows.length > 0 && !rows.some((row) => isRadioStationId(row?.stationuuid)))
+    ) {
+        throw new RadioBrowserRequestError('Invalid station list');
+    }
+}
+
+function getStreamUrl(station: IRadioBrowserStation): string | undefined {
+    if (Number(station.lastcheckok) !== 1) return undefined;
+    return [station.url_resolved, station.url].map(normalizeText).find(isSafeRadioRemoteUrl);
+}
+
+export async function resolveRadioStream(
+    stationId: string,
+): Promise<{ url: string; isHls: boolean }> {
+    if (!isRadioStationId(stationId)) throw new RadioBrowserRequestError('Invalid station ID');
+    const id = stationId.toLowerCase();
+    const { data } = await requestJson(`/json/stations/byuuid/${id}`, validateStationRows);
+    for (const station of data) {
+        if (normalizeText(station?.stationuuid).toLowerCase() !== id) continue;
+        const url = getStreamUrl(station);
+        if (url) return { url, isHls: Number(station.hls) === 1 };
+    }
+    throw new RadioBrowserRequestError('No playable radio stream');
+}
+
 function mapStation(station: IRadioBrowserStation): IRadioBrowserMusicItem | null {
-    if (Number(station.lastcheckok) !== 1) return null;
+    if (!isRadioStationId(station?.stationuuid) || !getStreamUrl(station)) return null;
 
-    const id = normalizeText(station.stationuuid);
+    const id = station.stationuuid.toLowerCase();
     const title = normalizeText(station.name).slice(0, 160);
-    const url = normalizeText(station.url_resolved) || normalizeText(station.url);
-    if (!id || !title || !isSafeRadioRemoteUrl(url)) return null;
+    if (!title) return null;
 
-    const country = normalizeText(station.country);
-    const countryCode = normalizeText(station.countrycode).toUpperCase();
-    const language = normalizeText(station.language);
-    const codec = normalizeText(station.codec).toUpperCase();
+    const country = normalizeText(station.country).slice(0, 48);
+    const countryCode = normalizeText(station.countrycode).toUpperCase().slice(0, 2);
+    const language = normalizeText(station.language).slice(0, 60);
+    const codec = normalizeText(station.codec).toUpperCase().slice(0, 20);
     const bitrate = normalizeCount(station.bitrate);
-    const favicon = normalizeText(station.favicon);
-    const homepage = normalizeText(station.homepage);
     const geoLat = normalizeCoordinate(station.geo_lat, -90, 90);
     const geoLong = normalizeCoordinate(station.geo_long, -180, 180);
     const tags = normalizeText(station.tags)
@@ -354,8 +399,6 @@ function mapStation(station: IRadioBrowserStation): IRadioBrowserMusicItem | nul
         title,
         artist,
         album,
-        artwork: isSafeRadioRemoteUrl(favicon) ? favicon : undefined,
-        url,
         radioBrowser: {
             country,
             countryCode,
@@ -363,8 +406,6 @@ function mapStation(station: IRadioBrowserStation): IRadioBrowserMusicItem | nul
             tags,
             codec,
             bitrate,
-            isHls: Number(station.hls) === 1,
-            homepage: isSafeRadioRemoteUrl(homepage) ? homepage : undefined,
             geoLat,
             geoLong,
             clickCount: normalizeCount(station.clickcount),
@@ -408,24 +449,12 @@ function buildStationSearchPath(
     return buildPath('/json/stations/search', {
         hidebroken: 'true',
         name: filters.query?.trim().slice(0, 120),
-        countrycode: filters.countryCode,
-        language: filters.language,
-        tag: filters.tag,
+        countrycode: filters.countryCode?.trim().toUpperCase(),
+        language: filters.language?.trim().toLowerCase(),
+        tag: filters.tag?.trim().toLowerCase(),
         bitrateMin: filters.bitrateMin,
         bitrateMax: filters.bitrateMax,
         ...extra,
-    });
-}
-
-function explorationCacheKey(filters: IRadioStationFilters, limit: number): string {
-    return JSON.stringify({
-        query: filters.query?.trim().toLowerCase() ?? '',
-        countryCode: filters.countryCode ?? '',
-        language: filters.language ?? '',
-        tag: filters.tag ?? '',
-        bitrateMin: filters.bitrateMin ?? null,
-        bitrateMax: filters.bitrateMax ?? null,
-        limit,
     });
 }
 
@@ -470,95 +499,112 @@ function mixExploreStations(
     return result;
 }
 
-export async function getExploreStations(
+export function getExploreStations(
     filters: IRadioStationFilters,
     requestedLimit = MAX_EXPLORE_STATIONS,
-): Promise<IRadioExploreResult> {
+    options?: IRadioDirectoryLoadOptions,
+) {
     const limit = Math.max(200, Math.min(MAX_EXPLORE_STATIONS, Math.round(requestedLimit)));
-    const cacheKey = explorationCacheKey(filters, limit);
-    const cached = exploreCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-        exploreCache.delete(cacheKey);
-        exploreCache.set(cacheKey, cached);
-        return { data: cached.data, fetchedAt: cached.fetchedAt };
-    }
-    if (cached) exploreCache.delete(cacheKey);
-
-    const results = await Promise.allSettled([
-        requestJson<IRadioBrowserStation[]>(
-            buildStationSearchPath(filters, {
-                order: 'random',
-                limit: Math.min(1000, Math.ceil(limit * 0.9)),
-            }),
-        ),
-        requestJson<IRadioBrowserStation[]>(
-            buildStationSearchPath(filters, {
-                order: 'clicktrend',
-                reverse: 'true',
-                limit: Math.min(220, Math.ceil(limit * 0.22)),
-            }),
-        ),
-    ]);
-
-    let fallbackRows: IRadioBrowserStation[] = [];
-    if (results.every((result) => result.status === 'rejected')) {
-        try {
-            fallbackRows = await requestJson<IRadioBrowserStation[]>(
-                buildStationSearchPath(filters, {
-                    order: 'clickcount',
-                    reverse: 'true',
-                    limit: Math.min(320, limit),
-                }),
-            );
-        } catch {
-            throw new RadioBrowserRequestError('Unable to load Radio Browser explorer');
-        }
-    }
-
-    const rowsOf = (result: PromiseSettledResult<IRadioBrowserStation[]>) =>
-        result.status === 'fulfilled' && Array.isArray(result.value) ? result.value : [];
-    const randomStations = [...rowsOf(results[0]), ...fallbackRows]
-        .map(mapStation)
-        .filter((item): item is IRadioBrowserMusicItem => !!item);
-    const trendingStations = rowsOf(results[1])
-        .map(mapStation)
-        .filter((item): item is IRadioBrowserMusicItem => !!item);
-    const data = mixExploreStations(randomStations, trendingStations, limit);
-    const fetchedAt = Date.now();
-
-    exploreCache.set(cacheKey, {
-        data,
-        fetchedAt,
-        expiresAt: fetchedAt + EXPLORE_CACHE_TTL,
+    const randomLimit = Math.min(1000, Math.ceil(limit * 0.9));
+    const trendingLimit = Math.min(220, Math.ceil(limit * 0.22));
+    const randomPath = buildStationSearchPath(filters, { order: 'random', limit: randomLimit });
+    const trendingPath = buildStationSearchPath(filters, {
+        order: 'clicktrend',
+        reverse: 'true',
+        limit: trendingLimit,
     });
-    while (exploreCache.size > EXPLORE_CACHE_LIMIT) {
-        const oldestKey = exploreCache.keys().next().value as string | undefined;
-        if (!oldestKey) break;
-        exploreCache.delete(oldestKey);
-    }
 
-    return { data, fetchedAt };
+    return loadRadioDirectory(
+        { key: JSON.stringify(['explore', limit, randomPath, trendingPath]), limit },
+        async () => {
+            const [random, trending] = await Promise.allSettled([
+                requestJson(randomPath, validateStationRows),
+                requestJson(trendingPath, validateStationRows),
+            ]);
+            const randomResult = random.status === 'fulfilled' ? random.value : undefined;
+            const trendingResult = trending.status === 'fulfilled' ? trending.value : undefined;
+
+            if (!randomResult && !trendingResult) {
+                const fallbackLimit = Math.min(320, limit);
+                const fallback = await requestJson(
+                    buildStationSearchPath(filters, {
+                        order: 'clickcount',
+                        reverse: 'true',
+                        limit: fallbackLimit,
+                    }),
+                    validateStationRows,
+                );
+                return {
+                    page: {
+                        data: mixExploreStations(
+                            mapStations(fallback.data, fallbackLimit),
+                            [],
+                            limit,
+                        ),
+                        nextOffset: null,
+                    },
+                    canCache: fallback.canCache,
+                    partial: true,
+                };
+            }
+
+            return {
+                page: {
+                    data: mixExploreStations(
+                        mapStations(randomResult?.data ?? [], randomLimit),
+                        mapStations(trendingResult?.data ?? [], trendingLimit),
+                        limit,
+                    ),
+                    nextOffset: null,
+                },
+                canCache: randomResult?.canCache !== false && trendingResult?.canCache !== false,
+                partial: !randomResult || !trendingResult,
+            };
+        },
+        options,
+    );
 }
 
-export async function searchStations(
+function mapStations(rows: IRadioBrowserStation[], limit: number): IRadioBrowserMusicItem[] {
+    const stations = new Map<string, IRadioBrowserMusicItem>();
+    for (const row of rows.slice(0, limit)) {
+        const station = mapStation(row);
+        if (station && !stations.has(station.id)) stations.set(station.id, station);
+    }
+    return [...stations.values()];
+}
+
+export function searchStations(
     filters: IRadioStationFilters,
     offset: number,
-    limit = 40,
-): Promise<IRadioStationSearchResult> {
+    options?: IRadioDirectoryLoadOptions,
+) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > MAX_SEARCH_OFFSET) {
+        throw new RadioBrowserRequestError('Invalid station offset');
+    }
     const path = buildStationSearchPath(filters, {
         order: 'clickcount',
         reverse: 'true',
         offset,
-        limit,
+        limit: SEARCH_PAGE_SIZE,
     });
-    const rows = await requestJson<IRadioBrowserStation[]>(path);
-    if (!Array.isArray(rows)) throw new RadioBrowserRequestError('Invalid station list');
-
-    return {
-        data: rows.map(mapStation).filter((item): item is IRadioBrowserMusicItem => !!item),
-        isEnd: rows.length < limit,
-        nextOffset: offset + rows.length,
-    };
+    const next = offset + SEARCH_PAGE_SIZE;
+    const nextOffset = next <= MAX_SEARCH_OFFSET ? next : undefined;
+    return loadRadioDirectory(
+        { key: path, limit: SEARCH_PAGE_SIZE, nextOffset },
+        async () => {
+            const { data: rows, canCache } = await requestJson(path, validateStationRows);
+            return {
+                page: {
+                    data: mapStations(rows, SEARCH_PAGE_SIZE),
+                    // 翻页以服务端返回的行数为准，无效或重复条目不改变偏移。
+                    nextOffset: rows.length >= SEARCH_PAGE_SIZE ? (nextOffset ?? null) : null,
+                },
+                canCache,
+            };
+        },
+        options,
+    );
 }
 
 async function loadFacets(): Promise<IRadioBrowserFacets> {
@@ -586,8 +632,9 @@ async function loadFacets(): Promise<IRadioBrowserFacets> {
         throw new RadioBrowserRequestError('Unable to load Radio Browser facets');
     }
 
-    const valueOrEmpty = (result: PromiseSettledResult<IRadioBrowserFacetRecord[]>) =>
-        result.status === 'fulfilled' ? result.value : [];
+    const valueOrEmpty = (
+        result: PromiseSettledResult<IRadioResponse<IRadioBrowserFacetRecord[]>>,
+    ) => (result.status === 'fulfilled' ? result.value.data : []);
 
     return {
         countries: mapFacets(valueOrEmpty(results[0]), 'iso_3166_1', 250),

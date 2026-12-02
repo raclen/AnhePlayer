@@ -67,9 +67,17 @@ pub async fn http_request(
     let resp = req_builder.send().await.map_err(|e| e.to_string())?;
     let status_code = resp.status().as_u16();
 
-    let mut res_headers = HashMap::new();
+    let mut res_headers: HashMap<String, String> = HashMap::new();
     for (k, v) in resp.headers() {
         if let Ok(val) = v.to_str() {
+            // 缓存限制可能分散在多个同名响应头，不能让最后一项覆盖前面的 no-store 等规则。
+            if matches!(k.as_str(), "cache-control" | "pragma") {
+                if let Some(existing) = res_headers.get_mut(k.as_str()) {
+                    existing.push_str(", ");
+                    existing.push_str(val);
+                    continue;
+                }
+            }
             res_headers.insert(k.as_str().to_string(), val.to_string());
         }
     }

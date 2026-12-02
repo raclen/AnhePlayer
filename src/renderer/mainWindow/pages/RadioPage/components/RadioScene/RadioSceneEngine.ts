@@ -17,8 +17,55 @@ export interface IRadioSceneEngineCallbacks {
     onContextRestored: () => void;
 }
 
+interface IRadioSceneTheme {
+    bg: THREE.Color;
+    brand: THREE.Color;
+    textPrimary: THREE.Color;
+    border: THREE.Color;
+    accent: THREE.Color;
+    isLight: boolean;
+}
+
 function cssColor(name: string, fallback: string): string {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
+function parseCssColor(raw: string, fallback: string): THREE.Color {
+    const value = raw.trim() || fallback;
+    const rgbMatch = value.match(/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i);
+    if (rgbMatch) {
+        return new THREE.Color().setRGB(
+            Number(rgbMatch[1]) / 255,
+            Number(rgbMatch[2]) / 255,
+            Number(rgbMatch[3]) / 255,
+            THREE.SRGBColorSpace,
+        );
+    }
+    try {
+        return new THREE.Color(value);
+    } catch {
+        return new THREE.Color(fallback);
+    }
+}
+
+function readSceneTheme(): IRadioSceneTheme {
+    const bg = parseCssColor(cssColor('--color-bg-base', '#121212'), '#121212');
+    const brand = parseCssColor(cssColor('--color-text-brand', '#34d399'), '#34d399');
+    const textPrimary = parseCssColor(cssColor('--color-text-primary', '#ffffff'), '#ffffff');
+    const border = parseCssColor(
+        cssColor('--color-border-strong', cssColor('--color-border-default', '#6c8178')),
+        '#6c8178',
+    );
+    const accent = parseCssColor(cssColor('--color-status-warn-fill', '#fbbf24'), '#fbbf24');
+    const luminance = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
+    return {
+        bg,
+        brand,
+        textPrimary,
+        border,
+        accent,
+        isLight: luminance > 0.25,
+    };
 }
 
 function createDotTexture(): THREE.CanvasTexture {
@@ -47,8 +94,9 @@ function createRingTexture(): THREE.CanvasTexture {
     context.beginPath();
     context.arc(64, 64, 52, 0, Math.PI * 2);
     context.lineWidth = 4;
-    context.strokeStyle = 'rgba(56, 214, 162, 0.9)';
-    context.shadowColor = 'rgba(56, 214, 162, 0.85)';
+    // 绘制纯白轮廓，运行时通过 SpriteMaterial.color 随主题品牌色着色
+    context.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    context.shadowColor = 'rgba(255, 255, 255, 0.85)';
     context.shadowBlur = 10;
     context.stroke();
     const texture = new THREE.CanvasTexture(canvas);
@@ -90,7 +138,7 @@ function createGraticule(radius: number): THREE.LineSegments {
     );
 }
 
-function createGenreLabel(text: string): THREE.Sprite {
+function createGenreLabel(text: string, textColor: string, shadowColor: string): THREE.Sprite {
     const canvas = document.createElement('canvas');
     canvas.width = 320;
     canvas.height = 72;
@@ -99,9 +147,9 @@ function createGenreLabel(text: string): THREE.Sprite {
         '600 25px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
-    context.shadowColor = 'rgba(0, 0, 0, 0.92)';
-    context.shadowBlur = 8;
-    context.fillStyle = 'rgba(245, 252, 248, 0.95)';
+    context.shadowColor = shadowColor;
+    context.shadowBlur = 10;
+    context.fillStyle = textColor;
     context.fillText(text, 160, 36);
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
@@ -141,6 +189,8 @@ export class RadioSceneEngine {
     private signalWaves: THREE.Sprite[] = [];
     private selectedKey: string | null = null;
     private playingKey: string | null = null;
+    private highlightedFamily: RadioGenreFamily | null = null;
+    private theme: IRadioSceneTheme = readSceneTheme();
     private isLivePlaying = false;
     private animationFrame: number | null = null;
     private transitionStart = 0;
@@ -199,9 +249,10 @@ export class RadioSceneEngine {
         this.controls.minDistance = 5.8;
         this.controls.maxDistance = 17;
 
-        // 构建全屏深空着色器背景
+        // 构建透明星空/氛围叠加着色器（与页面主题背景融合，并响应主题品牌色与明暗）
         const skyGeometry = new THREE.PlaneGeometry(2, 2);
         this.skyMaterial = new THREE.ShaderMaterial({
+            transparent: true,
             vertexShader: `
                 varying vec2 vUv;
                 void main() {
@@ -214,6 +265,9 @@ export class RadioSceneEngine {
                 uniform float uTime;
                 uniform float uLive;
                 uniform vec2 uTilt;
+                uniform vec3 uBrandColor;
+                uniform vec3 uTextColor;
+                uniform float uIsLight;
 
                 varying vec2 vUv;
 
@@ -238,28 +292,33 @@ export class RadioSceneEngine {
                     vec2 p = vUv - 0.5;
                     p.x *= uAspect;
 
-                    // 1. 深空氛围晕光（参考 roamdial.com 墨绿暗青基调与径向辐射）
-                    float g = exp(-dot(p, p) * 2.8);
-                    vec3 c = vec3(0.0035, 0.0085, 0.0078) + mix(vec3(0.0025, 0.0068, 0.0055), vec3(0.0020, 0.0058, 0.0075), 0.5) * g;
-                    c += vec3(0.008, 0.024, 0.018) * exp(-length(p - vec2(0.2, -0.15)) * 3.0);
-                    c += vec3(0.010, 0.016, 0.024) * exp(-length(p - vec2(-0.25, 0.22)) * 3.2);
+                    // 1. 主题联动氛围光晕（透明叠加，保留底层主题 --bg-image 与 iframe）
+                    float centerGlow = exp(-dot(p, p) * 2.6);
+                    float orbA = exp(-length(p - vec2(0.22, -0.16) + uTilt * 0.03) * 3.0);
+                    float orbB = exp(-length(p - vec2(-0.24, 0.20) + uTilt * 0.02) * 3.2);
+                    float glowWeight = centerGlow * 0.45 + orbA * 0.35 + orbB * 0.25;
+                    float glowAlpha = glowWeight * mix(0.11, 0.06, uIsLight) * mix(1.0, 1.25, uLive);
+                    vec3 glowColor = mix(uBrandColor, uTextColor, 0.15);
 
                     vec2 s = vUv * vec2(uAspect, 1.0);
                     float dr = mix(1.0, 2.2, uLive);
 
-                    // 2. 多层级闪烁星空（远景微尘、中景闪烁恒星、近景明亮星点）
+                    // 2. 多层级闪烁星点
                     float st1 = stars((s + uTilt * 0.012) * 80.0 + uTime * vec2(0.035, 0.010) * dr, 0.12, 0.13, uTime, uLive);
-                    float st2 = stars((s + uTilt * 0.028) * 36.0 + uTime * vec2(0.045, 0.014) * dr, 0.065, 0.088, uTime, uLive) * 2.5;
-                    float st3 = stars((s + uTilt * 0.045) * 16.0 + uTime * vec2(0.055, 0.016) * dr, 0.028, 0.055, uTime, uLive) * 4.2;
+                    float st2 = stars((s + uTilt * 0.028) * 36.0 + uTime * vec2(0.045, 0.014) * dr, 0.065, 0.088, uTime, uLive) * 2.2;
+                    float st3 = stars((s + uTilt * 0.045) * 16.0 + uTime * vec2(0.055, 0.016) * dr, 0.028, 0.055, uTime, uLive) * 3.6;
 
-                    float st = st1 + st2 + st3;
-                    vec3 starColor = mix(vec3(0.72, 0.88, 0.82), vec3(0.96, 0.98, 1.0), hh(floor((s + uTilt * 0.02) * 36.0)));
-                    c += starColor * st * 0.09 * mix(1.0, 1.35, uLive);
+                    float st = st1 * mix(1.0, 0.35, uIsLight) + st2 + st3;
+                    float starMix = hh(floor((s + uTilt * 0.02) * 36.0));
+                    vec3 starColor = mix(uBrandColor, uTextColor, mix(0.35 + 0.55 * starMix, 0.25 * starMix, uIsLight));
+                    float starAlpha = clamp(st * mix(0.16, 0.09, uIsLight) * mix(1.0, 1.35, uLive), 0.0, 0.85);
 
-                    // 3. 动态流星划过天际（roamdial.com 招牌灵动画感）
+                    // 3. 动态流星
                     float mt = uTime / 12.0;
                     float mi = floor(mt);
                     float mf = fract(mt) * 12.0;
+                    float meteorAlpha = 0.0;
+                    vec3 meteorColor = mix(uBrandColor, uTextColor, 0.45);
                     if (mf < 1.25 && hh(vec2(mi, 0.72)) < 0.88) {
                         vec2 h0 = vec2(uAspect * (0.28 + 0.62 * hh(vec2(mi, 1.3))), 0.65 + 0.32 * hh(vec2(mi, 7.9))) + uTilt * 0.03;
                         vec2 dir = normalize(vec2(-0.76 - 0.45 * hh(vec2(mi, 3.1)), -0.42));
@@ -268,10 +327,14 @@ export class RadioSceneEngine {
                         float along = dot(q, -dir);
                         float across = abs(q.x * dir.y - q.y * dir.x);
                         float streak = step(0.0, along) * (1.0 - smoothstep(0.0, 0.20, along)) * (1.0 - smoothstep(0.0, 0.0024, across)) * sin(3.14159 * k);
-                        c += vec3(0.40, 0.55, 0.50) * streak * 1.6;
+                        meteorAlpha = clamp(streak * mix(0.72, 0.32, uIsLight), 0.0, 0.88);
                     }
 
-                    gl_FragColor = vec4(c, 1.0);
+                    float totalAlpha = clamp(glowAlpha + starAlpha + meteorAlpha, 0.0, 0.92);
+                    vec3 finalColor = (glowColor * glowAlpha + starColor * starAlpha + meteorColor * meteorAlpha) / max(totalAlpha, 0.0001);
+
+                    gl_FragColor = vec4(finalColor, totalAlpha);
+                    #include <colorspace_fragment>
                 }
             `,
             uniforms: {
@@ -279,6 +342,9 @@ export class RadioSceneEngine {
                 uTime: { value: 0.0 },
                 uLive: { value: 0.0 },
                 uTilt: { value: new THREE.Vector2(0, 0) },
+                uBrandColor: { value: new THREE.Color('#34d399') },
+                uTextColor: { value: new THREE.Color('#ffffff') },
+                uIsLight: { value: 0.0 },
             },
             depthTest: false,
             depthWrite: false,
@@ -349,19 +415,10 @@ export class RadioSceneEngine {
         this.nodeIndexByKey = new Map(nodes.map((node, index) => [node.key, index]));
         const positions = new Float32Array(nodes.length * 3);
         const colors = new Float32Array(nodes.length * 3);
-        const brand = new THREE.Color(cssColor('--color-text-brand', '#38d6a2'));
-        const warm = new THREE.Color('#f0a55b');
 
         nodes.forEach((node, index) => {
             const position = this.layout === 'globe' ? node.globePosition : node.genrePosition;
             position.toArray(positions, index * 3);
-            const color = brand
-                .clone()
-                .lerp(
-                    warm,
-                    this.layout === 'genres' ? node.popularity * 0.72 : node.popularity * 0.3,
-                );
-            color.toArray(colors, index * 3);
         });
 
         this.pointGeometry.dispose();
@@ -369,6 +426,7 @@ export class RadioSceneEngine {
         this.pointGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
         this.pointGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         this.points.geometry = this.pointGeometry;
+        this.applyNodeColors();
         this.pointGeometry.computeBoundingSphere();
         this.rebuildGenreLabels();
         this.updateHalos();
@@ -465,34 +523,8 @@ export class RadioSceneEngine {
 
     /** 高亮突出选中流派粒子簇，其他流派粒子优雅暗化 */
     highlightGenreFamily(family: RadioGenreFamily | null): void {
-        const colorAttr = this.pointGeometry.getAttribute('color') as
-            | THREE.BufferAttribute
-            | undefined;
-        if (!colorAttr) return;
-
-        const brand = new THREE.Color(cssColor('--color-text-brand', '#38d6a2'));
-        const warm = new THREE.Color('#f0a55b');
-        const dimmed = new THREE.Color('#19322b');
-
-        this.nodes.forEach((node, index) => {
-            const isMatched = family == null || node.genreFamily === family;
-            let c: THREE.Color;
-            if (isMatched) {
-                c = brand
-                    .clone()
-                    .lerp(
-                        warm,
-                        this.layout === 'genres' ? node.popularity * 0.72 : node.popularity * 0.3,
-                    );
-                if (family != null) {
-                    c.multiplyScalar(1.22);
-                }
-            } else {
-                c = dimmed;
-            }
-            c.toArray(colorAttr.array as Float32Array, index * 3);
-        });
-        colorAttr.needsUpdate = true;
+        this.highlightedFamily = family;
+        this.applyNodeColors();
     }
 
     getCenterKey(): string | null {
@@ -503,13 +535,32 @@ export class RadioSceneEngine {
     }
 
     updateTheme(): void {
-        const brand = new THREE.Color(cssColor('--color-text-brand', '#38d6a2'));
-        const border = new THREE.Color(cssColor('--color-border-default', '#6c8178'));
+        this.theme = readSceneTheme();
+        const { brand, textPrimary, border, accent, isLight } = this.theme;
+
+        this.skyMaterial.uniforms.uBrandColor.value.copy(brand);
+        this.skyMaterial.uniforms.uTextColor.value.copy(textPrimary);
+        this.skyMaterial.uniforms.uIsLight.value = isLight ? 1.0 : 0.0;
+
         this.pointMaterial.color.set(0xffffff);
-        (this.globe.material as THREE.MeshBasicMaterial).color.copy(brand);
-        (this.graticule.material as THREE.LineBasicMaterial).color.copy(border);
+
+        const globeMat = this.globe.material as THREE.MeshBasicMaterial;
+        globeMat.color.copy(brand);
+        globeMat.opacity = isLight ? 0.09 : 0.065;
+
+        const graticuleMat = this.graticule.material as THREE.LineBasicMaterial;
+        graticuleMat.color.copy(border);
+        graticuleMat.opacity = isLight ? 0.16 : 0.12;
+
         (this.selectedHalo.material as THREE.SpriteMaterial).color.copy(brand);
-        (this.playingHalo.material as THREE.SpriteMaterial).color.set('#f4a261');
+        (this.playingHalo.material as THREE.SpriteMaterial).color.copy(accent);
+
+        this.signalWaves.forEach((sprite) => {
+            (sprite.material as THREE.SpriteMaterial).color.copy(brand);
+        });
+
+        this.applyNodeColors();
+        this.rebuildGenreLabels();
     }
 
     dispose(): void {
@@ -544,6 +595,37 @@ export class RadioSceneEngine {
         this.ringTexture.dispose();
         this.renderer.dispose();
         this.renderer.domElement.remove();
+    }
+
+    private applyNodeColors(): void {
+        const colorAttr = this.pointGeometry.getAttribute('color') as
+            | THREE.BufferAttribute
+            | undefined;
+        if (!colorAttr) return;
+
+        const { bg, brand, accent, isLight } = this.theme;
+        const dimmed = brand.clone().lerp(bg, isLight ? 0.78 : 0.8);
+        const family = this.highlightedFamily;
+
+        this.nodes.forEach((node, index) => {
+            const isMatched = family == null || node.genreFamily === family;
+            let c: THREE.Color;
+            if (isMatched) {
+                c = brand
+                    .clone()
+                    .lerp(
+                        accent,
+                        this.layout === 'genres' ? node.popularity * 0.72 : node.popularity * 0.3,
+                    );
+                if (family != null && !isLight) {
+                    c.multiplyScalar(1.22);
+                }
+            } else {
+                c = dimmed;
+            }
+            c.toArray(colorAttr.array as Float32Array, index * 3);
+        });
+        colorAttr.needsUpdate = true;
     }
 
     private startCameraFlight(
@@ -582,10 +664,13 @@ export class RadioSceneEngine {
         this.nodes.forEach((node) =>
             counts.set(node.genreFamily, (counts.get(node.genreFamily) ?? 0) + 1),
         );
+        const textColor = cssColor('--color-text-primary', '#ffffff');
+        const bgSrgb = this.theme.bg.clone().convertLinearToSRGB();
+        const shadowColor = `rgba(${Math.round(bgSrgb.r * 255)}, ${Math.round(bgSrgb.g * 255)}, ${Math.round(bgSrgb.b * 255)}, 0.92)`;
         for (const family of RADIO_GENRE_FAMILIES) {
             const count = counts.get(family) ?? 0;
             if (count === 0) continue;
-            const label = createGenreLabel(`${family}  ${count}`);
+            const label = createGenreLabel(`${family}  ${count}`, textColor, shadowColor);
             label.position.copy(getRadioGenreAnchor(family)).add(new THREE.Vector3(0, 0.52, 0));
             this.genreLabels.add(label);
         }

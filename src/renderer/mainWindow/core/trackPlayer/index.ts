@@ -11,11 +11,8 @@ import { isSameMedia } from '@common/mediaKey';
 import musicItemToSlim from '@common/musicItemToSlim';
 import delay from '@common/delay';
 import throttle from '@common/throttle';
-import {
-    isRadioBrowserMedia,
-    isSafeRadioRemoteUrl,
-    type IRadioBrowserMusicItem,
-} from '@common/radioBrowser';
+import { isRadioBrowserMedia, type IRadioBrowserMusicItem } from '@common/radioBrowser';
+import { resolveRadioStream } from '@infra/radioBrowser/renderer';
 import musicSheet from '@infra/musicSheet/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
 import appConfig from '@infra/appConfig/renderer';
@@ -1183,15 +1180,7 @@ class TrackPlayer {
         quality: IMusic.IQualityKey,
     ): Promise<IResolvedMediaSource | null> {
         if (isRadioBrowserMedia(musicItem)) {
-            const station = musicItem as IRadioBrowserMusicItem;
-            if (!isSafeRadioRemoteUrl(station.url)) {
-                throw new Error('Unsafe radio stream URL');
-            }
-            return {
-                url: station.url,
-                isHls: station.radioBrowser?.isHls === true,
-                publicOnly: true,
-            };
+            return { ...(await resolveRadioStream(musicItem.id)), publicOnly: true };
         }
 
         const startedAt = performance.now();

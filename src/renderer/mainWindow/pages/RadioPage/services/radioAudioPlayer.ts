@@ -10,7 +10,7 @@
 import Hls from 'hls.js';
 import { atom, getDefaultStore, useAtomValue, type PrimitiveAtom } from 'jotai';
 import type { IRadioBrowserMusicItem } from '@common/radioBrowser';
-import { isSafeRadioRemoteUrl } from '@common/radioBrowser';
+import { resolveRadioStream } from '@infra/radioBrowser/renderer';
 import requestForwarder from '@infra/requestForwarder/renderer';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { playerStateAtom, store as musicStore } from '@renderer/mainWindow/core/trackPlayer/store';
@@ -88,26 +88,33 @@ class RadioAudioPlayer {
     }
 
     async play(station: IRadioBrowserMusicItem): Promise<void> {
-        if (!isSafeRadioRemoteUrl(station.url)) {
-            store.set(radioPlaybackStateAtom, 'error');
-            throw new Error('Unsafe radio stream URL');
-        }
-
         const sessionId = ++this.loadSessionId;
         this.destroyHls();
         this.audio.pause();
         this.audio.removeAttribute('src');
+        this.audio.load();
+
+        store.set(radioCurrentStationAtom, station);
+        store.set(radioPlaybackStateAtom, 'buffering');
+
+        // 电台目录只提供 UUID 和展示字段，开始播放才解析当前直播地址。
+        let stream: Awaited<ReturnType<typeof resolveRadioStream>>;
+        try {
+            stream = await resolveRadioStream(station.id);
+        } catch (error) {
+            if (this.loadSessionId !== sessionId) return;
+            store.set(radioPlaybackStateAtom, 'error');
+            throw error;
+        }
+        if (this.loadSessionId !== sessionId) return;
 
         // 隔离：开始播放电台时，若音乐播放器正在播放音乐，则将其暂停
         if (musicStore.get(playerStateAtom) === PlayerState.Playing) {
             trackPlayer.pause();
         }
 
-        store.set(radioCurrentStationAtom, station);
-        store.set(radioPlaybackStateAtom, 'buffering');
-
-        const rawUrl = station.url;
-        const hlsStream = this.isHls(rawUrl, station);
+        const rawUrl = stream.url;
+        const hlsStream = stream.isHls || this.isHls(rawUrl);
 
         if (hlsStream && Hls.isSupported()) {
             this.hls = new Hls({ enableWorker: true });
@@ -170,7 +177,7 @@ class RadioAudioPlayer {
             this.pause();
         } else if (state === 'paused') {
             this.resume();
-        } else {
+        } else if (state !== 'buffering') {
             const station = store.get(radioCurrentStationAtom);
             if (station) {
                 this.play(station).catch(() => {});
@@ -211,8 +218,7 @@ class RadioAudioPlayer {
         }
     }
 
-    private isHls(url: string, station?: IRadioBrowserMusicItem): boolean {
-        if (station?.radioBrowser?.isHls === true) return true;
+    private isHls(url: string): boolean {
         try {
             return new URL(url).pathname.endsWith('.m3u8');
         } catch {

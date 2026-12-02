@@ -116,7 +116,9 @@ jobs:
                   # 安装包、签名和清单全部校验成功后，再由最后一步公开。
                   releaseDraft: true
                   prerelease: false
-                  uploadUpdaterJson: true
+                  # tauri-action 的有效输入名为 includeUpdaterJson（默认 true），
+                  # 旧写法 uploadUpdaterJson 会被忽略并产生未知输入警告
+                  includeUpdaterJson: true
                   updaterJsonPreferNsis: true
                   # dispatch 验证构建跳过打包：NSIS 需要从 GitHub Releases 下载，
                   # 该外部依赖一旦 504 就会吞掉整轮编译成果；标签发版仍完整打包。

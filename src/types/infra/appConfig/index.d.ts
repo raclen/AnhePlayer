@@ -117,6 +117,8 @@ interface _IAppConfig {
 
     /** 恢复歌单时行为 */
     'backup.resumeBehavior': 'append' | 'overwrite';
+    /** WebDAV 同步模式：开启后自动同步歌单到远程 */
+    'backup.webdav.autoSync': boolean;
     /** URL */
     'backup.webdav.url': string;
     /** 用户名 */

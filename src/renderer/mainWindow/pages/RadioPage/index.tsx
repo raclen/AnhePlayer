@@ -15,6 +15,7 @@ import {
     Pause,
     Play,
     Radio,
+    RefreshCw,
     Search,
     SkipBack,
     SkipForward,
@@ -82,6 +83,13 @@ const GENRE_FILTERS: Array<{ label: RadioGenreFamily | '全部'; tag: string }> 
 
 type TuningState = 'idle' | 'interacting' | 'settling' | 'locked' | 'buffering' | 'error';
 
+const cacheTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+});
+
 function stationKey(station: Pick<IRadioBrowserMusicItem, 'platform' | 'id'>): string {
     return compositeKey(station.platform, String(station.id));
 }
@@ -138,13 +146,37 @@ export default function RadioPage() {
     } | null>(null);
     const tuningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    const { stations, facets, status, retry } = useRadioExplorer(filters);
+    const { stations, facets, status, cachedAt, hasDirectory, refresh } = useRadioExplorer(filters);
     const {
         results: searchResults,
         status: searchStatus,
+        loadingMore: loadingMoreSearch,
+        cachedAt: searchCachedAt,
+        hasDirectory: hasSearchDirectory,
         canLoadMore: canLoadMoreSearch,
+        refresh: refreshSearch,
+        retry: retrySearch,
         loadMore: loadMoreSearch,
     } = useRadioSearch(searchQuery, searchOpen);
+    const searching = searchOpen && !!searchQuery.trim();
+    const showDirectoryStatus =
+        cachedAt !== undefined || (hasDirectory && status !== RequestStatus.Done);
+    const directoryCacheHint =
+        cachedAt !== undefined
+            ? t('radio.cached_channels_at', { time: cacheTimeFormat.format(cachedAt) })
+            : undefined;
+    const searchCacheHint =
+        searchCachedAt !== undefined
+            ? t('radio.cached_channels_at', { time: cacheTimeFormat.format(searchCachedAt) })
+            : undefined;
+    const searchNotice =
+        searchStatus === RequestStatus.Error
+            ? t(hasSearchDirectory ? 'radio.directory_retained_hint' : 'status.load_error')
+            : searchStatus === RequestStatus.Pending && !loadingMoreSearch
+              ? hasSearchDirectory
+                  ? t('radio.refreshing_directory')
+                  : `${t('common.loading')}…`
+              : searchCacheHint;
 
     const allStations = useMemo(() => {
         if (
@@ -214,7 +246,10 @@ export default function RadioPage() {
     const playingKey = radioStation
         ? compositeKey(radioStation.platform, String(radioStation.id))
         : null;
-    const selectedStation = selectedKey ? (nodeByKey.get(selectedKey)?.station ?? null) : null;
+    const selectedStation = selectedKey
+        ? (nodeByKey.get(selectedKey)?.station ??
+          (selectedKey === playingKey ? radioStation : null))
+        : null;
     const hoveredStation = hoveredKey ? (nodeByKey.get(hoveredKey)?.station ?? null) : null;
     const selectedFavorite = useRadioIsFavorite(
         selectedStation ?? { platform: RADIO_BROWSER_PLATFORM, id: '' },
@@ -288,8 +323,8 @@ export default function RadioPage() {
     }, []);
 
     useEffect(() => {
-        if (selectedKey && nodeByKey.has(selectedKey)) return;
-        if (playingKey && nodeByKey.has(playingKey)) {
+        if (selectedKey && (nodeByKey.has(selectedKey) || selectedKey === playingKey)) return;
+        if (playingKey) {
             setSelectedKey(playingKey);
             return;
         }
@@ -600,9 +635,26 @@ export default function RadioPage() {
                             <Radio size={18} />
                             <strong>{t('radio.title')}</strong>
                         </div>
-                        <span className="p-radio-explorer__station-badge">
-                            {t('radio.station_count', { count: nodes.length })}
-                        </span>
+                        {showDirectoryStatus ? (
+                            <output
+                                className="p-radio-explorer__station-badge"
+                                title={
+                                    status === RequestStatus.Error
+                                        ? t('radio.directory_retained_hint')
+                                        : directoryCacheHint
+                                }
+                            >
+                                {status === RequestStatus.Pending
+                                    ? t('radio.refreshing_directory')
+                                    : status === RequestStatus.Error
+                                      ? t('radio.directory_retained')
+                                      : t('radio.cached_channels')}
+                            </output>
+                        ) : (
+                            <span className="p-radio-explorer__station-badge">
+                                {t('radio.station_count', { count: nodes.length })}
+                            </span>
+                        )}
                     </div>
                 </div>
 
@@ -621,6 +673,16 @@ export default function RadioPage() {
                             }}
                         >
                             <Search size={16} />
+                        </button>
+                        <button
+                            className="p-radio-explorer__icon-btn"
+                            type="button"
+                            title={t('radio.refresh_directory')}
+                            aria-label={t('radio.refresh_directory')}
+                            disabled={(searching ? searchStatus : status) === RequestStatus.Pending}
+                            onClick={searching ? refreshSearch : refresh}
+                        >
+                            <RefreshCw size={16} />
                         </button>
                         <div
                             className="p-radio-explorer__view-switch"
@@ -746,6 +808,11 @@ export default function RadioPage() {
                     </button>
                     {searchQuery.trim() && (
                         <div key={searchQuery.trim()} className="p-radio-explorer__search-results">
+                            {searchNotice && (
+                                <span role="status" title={searchCacheHint}>
+                                    {searchNotice}
+                                </span>
+                            )}
                             {searchResults.map((station) => (
                                 <button
                                     type="button"
@@ -767,27 +834,26 @@ export default function RadioPage() {
                                     </span>
                                 </button>
                             ))}
-                            {searchStatus === RequestStatus.Pending && !canLoadMoreSearch && (
-                                <span role="status">{t('common.loading')}…</span>
-                            )}
-                            {searchStatus === RequestStatus.Error && (
-                                <span role="status">{t('status.load_error')}</span>
-                            )}
+                            {loadingMoreSearch && <span role="status">{t('common.loading')}…</span>}
                             {searchStatus === RequestStatus.Done &&
                                 searchResults.length === 0 &&
                                 !canLoadMoreSearch && <span role="status">{t('radio.empty')}</span>}
-                            {canLoadMoreSearch && (
+                            {searchStatus === RequestStatus.Error && (
+                                <button
+                                    className="p-radio-explorer__search-more"
+                                    type="button"
+                                    onClick={retrySearch}
+                                >
+                                    {t('common.retry')}
+                                </button>
+                            )}
+                            {canLoadMoreSearch && searchStatus !== RequestStatus.Pending && (
                                 <button
                                     className="p-radio-explorer__search-more"
                                     type="button"
                                     onClick={loadMoreSearch}
-                                    disabled={searchStatus === RequestStatus.Pending}
                                 >
-                                    {searchStatus === RequestStatus.Pending
-                                        ? `${t('common.loading')}…`
-                                        : searchStatus === RequestStatus.Error
-                                          ? t('common.retry')
-                                          : t('radio.search_more')}
+                                    {t('radio.search_more')}
                                 </button>
                             )}
                         </div>
@@ -1046,14 +1112,16 @@ export default function RadioPage() {
                 </section>
             )}
 
-            {status === RequestStatus.Pending && stations.length === 0 && (
-                <div className="p-radio-explorer__status">{t('radio.loading_world')}</div>
+            {status === RequestStatus.Pending && !hasDirectory && (
+                <div className="p-radio-explorer__status" role="status">
+                    {t('radio.loading_world')}
+                </div>
             )}
-            {status === RequestStatus.Error && (
+            {status === RequestStatus.Error && !hasDirectory && (
                 <div className="p-radio-explorer__status is-error">
                     <AlertTriangle size={26} />
                     <span>{t('radio.load_error')}</span>
-                    <button type="button" onClick={retry}>
+                    <button type="button" onClick={refresh}>
                         {t('common.retry')}
                     </button>
                 </div>

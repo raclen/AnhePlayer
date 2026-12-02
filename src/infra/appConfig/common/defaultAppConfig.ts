@@ -35,6 +35,7 @@ const defaultAppConfig: IAppConfig = {
     'download.concurrency': 5,
     'normal.musicListHideColumns': ['duration'],
     'backup.resumeBehavior': 'append',
+    'backup.webdav.autoSync': false,
     'normal.language': 'zh-CN',
     'customize.brandName': '',
     'customize.startupPage': 'favorite',

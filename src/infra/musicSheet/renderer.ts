@@ -25,7 +25,7 @@ import type {
 import { compositeKey } from '@common/mediaKey';
 import {
     isRadioBrowserMedia,
-    isSafeRadioRemoteUrl,
+    isRadioDirectoryStation,
     type IRadioBrowserMusicItem,
 } from '@common/radioBrowser';
 import musicItemToSlim from '@common/musicItemToSlim';
@@ -305,9 +305,9 @@ class MusicSheetRenderer {
         if (this.radioFavoriteIdSet.has(key)) return;
 
         this.radioFavoriteIdSet.add(key);
-        if ('url' in item && typeof item.url === 'string' && isSafeRadioRemoteUrl(item.url)) {
+        if (isRadioDirectoryStation(item)) {
             store.set(radioFavoritesAtom, (current) => [
-                item as IRadioBrowserMusicItem,
+                item,
                 ...current.filter((station) => compositeKey(station.platform, station.id) !== key),
             ]);
         }
@@ -534,13 +534,7 @@ class MusicSheetRenderer {
         const detail = await mod.getSheetDetail(RADIO_FAVORITE_SHEET_ID);
         if (!detail) return;
         const fullItems = await mod.getRawMusicItems(detail.musicList);
-        const stations = fullItems.filter(
-            (item): item is IRadioBrowserMusicItem =>
-                isRadioBrowserMedia(item) &&
-                typeof item.url === 'string' &&
-                isSafeRadioRemoteUrl(item.url) &&
-                !!item.radioBrowser,
-        );
+        const stations = fullItems.filter(isRadioDirectoryStation);
         const nextSet = new Set(
             stations.map((station) => compositeKey(station.platform, String(station.id))),
         );

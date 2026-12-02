@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SettingsCard } from '../components/SettingsCard';
 import { SettingRow } from '../components/SettingRow';
@@ -6,13 +6,20 @@ import { RadioGroup } from '@renderer/mainWindow/components/ui/RadioGroup';
 import { Input } from '@renderer/mainWindow/components/ui/Input';
 import { Select } from '@renderer/mainWindow/components/ui/Select';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
+import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { useBufferedConfigInput } from '../hooks/useBufferedConfigInput';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import { showModal, closeModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
+import appConfig from '@infra/appConfig/renderer';
 import backup from '@infra/backup/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
-import type { RestoreMode, IBackupResult } from '@appTypes/infra/backup';
+import type {
+    RestoreMode,
+    IBackupResult,
+    IWebDavSyncStatus,
+    WebDavSyncDirection,
+} from '@appTypes/infra/backup';
 
 /**
  * 备份与恢复设置
@@ -22,13 +29,56 @@ import type { RestoreMode, IBackupResult } from '@appTypes/infra/backup';
 export function BackupSection() {
     const { t } = useTranslation();
     const [resumeBehavior, setResumeBehavior] = useConfigValue('backup.resumeBehavior');
+    const [autoSync, setAutoSync] = useConfigValue('backup.webdav.autoSync');
 
     const webdavUrl = useBufferedConfigInput('backup.webdav.url');
     const webdavUsername = useBufferedConfigInput('backup.webdav.username');
     const webdavPassword = useBufferedConfigInput('backup.webdav.password');
 
-    const [backupMode, setBackupMode] = useState<'file' | 'webdav'>('file');
+    const [backupMode, setBackupMode] = useState<'file' | 'webdav'>(() =>
+        appConfig.getConfigByKey('backup.webdav.autoSync') ||
+        appConfig.getConfigByKey('backup.webdav.url')
+            ? 'webdav'
+            : 'file',
+    );
     const [operating, setOperating] = useState(false);
+    const [syncStatus, setSyncStatus] = useState<IWebDavSyncStatus>(() => backup.getSyncStatus());
+
+    useEffect(() => {
+        setSyncStatus(backup.getSyncStatus());
+        return backup.onSyncStatus(setSyncStatus);
+    }, []);
+
+    const directionText = useCallback(
+        (direction?: WebDavSyncDirection) => {
+            switch (direction) {
+                case 'push':
+                    return t('settings.backup.webdav_sync_pushed');
+                case 'pull':
+                    return t('settings.backup.webdav_sync_pulled');
+                case 'merge':
+                    return t('settings.backup.webdav_sync_merged');
+                case 'noop':
+                default:
+                    return t('settings.backup.webdav_sync_up_to_date');
+            }
+        },
+        [t],
+    );
+
+    const flushWebDavInputs = useCallback(() => {
+        webdavUrl.handleBlur();
+        webdavUsername.handleBlur();
+        webdavPassword.handleBlur();
+    }, [webdavUrl, webdavUsername, webdavPassword]);
+
+    const hasCompleteWebDavInputs = useCallback(() => {
+        return (
+            webdavUrl.localValue.trim().length > 0 &&
+            webdavUsername.localValue.trim().length > 0 &&
+            webdavPassword.localValue.length > 0
+        );
+    }, [webdavUrl.localValue, webdavUsername.localValue, webdavPassword.localValue]);
 
     /** 统一处理恢复结果 */
     const handleRestoreResult = useCallback(
@@ -143,6 +193,7 @@ export function BackupSection() {
     // ─── WebDAV ───
 
     const handleTestWebdav = useCallback(async () => {
+        flushWebDavInputs();
         setOperating(true);
         try {
             const result = await backup.testWebDAV();
@@ -151,7 +202,9 @@ export function BackupSection() {
             } else {
                 showToast(t('settings.backup.webdav_connect_fail'), {
                     type: 'warn',
-                    description: result.error,
+                    description: result.error
+                        ? String(t(`settings.backup.${result.error}`, result.error))
+                        : undefined,
                 });
             }
         } catch {
@@ -159,9 +212,59 @@ export function BackupSection() {
         } finally {
             setOperating(false);
         }
-    }, [t]);
+    }, [flushWebDavInputs, t]);
+
+    const handleSyncWebDAV = useCallback(async () => {
+        flushWebDavInputs();
+        setOperating(true);
+        try {
+            const result = await backup.syncWebDAV();
+            if (result.success) {
+                showToast(directionText(result.direction), { type: 'info' });
+            } else if (result.error) {
+                showToast(
+                    t('settings.backup.webdav_sync_fail', {
+                        reason: t(`settings.backup.${result.error}`, result.error),
+                    }),
+                    { type: 'warn' },
+                );
+            }
+        } catch (e) {
+            showToast(
+                t('settings.backup.webdav_sync_fail', {
+                    reason: e instanceof Error ? e.message : String(e),
+                }),
+                { type: 'warn' },
+            );
+        } finally {
+            setOperating(false);
+        }
+    }, [directionText, flushWebDavInputs, t]);
+
+    const handleToggleAutoSync = useCallback(
+        async (enabled: boolean) => {
+            if (!enabled) {
+                setAutoSync(false);
+                return;
+            }
+            flushWebDavInputs();
+            if (!hasCompleteWebDavInputs()) {
+                showToast(
+                    t('settings.backup.webdav_sync_fail', {
+                        reason: t('settings.backup.webdav_data_not_complete'),
+                    }),
+                    { type: 'warn' },
+                );
+                return;
+            }
+            setAutoSync(true);
+            await handleSyncWebDAV();
+        },
+        [flushWebDavInputs, handleSyncWebDAV, hasCompleteWebDavInputs, setAutoSync, t],
+    );
 
     const handleBackupToWebDAV = useCallback(async () => {
+        flushWebDavInputs();
         setOperating(true);
         try {
             const result = await backup.backupToWebDAV();
@@ -185,11 +288,26 @@ export function BackupSection() {
         } finally {
             setOperating(false);
         }
-    }, [t]);
+    }, [flushWebDavInputs, t]);
 
     const handleRestoreFromWebDAV = useCallback(() => {
+        flushWebDavInputs();
         return executeRestore(backup.restoreFromWebDAV);
-    }, [executeRestore]);
+    }, [executeRestore, flushWebDavInputs]);
+
+    const syncHint =
+        syncStatus.phase === 'syncing'
+            ? t('settings.backup.webdav_syncing')
+            : syncStatus.phase === 'error' && syncStatus.error
+              ? t('settings.backup.webdav_sync_fail', {
+                    reason: t(`settings.backup.${syncStatus.error}`, syncStatus.error),
+                })
+              : syncStatus.lastSyncAt
+                ? t('settings.backup.webdav_last_sync', {
+                      time: formatDateTime(syncStatus.lastSyncAt),
+                      detail: directionText(syncStatus.lastDirection),
+                  })
+                : null;
 
     return (
         <SettingsCard
@@ -293,6 +411,17 @@ export function BackupSection() {
                             />
                         }
                     />
+                    <SettingRow
+                        label={t('settings.backup.webdav_auto_sync_label')}
+                        description={t('settings.backup.webdav_auto_sync_desc')}
+                        control={
+                            <Toggle
+                                checked={autoSync ?? false}
+                                onChange={handleToggleAutoSync}
+                                disabled={operating}
+                            />
+                        }
+                    />
                     <div className="p-setting__action-row">
                         <Button
                             variant="secondary"
@@ -301,6 +430,14 @@ export function BackupSection() {
                             disabled={operating}
                         >
                             {t('settings.backup.test_connection')}
+                        </Button>
+                        <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={handleSyncWebDAV}
+                            disabled={operating || syncStatus.phase === 'syncing'}
+                        >
+                            {t('settings.backup.webdav_sync_now')}
                         </Button>
                         <Button
                             variant="secondary"
@@ -319,6 +456,7 @@ export function BackupSection() {
                             {t('settings.backup.resume_music_sheet')}
                         </Button>
                     </div>
+                    {syncHint && <p className="p-setting__action-hint">{syncHint}</p>}
                 </>
             )}
         </SettingsCard>
@@ -330,4 +468,11 @@ function formatDate(): string {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
     return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+/** 格式化同步时间 */
+function formatDateTime(ts: number): string {
+    const d = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }

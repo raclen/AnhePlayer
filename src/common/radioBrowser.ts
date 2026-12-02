@@ -22,8 +22,6 @@ export interface IRadioBrowserMetadata {
     tags: string[];
     codec: string;
     bitrate: number;
-    isHls: boolean;
-    homepage?: string;
     geoLat?: number;
     geoLong?: number;
     clickCount: number;
@@ -33,8 +31,37 @@ export interface IRadioBrowserMetadata {
 
 export interface IRadioBrowserMusicItem extends IMusic.IMusicItem {
     platform: typeof RADIO_BROWSER_PLATFORM;
-    url: string;
     radioBrowser: IRadioBrowserMetadata;
+}
+
+export function isRadioStationId(value: unknown): value is string {
+    return typeof value === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value);
+}
+
+export function isRadioDirectoryStation(value: unknown): value is IRadioBrowserMusicItem {
+    const station = value as Partial<IRadioBrowserMusicItem> | null;
+    const metadata = station?.radioBrowser;
+    return (
+        station?.platform === RADIO_BROWSER_PLATFORM &&
+        isRadioStationId(station.id) &&
+        typeof station.title === 'string' &&
+        !!station.title &&
+        typeof station.artist === 'string' &&
+        typeof station.album === 'string' &&
+        !!metadata &&
+        [metadata.country, metadata.countryCode, metadata.language, metadata.codec].every(
+            (field) => typeof field === 'string',
+        ) &&
+        Array.isArray(metadata.tags) &&
+        metadata.tags.every((tag) => typeof tag === 'string') &&
+        [metadata.bitrate, metadata.clickCount, metadata.clickTrend, metadata.votes].every(
+            Number.isFinite,
+        ) &&
+        (metadata.geoLat === undefined ||
+            (Number.isFinite(metadata.geoLat) && Math.abs(metadata.geoLat) <= 90)) &&
+        (metadata.geoLong === undefined ||
+            (Number.isFinite(metadata.geoLong) && Math.abs(metadata.geoLong) <= 180))
+    );
 }
 
 export function isRadioBrowserMedia(

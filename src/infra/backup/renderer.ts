@@ -3,7 +3,13 @@
  *
  * 无状态，仅封装桥接 API 为类型安全的函数。
  */
-import type { RestoreMode, IBackupResult, IBackupProgress } from '@appTypes/infra/backup';
+import type {
+    RestoreMode,
+    IBackupResult,
+    IBackupProgress,
+    IWebDavSyncResult,
+    IWebDavSyncStatus,
+} from '@appTypes/infra/backup';
 import { CONTEXT_BRIDGE_KEY } from './common/constant';
 
 interface IMod {
@@ -12,6 +18,10 @@ interface IMod {
     backupToWebDAV(): Promise<IBackupResult>;
     restoreFromWebDAV(mode: RestoreMode): Promise<IBackupResult>;
     testWebDAV(): Promise<IBackupResult>;
+    syncWebDAV(): Promise<IWebDavSyncResult>;
+    getSyncStatus(): IWebDavSyncStatus;
+    onSyncStatus(cb: (status: IWebDavSyncStatus) => void): () => void;
+    initAutoSync(): Promise<void>;
     onProgress(cb: (progress: IBackupProgress) => void): () => void;
 }
 
@@ -23,6 +33,10 @@ const backup = {
     backupToWebDAV: mod.backupToWebDAV.bind(mod),
     restoreFromWebDAV: mod.restoreFromWebDAV.bind(mod),
     testWebDAV: mod.testWebDAV.bind(mod),
+    syncWebDAV: mod.syncWebDAV.bind(mod),
+    getSyncStatus: mod.getSyncStatus.bind(mod),
+    onSyncStatus: mod.onSyncStatus.bind(mod),
+    initAutoSync: mod.initAutoSync.bind(mod),
     onProgress: mod.onProgress.bind(mod),
 };
 

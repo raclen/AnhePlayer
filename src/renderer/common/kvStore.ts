@@ -37,6 +37,8 @@ export interface IAsyncKVSchema {
     recentlyPlayed: IMusic.IMusicItem[];
     /** 电台收听历史列表（完整 IRadioBrowserMusicItem，按时间倒序） */
     radioHistory: IRadioBrowserMusicItem[];
+    /** 电台目录快照，不属于用户备份数据 */
+    'radio.directory.v1': string;
 }
 
 // ═══════════════════════════════════════════════════════

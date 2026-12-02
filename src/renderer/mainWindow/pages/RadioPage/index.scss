@@ -1,29 +1,19 @@
 // ═══════════════════════════════════════════════════════════════════════
-// 电台探索器 - 沉浸式全屏样式
+// 电台探索器 - 沉浸式全屏样式（全面接入全局主题语义 Token）
 // ═══════════════════════════════════════════════════════════════════════
 
 .p-radio-explorer {
-    // 独立作用域定义深色空间语义变量，确保浅色主题下文字亦清晰可读
-    --color-text-primary: #ffffff;
-    --color-text-secondary: rgba(255, 255, 255, 0.85);
-    --color-text-muted: rgba(255, 255, 255, 0.65);
-    --color-text-brand: #38d6a2;
-    --color-border-default: rgba(255, 255, 255, 0.15);
-
     position: relative;
     width: 100vw;
     height: 100vh;
     min-height: 480px;
     overflow: hidden;
     color: var(--color-text-primary);
-    background:
-        radial-gradient(ellipse at 50% 20%, rgba(30, 80, 68, 0.25) 0%, transparent 60%),
-        radial-gradient(ellipse at 85% 85%, rgba(18, 48, 42, 0.3) 0%, transparent 50%),
-        linear-gradient(180deg, #07100f 0%, #0c1816 50%, #060d0c 100%);
+    background: transparent;
     isolation: isolate;
     user-select: none;
 
-    // 顶部与底部环境暗化渐变，确保文字与控件无论在何种星图/背景下都拥有超高对比度
+    // 顶部与底部柔和过渡遮罩，在保留主题背景的同时提升边缘控件对比度
     &::before {
         content: '';
         position: absolute;
@@ -32,12 +22,12 @@
         z-index: 1;
         background: linear-gradient(
             180deg,
-            rgba(5, 12, 11, 0.78) 0%,
-            rgba(5, 12, 11, 0.2) 16%,
+            color-mix(in srgb, var(--color-bg-base) 56%, transparent) 0%,
+            color-mix(in srgb, var(--color-bg-base) 14%, transparent) 16%,
             transparent 32%,
             transparent 68%,
-            rgba(5, 12, 11, 0.28) 82%,
-            rgba(5, 12, 11, 0.88) 100%
+            color-mix(in srgb, var(--color-bg-base) 18%, transparent) 82%,
+            color-mix(in srgb, var(--color-bg-base) 68%, transparent) 100%
         );
     }
 
@@ -71,7 +61,7 @@
         }
 
         &:focus-visible {
-            box-shadow: inset 0 0 0 2px var(--color-text-brand);
+            box-shadow: inset 0 0 0 2px var(--color-fill-brand);
         }
     }
 }
@@ -88,7 +78,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 20px;
+    padding: 0 var(--space-5);
     pointer-events: none;
 }
 
@@ -104,38 +94,38 @@
     z-index: 1;
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: var(--space-4);
     pointer-events: auto;
 }
 
 .p-radio-explorer__exit-btn {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 36px;
-    padding: 0 16px;
-    border-radius: 999px;
-    background: rgba(18, 38, 34, 0.85);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    color: #ffffff;
-    font-size: 13px;
-    font-weight: 600;
+    gap: var(--space-2);
+    height: var(--size-control-md);
+    padding: 0 var(--space-4);
+    border-radius: var(--radius-pill);
+    background: var(--color-bg-player);
+    backdrop-filter: blur(var(--blur-md));
+    -webkit-backdrop-filter: blur(var(--blur-md));
+    border: 1px solid var(--color-border-default);
+    color: var(--color-text-primary);
+    font-size: var(--text-label-size);
+    font-weight: var(--font-weight-semibold);
     cursor: pointer;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    box-shadow: var(--shadow-sm);
     transition:
-        background 160ms ease,
-        border-color 160ms ease,
-        color 160ms ease,
-        transform 160ms ease;
+        background var(--duration-fast) var(--ease-standard),
+        border-color var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard),
+        transform var(--duration-fast) var(--ease-standard);
 
     &:hover {
-        background: rgba(32, 70, 62, 0.95);
-        border-color: rgba(56, 214, 162, 0.6);
-        color: #38d6a2;
+        background: color-mix(in srgb, var(--color-bg-popover) 88%, var(--color-fill-brand) 12%);
+        border-color: var(--color-border-brand);
+        color: var(--color-text-brand);
         transform: translateY(-1px);
-        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+        box-shadow: var(--shadow-md);
     }
 
     &:active {
@@ -146,31 +136,30 @@
 .p-radio-explorer__brand {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-3);
 
     &-row {
         display: flex;
         align-items: center;
-        gap: 8px;
-        color: #ffffff;
-        font-size: 16px;
-        font-weight: 700;
-        text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
+        gap: var(--space-2);
+        color: var(--color-text-primary);
+        font-size: var(--text-heading-size);
+        font-weight: var(--font-weight-bold);
 
         svg {
-            color: #38d6a2;
+            color: var(--color-text-brand);
         }
     }
 }
 
 .p-radio-explorer__station-badge {
     padding: 2px 10px;
-    border-radius: 999px;
-    background: rgba(56, 214, 162, 0.15);
-    border: 1px solid rgba(56, 214, 162, 0.32);
-    color: #38d6a2;
-    font-size: 11px;
-    font-weight: 600;
+    border-radius: var(--radius-pill);
+    background: var(--color-fill-brand-muted);
+    border: 1px solid var(--color-border-brand);
+    color: var(--color-text-brand);
+    font-size: var(--text-overline-size);
+    font-weight: var(--font-weight-semibold);
     letter-spacing: 0.02em;
 }
 
@@ -186,40 +175,46 @@
 .p-radio-explorer__tools {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-2);
 }
 
 .p-radio-explorer__icon-btn,
 .p-radio-explorer__saved-btn,
 .p-radio-explorer__view-switch {
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(16, 34, 30, 0.85);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+    border: 1px solid var(--color-border-default);
+    background: var(--color-bg-player);
+    backdrop-filter: blur(var(--blur-md));
+    -webkit-backdrop-filter: blur(var(--blur-md));
+    box-shadow: var(--shadow-sm);
 }
 
 .p-radio-explorer__icon-btn,
 .p-radio-explorer__saved-btn {
     display: inline-flex;
-    height: 36px;
+    height: var(--size-control-md);
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    border-radius: 999px;
-    color: #ffffff;
+    gap: var(--space-2);
+    border-radius: var(--radius-pill);
+    color: var(--color-text-primary);
     cursor: pointer;
     transition:
-        border-color 160ms ease,
-        background 160ms ease,
-        color 160ms ease,
-        transform 160ms ease;
+        border-color var(--duration-fast) var(--ease-standard),
+        background var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard),
+        transform var(--duration-fast) var(--ease-standard);
 
     &:hover {
-        border-color: rgba(56, 214, 162, 0.55);
-        background: rgba(28, 62, 54, 0.95);
-        color: #38d6a2;
+        border-color: var(--color-border-brand);
+        background: color-mix(in srgb, var(--color-bg-popover) 88%, var(--color-fill-brand) 12%);
+        color: var(--color-text-brand);
         transform: translateY(-1px);
+    }
+
+    &.is-active {
+        border-color: var(--color-border-brand);
+        background: var(--color-fill-brand-muted);
+        color: var(--color-text-brand);
     }
 
     &:active {
@@ -228,45 +223,48 @@
 }
 
 .p-radio-explorer__icon-btn {
-    width: 36px;
+    width: var(--size-control-md);
 }
 
 .p-radio-explorer__saved-btn {
     padding: 0 14px;
-    font-size: 12px;
-    font-weight: 500;
+    font-size: var(--text-caption-size);
+    font-weight: var(--font-weight-medium);
 }
 
 .p-radio-explorer__view-switch {
     display: flex;
     align-items: center;
     padding: 3px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
 
     button {
         display: inline-flex;
         height: 28px;
         align-items: center;
-        gap: 6px;
+        gap: var(--space-1-5);
         padding: 0 11px;
         border: 0;
-        border-radius: 999px;
-        color: rgba(255, 255, 255, 0.8);
-        font-size: 12px;
-        font-weight: 500;
+        border-radius: var(--radius-pill);
+        color: var(--color-text-secondary);
+        font-size: var(--text-caption-size);
+        font-weight: var(--font-weight-medium);
         background: transparent;
         cursor: pointer;
-        transition: all 160ms ease;
+        transition:
+            color var(--duration-fast) var(--ease-standard),
+            background var(--duration-fast) var(--ease-standard),
+            box-shadow var(--duration-fast) var(--ease-standard);
 
         &:hover {
-            color: #ffffff;
+            color: var(--color-text-primary);
         }
 
         &.is-active {
-            color: #07100f;
-            background: #38d6a2;
-            font-weight: 700;
-            box-shadow: 0 2px 10px rgba(56, 214, 162, 0.4);
+            color: var(--color-text-on-brand);
+            background: var(--color-fill-brand);
+            font-weight: var(--font-weight-bold);
+            box-shadow: 0 2px 10px color-mix(in srgb, var(--color-fill-brand) 38%, transparent);
         }
     }
 }
@@ -276,39 +274,40 @@
 .p-radio-explorer__win-controls {
     display: flex;
     align-items: center;
-    gap: 2px;
-    margin-left: 4px;
+    gap: var(--space-0-5);
+    margin-left: var(--space-1);
 }
 
 .p-radio-explorer__win-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 32px;
+    width: var(--size-control-md);
+    height: var(--size-control-sm);
     border: 0;
-    border-radius: 6px;
-    color: rgba(255, 255, 255, 0.8);
+    border-radius: var(--radius-control);
+    color: var(--color-text-secondary);
     background: transparent;
     cursor: pointer;
     transition:
-        background 120ms ease,
-        color 120ms ease;
+        background var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard);
 
     &:hover {
-        background: rgba(255, 255, 255, 0.14);
-        color: #ffffff;
+        background: var(--color-fill-subtle-hover);
+        color: var(--color-text-primary);
     }
 
     &--close:hover {
-        background: #e81123 !important;
-        color: #ffffff !important;
+        // Windows 标题栏关闭按钮语义红，与 TopBar 保持一致
+        background: #e81123;
+        color: #ffffff;
     }
 }
 
 .p-radio-explorer__history-drawer {
     > header > div svg {
-        color: #38d6a2;
+        color: var(--color-text-brand);
     }
 }
 
@@ -317,13 +316,13 @@
     position: absolute;
     z-index: 12;
     top: 66px;
-    right: 20px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 18px;
-    background: rgba(12, 26, 23, 0.96);
-    backdrop-filter: blur(28px);
-    -webkit-backdrop-filter: blur(28px);
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    right: var(--space-5);
+    border: 1px solid var(--color-border-default);
+    border-radius: var(--radius-panel);
+    background: var(--color-bg-popover);
+    backdrop-filter: blur(var(--blur-lg));
+    -webkit-backdrop-filter: blur(var(--blur-lg));
+    box-shadow: var(--shadow-lg);
 }
 
 .p-radio-explorer__search-panel {
@@ -335,7 +334,7 @@
     padding: 10px 14px;
 
     &:has(> input:focus) {
-        border-color: rgba(56, 214, 162, 0.7);
+        border-color: var(--color-border-brand);
 
         > svg {
             color: var(--color-text-brand);
@@ -348,15 +347,15 @@
     }
 
     svg {
-        color: rgba(255, 255, 255, 0.7);
+        color: var(--color-text-secondary);
     }
 
     > input {
         min-width: 0;
         border: 0;
         outline: none;
-        color: #ffffff;
-        font-size: 13px;
+        color: var(--color-text-primary);
+        font-size: var(--text-label-size);
         background: transparent;
 
         &:focus-visible {
@@ -364,7 +363,7 @@
         }
 
         &::placeholder {
-            color: rgba(255, 255, 255, 0.5);
+            color: var(--color-text-placeholder);
         }
     }
 
@@ -374,39 +373,42 @@
         height: 28px;
         place-items: center;
         border: 0;
-        border-radius: 50%;
-        color: rgba(255, 255, 255, 0.75);
+        border-radius: var(--radius-pill);
+        color: var(--color-text-secondary);
         background: transparent;
         cursor: pointer;
+        transition:
+            color var(--duration-fast) var(--ease-standard),
+            background var(--duration-fast) var(--ease-standard);
 
         &:hover {
-            color: #ffffff;
-            background: rgba(255, 255, 255, 0.12);
+            color: var(--color-text-primary);
+            background: var(--color-fill-subtle-hover);
         }
     }
 }
 
 .p-radio-explorer__search-results {
     position: absolute;
-    top: calc(100% + 8px);
+    top: calc(100% + var(--space-2));
     right: 0;
     left: 0;
     display: flex;
     max-height: 340px;
     flex-direction: column;
     overflow-y: auto;
-    padding: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 16px;
-    background: rgba(12, 26, 23, 0.98);
-    backdrop-filter: blur(28px);
-    -webkit-backdrop-filter: blur(28px);
-    box-shadow: 0 22px 55px rgba(0, 0, 0, 0.55);
+    padding: var(--space-2);
+    border: 1px solid var(--color-border-default);
+    border-radius: var(--radius-panel);
+    background: var(--color-bg-popover);
+    backdrop-filter: blur(var(--blur-lg));
+    -webkit-backdrop-filter: blur(var(--blur-lg));
+    box-shadow: var(--shadow-lg);
 
     > span {
-        padding: 20px;
-        color: rgba(255, 255, 255, 0.7);
-        font-size: 13px;
+        padding: var(--space-5);
+        color: var(--color-text-muted);
+        font-size: var(--text-label-size);
         text-align: center;
     }
 
@@ -416,38 +418,38 @@
         gap: 3px;
         padding: 10px 12px;
         border: 0;
-        border-radius: 10px;
-        color: #ffffff;
+        border-radius: var(--radius-control);
+        color: var(--color-text-primary);
         text-align: left;
         background: transparent;
         cursor: pointer;
-        transition: background 140ms ease;
+        transition: background var(--duration-fast) var(--ease-standard);
 
         &:hover,
         &:focus-visible {
-            background: rgba(56, 214, 162, 0.16);
+            background: var(--color-fill-brand-muted);
         }
 
         strong {
-            font-size: 13px;
-            font-weight: 600;
+            font-size: var(--text-label-size);
+            font-weight: var(--font-weight-semibold);
         }
 
         span {
             overflow: hidden;
-            color: rgba(255, 255, 255, 0.75);
-            font-size: 11px;
+            color: var(--color-text-secondary);
+            font-size: var(--text-overline-size);
             text-overflow: ellipsis;
             white-space: nowrap;
         }
 
         &.p-radio-explorer__search-more {
             align-items: center;
-            color: #38d6a2;
-            font-size: 13px;
+            color: var(--color-text-brand);
+            font-size: var(--text-label-size);
 
             &:disabled {
-                opacity: 0.65;
+                opacity: var(--opacity-disabled);
                 background: transparent;
                 cursor: default;
             }
@@ -466,25 +468,25 @@
         align-items: center;
         justify-content: space-between;
         padding: 4px 6px 12px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+        border-bottom: 1px solid var(--color-border-subtle);
 
         div {
             display: flex;
             align-items: center;
-            gap: 8px;
-            color: #ffffff;
-            font-size: 14px;
-            font-weight: 700;
+            gap: var(--space-2);
+            color: var(--color-text-primary);
+            font-size: var(--text-body-size);
+            font-weight: var(--font-weight-bold);
 
             svg {
-                color: #f59e0b;
+                color: var(--color-status-warn-fill);
             }
         }
 
         .p-radio-explorer__drawer-header-actions {
             display: flex;
             align-items: center;
-            gap: 4px;
+            gap: var(--space-1);
 
             svg {
                 color: inherit;
@@ -492,8 +494,8 @@
         }
 
         .p-radio-explorer__clear-btn:hover {
-            color: #ef4444 !important;
-            background: rgba(239, 68, 68, 0.15) !important;
+            color: var(--color-status-danger-text);
+            background: var(--color-status-danger-bg);
         }
 
         button {
@@ -502,22 +504,25 @@
             height: 28px;
             place-items: center;
             border: 0;
-            border-radius: 50%;
-            color: rgba(255, 255, 255, 0.75);
+            border-radius: var(--radius-pill);
+            color: var(--color-text-secondary);
             background: transparent;
             cursor: pointer;
+            transition:
+                color var(--duration-fast) var(--ease-standard),
+                background var(--duration-fast) var(--ease-standard);
 
             &:hover {
-                color: #ffffff;
-                background: rgba(255, 255, 255, 0.12);
+                color: var(--color-text-primary);
+                background: var(--color-fill-subtle-hover);
             }
         }
     }
 
     > p {
         padding: 40px 16px;
-        color: rgba(255, 255, 255, 0.7);
-        font-size: 13px;
+        color: var(--color-text-muted);
+        font-size: var(--text-label-size);
         text-align: center;
     }
 }
@@ -526,19 +531,19 @@
     display: flex;
     max-height: 440px;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--space-1);
     overflow-y: auto;
-    margin-top: 8px;
+    margin-top: var(--space-2);
 
     > div {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
         align-items: center;
-        border-radius: 10px;
-        transition: background 140ms ease;
+        border-radius: var(--radius-control);
+        transition: background var(--duration-fast) var(--ease-standard);
 
         &:hover {
-            background: rgba(56, 214, 162, 0.14);
+            background: var(--color-fill-brand-muted);
         }
 
         button {
@@ -557,17 +562,17 @@
             text-align: left;
 
             strong {
-                color: #ffffff;
-                font-size: 13px;
-                font-weight: 600;
+                color: var(--color-text-primary);
+                font-size: var(--text-label-size);
+                font-weight: var(--font-weight-semibold);
                 overflow: hidden;
                 text-overflow: ellipsis;
                 white-space: nowrap;
             }
 
             span {
-                color: rgba(255, 255, 255, 0.75);
-                font-size: 11px;
+                color: var(--color-text-secondary);
+                font-size: var(--text-overline-size);
                 overflow: hidden;
                 text-overflow: ellipsis;
                 white-space: nowrap;
@@ -576,15 +581,18 @@
 
         button:last-child {
             display: grid;
-            width: 32px;
-            height: 32px;
+            width: var(--size-control-sm);
+            height: var(--size-control-sm);
             place-items: center;
-            border-radius: 50%;
-            color: rgba(255, 255, 255, 0.6);
+            border-radius: var(--radius-pill);
+            color: var(--color-text-muted);
+            transition:
+                color var(--duration-fast) var(--ease-standard),
+                background var(--duration-fast) var(--ease-standard);
 
             &:hover {
-                color: #ffffff;
-                background: rgba(255, 255, 255, 0.14);
+                color: var(--color-text-primary);
+                background: var(--color-fill-neutral-hover);
             }
         }
     }
@@ -599,13 +607,13 @@
     left: 50%;
     width: 64px;
     height: 64px;
-    border: 1px solid rgba(255, 255, 255, 0.32);
-    border-radius: 50%;
+    border: 1px solid color-mix(in srgb, var(--color-text-primary) 28%, transparent);
+    border-radius: var(--radius-pill);
     transform: translate(-50%, -50%);
     pointer-events: none;
     box-shadow:
-        0 0 0 8px rgba(255, 255, 255, 0.03),
-        inset 0 0 20px rgba(56, 214, 162, 0.12);
+        0 0 0 8px var(--color-fill-subtle),
+        inset 0 0 20px var(--color-fill-brand-muted);
 
     &::before,
     &::after,
@@ -615,7 +623,7 @@
         display: block;
         width: 8px;
         height: 1px;
-        background: rgba(255, 255, 255, 0.65);
+        background: color-mix(in srgb, var(--color-text-primary) 55%, transparent);
         content: '';
     }
 
@@ -647,10 +655,10 @@
         left: 50%;
         width: 6px;
         height: 6px;
-        border-radius: 50%;
-        background: #f59e0b;
+        border-radius: var(--radius-pill);
+        background: var(--color-status-warn-fill);
         transform: translate(-50%, -50%);
-        box-shadow: 0 0 14px rgba(245, 158, 11, 0.9);
+        box-shadow: 0 0 14px color-mix(in srgb, var(--color-status-warn-fill) 85%, transparent);
     }
 }
 
@@ -660,28 +668,30 @@
     top: calc(48% + 46px);
     left: 50%;
     padding: 6px 14px;
-    border-radius: 999px;
-    color: #ffffff;
-    font-size: 12px;
-    font-weight: 500;
+    border-radius: var(--radius-pill);
+    color: var(--color-text-primary);
+    font-size: var(--text-caption-size);
+    font-weight: var(--font-weight-medium);
     letter-spacing: 0.04em;
-    background: rgba(12, 26, 23, 0.88);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.4);
+    background: var(--color-bg-popover);
+    backdrop-filter: blur(var(--blur-md));
+    -webkit-backdrop-filter: blur(var(--blur-md));
+    border: 1px solid var(--color-border-default);
+    box-shadow: var(--shadow-sm);
     transform: translateX(-50%);
     pointer-events: none;
 
     &.is-buffering,
     &.is-settling {
-        color: #f59e0b;
-        border-color: rgba(245, 158, 11, 0.4);
+        color: var(--color-status-warn-text);
+        border-color: var(--color-status-warn-border);
+        background: var(--color-status-warn-bg);
     }
 
     &.is-error {
-        color: #ef4444;
-        border-color: rgba(239, 68, 68, 0.4);
+        color: var(--color-status-danger-text);
+        border-color: var(--color-status-danger-border);
+        background: var(--color-status-danger-bg);
     }
 }
 
@@ -695,28 +705,28 @@
     flex-direction: column;
     gap: 3px;
     padding: 8px 12px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 12px;
-    color: #ffffff;
-    font-size: 12px;
-    background: rgba(12, 26, 23, 0.92);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    border: 1px solid var(--color-border-default);
+    border-radius: var(--radius-card);
+    color: var(--color-text-primary);
+    font-size: var(--text-caption-size);
+    background: var(--color-bg-popover);
+    backdrop-filter: blur(var(--blur-md));
+    -webkit-backdrop-filter: blur(var(--blur-md));
+    box-shadow: var(--shadow-md);
     transform: translateX(-50%);
     pointer-events: none;
 
     strong {
-        color: #ffffff;
-        font-weight: 600;
+        color: var(--color-text-primary);
+        font-weight: var(--font-weight-semibold);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
     }
 
     span {
-        color: rgba(255, 255, 255, 0.8);
-        font-size: 11px;
+        color: var(--color-text-secondary);
+        font-size: var(--text-overline-size);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -728,40 +738,37 @@
 .p-radio-explorer__station-hud {
     position: absolute;
     z-index: 8;
-    bottom: 24px;
-    left: 24px;
+    bottom: var(--space-6);
+    left: var(--space-6);
     width: min(390px, calc(100% - 48px));
     padding: 16px 18px;
-    border-radius: 18px;
-    background: rgba(12, 26, 23, 0.92);
-    backdrop-filter: blur(24px) saturate(180%);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    box-shadow:
-        0 16px 40px rgba(0, 0, 0, 0.55),
-        0 0 1px rgba(255, 255, 255, 0.25);
+    border-radius: var(--radius-panel);
+    background: var(--color-bg-player);
+    backdrop-filter: blur(var(--blur-lg)) saturate(180%);
+    -webkit-backdrop-filter: blur(var(--blur-lg)) saturate(180%);
+    border: 1px solid var(--color-border-default);
+    box-shadow: var(--shadow-lg);
     pointer-events: auto;
 
     h1 {
         overflow: hidden;
         margin: 6px 0 3px;
-        color: #ffffff;
+        color: var(--color-text-primary);
         font-family: inherit;
-        font-size: 18px;
-        font-weight: 700;
-        line-height: 1.3;
+        font-size: var(--text-heading-size);
+        font-weight: var(--font-weight-bold);
+        line-height: var(--text-heading-leading);
         letter-spacing: -0.01em;
         text-overflow: ellipsis;
         white-space: nowrap;
-        text-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
     }
 }
 
 .p-radio-explorer__station-sub {
     margin: 0;
-    color: rgba(255, 255, 255, 0.85);
-    font-size: 12px;
-    font-weight: 500;
+    color: var(--color-text-secondary);
+    font-size: var(--text-caption-size);
+    font-weight: var(--font-weight-medium);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -770,16 +777,16 @@
 .p-radio-explorer__station-state {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-2);
 }
 
 .p-radio-explorer__live-badge {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    color: #38d6a2;
-    font-size: 11px;
-    font-weight: 700;
+    gap: var(--space-1-5);
+    color: var(--color-text-brand);
+    font-size: var(--text-overline-size);
+    font-weight: var(--font-weight-bold);
     letter-spacing: 0.04em;
     text-transform: uppercase;
 }
@@ -787,42 +794,42 @@
 .p-radio-explorer__live-pulse {
     width: 8px;
     height: 8px;
-    border-radius: 50%;
-    background: #38d6a2;
+    border-radius: var(--radius-pill);
+    background: var(--color-fill-brand);
     animation: radioPulse 2s infinite ease-in-out;
 }
 
 .p-radio-explorer__select-badge {
-    color: #f59e0b;
-    font-size: 11px;
-    font-weight: 700;
+    color: var(--color-status-warn-text);
+    font-size: var(--text-overline-size);
+    font-weight: var(--font-weight-bold);
     letter-spacing: 0.04em;
     text-transform: uppercase;
 }
 
 .p-radio-explorer__geo-badge {
     padding: 1px 6px;
-    border-radius: 4px;
-    background: rgba(255, 255, 255, 0.12);
-    color: rgba(255, 255, 255, 0.75);
-    font-size: 11px;
+    border-radius: var(--radius-badge);
+    background: var(--color-fill-neutral);
+    color: var(--color-text-secondary);
+    font-size: var(--text-overline-size);
     letter-spacing: 0;
 }
 
 .p-radio-explorer__metadata {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: var(--space-1-5);
     margin-top: 10px;
 
     span {
         padding: 3px 8px;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 6px;
-        color: rgba(255, 255, 255, 0.85);
-        font-size: 11px;
-        font-weight: 500;
-        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid var(--color-border-subtle);
+        border-radius: var(--radius-control);
+        color: var(--color-text-secondary);
+        font-size: var(--text-overline-size);
+        font-weight: var(--font-weight-medium);
+        background: var(--color-fill-subtle);
         text-transform: uppercase;
     }
 }
@@ -830,36 +837,36 @@
 .p-radio-explorer__controls {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-2);
     margin-top: 14px;
 
     button {
         display: grid;
-        width: 36px;
-        height: 36px;
+        width: var(--size-control-md);
+        height: var(--size-control-md);
         place-items: center;
-        border-radius: 50%;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: rgba(255, 255, 255, 0.08);
-        color: #ffffff;
+        border-radius: var(--radius-pill);
+        border: 1px solid var(--color-border-default);
+        background: var(--color-fill-subtle);
+        color: var(--color-text-primary);
         cursor: pointer;
         transition:
-            border-color 160ms ease,
-            background 160ms ease,
-            color 160ms ease,
-            transform 160ms ease;
+            border-color var(--duration-fast) var(--ease-standard),
+            background var(--duration-fast) var(--ease-standard),
+            color var(--duration-fast) var(--ease-standard),
+            transform var(--duration-fast) var(--ease-standard);
 
         &:hover {
-            border-color: rgba(56, 214, 162, 0.45);
-            background: rgba(255, 255, 255, 0.18);
-            color: #38d6a2;
+            border-color: var(--color-border-brand);
+            background: var(--color-fill-subtle-hover);
+            color: var(--color-text-brand);
             transform: translateY(-1px);
         }
 
         &.is-active {
-            border-color: rgba(245, 158, 11, 0.6);
-            background: rgba(245, 158, 11, 0.2);
-            color: #f59e0b;
+            border-color: var(--color-status-warn-border);
+            background: var(--color-status-warn-bg);
+            color: var(--color-status-warn-text);
         }
 
         &:active {
@@ -871,15 +878,16 @@
         width: 48px;
         height: 48px;
         border: 0;
-        background: #38d6a2;
-        color: #07100f;
-        box-shadow: 0 4px 18px rgba(56, 214, 162, 0.45);
+        background: var(--color-fill-brand);
+        color: var(--color-text-on-brand);
+        box-shadow: 0 4px 18px color-mix(in srgb, var(--color-fill-brand) 42%, transparent);
 
         &:hover {
-            background: #4ef0bc;
-            color: #07100f;
+            border-color: transparent;
+            background: var(--color-fill-brand-hover);
+            color: var(--color-text-on-brand);
             transform: scale(1.06);
-            box-shadow: 0 6px 24px rgba(56, 214, 162, 0.6);
+            box-shadow: 0 6px 24px color-mix(in srgb, var(--color-fill-brand) 55%, transparent);
         }
 
         &:active {
@@ -893,23 +901,24 @@
 .p-radio-explorer__volume-ctrl {
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin-left: 2px;
+    gap: var(--space-1-5);
+    margin-left: var(--space-0-5);
     padding: 3px 8px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: var(--radius-pill);
+    background: var(--color-fill-subtle);
+    border: 1px solid var(--color-border-subtle);
 
-    button {
-        width: 28px !important;
-        height: 28px !important;
-        border: 0 !important;
-        background: transparent !important;
-        color: rgba(255, 255, 255, 0.85) !important;
+    > button {
+        width: 28px;
+        height: 28px;
+        border: 0;
+        background: transparent;
+        color: var(--color-text-secondary);
 
         &:hover {
-            color: #38d6a2 !important;
-            transform: none !important;
+            background: transparent;
+            color: var(--color-text-brand);
+            transform: none;
         }
     }
 }
@@ -918,10 +927,10 @@
     width: 60px;
     height: 4px;
     border-radius: 2px;
-    accent-color: #38d6a2;
+    accent-color: var(--color-fill-brand);
     cursor: pointer;
     outline: none;
-    background: rgba(255, 255, 255, 0.2);
+    background: var(--color-fill-neutral);
 }
 
 // ─── 状态提示浮层 ───
@@ -933,41 +942,44 @@
     left: 50%;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-3);
     padding: 14px 20px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 16px;
-    color: #ffffff;
-    font-size: 14px;
-    font-weight: 500;
-    background: rgba(12, 26, 23, 0.94);
-    backdrop-filter: blur(28px);
-    -webkit-backdrop-filter: blur(28px);
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+    border: 1px solid var(--color-border-default);
+    border-radius: var(--radius-panel);
+    color: var(--color-text-primary);
+    font-size: var(--text-body-size);
+    font-weight: var(--font-weight-medium);
+    background: var(--color-bg-popover);
+    backdrop-filter: blur(var(--blur-lg));
+    -webkit-backdrop-filter: blur(var(--blur-lg));
+    box-shadow: var(--shadow-lg);
     transform: translate(-50%, -50%);
 
     &.is-error {
         flex-direction: column;
-        color: #ef4444;
+        color: var(--color-status-danger-text);
+        border-color: var(--color-status-danger-border);
         text-align: center;
 
         svg {
-            color: #ef4444;
+            color: var(--color-status-danger-fill);
         }
     }
 
     button {
         padding: 6px 16px;
-        border: 1px solid rgba(56, 214, 162, 0.45);
-        border-radius: 999px;
-        color: #38d6a2;
-        font-weight: 600;
-        background: rgba(56, 214, 162, 0.15);
+        border: 1px solid var(--color-border-brand);
+        border-radius: var(--radius-pill);
+        color: var(--color-text-brand);
+        font-weight: var(--font-weight-semibold);
+        background: var(--color-fill-brand-muted);
         cursor: pointer;
-        transition: all 160ms ease;
+        transition:
+            background var(--duration-fast) var(--ease-standard),
+            border-color var(--duration-fast) var(--ease-standard);
 
         &:hover {
-            background: rgba(56, 214, 162, 0.28);
+            background: color-mix(in srgb, var(--color-fill-brand) 25%, transparent);
         }
     }
 }
@@ -977,9 +989,9 @@
 .p-radio-explorer__bottom {
     position: absolute;
     z-index: 7;
-    right: 24px;
-    bottom: 24px;
-    left: calc(24px + 390px + 16px);
+    right: var(--space-6);
+    bottom: var(--space-6);
+    left: calc(var(--space-6) + 390px + var(--space-4));
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -991,7 +1003,7 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--space-1);
     max-width: 100%;
     pointer-events: auto;
 }
@@ -1003,24 +1015,24 @@
     flex: 0 0 28px;
     width: 28px;
     height: 28px;
-    border-radius: 50%;
-    background: rgba(14, 28, 25, 0.94);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    color: #ffffff;
+    border-radius: var(--radius-pill);
+    background: var(--color-bg-player);
+    backdrop-filter: blur(var(--blur-md));
+    -webkit-backdrop-filter: blur(var(--blur-md));
+    border: 1px solid var(--color-border-default);
+    color: var(--color-text-primary);
     cursor: pointer;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    box-shadow: var(--shadow-sm);
     transition:
-        background 140ms ease,
-        border-color 140ms ease,
-        color 140ms ease,
-        opacity 160ms ease;
+        background var(--duration-fast) var(--ease-standard),
+        border-color var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard),
+        opacity var(--duration-fast) var(--ease-standard);
 
     &:hover {
-        background: rgba(28, 62, 54, 0.95);
-        border-color: #38d6a2;
-        color: #38d6a2;
+        background: color-mix(in srgb, var(--color-bg-popover) 88%, var(--color-fill-brand) 12%);
+        border-color: var(--color-border-brand);
+        color: var(--color-text-brand);
     }
 }
 
@@ -1030,7 +1042,7 @@
     min-width: 0;
     flex-wrap: nowrap;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-1-5);
     overflow-x: auto;
     padding: 4px 2px;
     scrollbar-width: none;
@@ -1042,50 +1054,54 @@
 
     > button {
         display: inline-flex;
-        height: 32px;
+        height: var(--size-control-sm);
         flex: 0 0 auto;
         align-items: center;
         gap: 5px;
         padding: 0 10px;
-        border-radius: 999px;
-        background: rgba(14, 28, 25, 0.88);
-        backdrop-filter: blur(20px);
-        -webkit-backdrop-filter: blur(20px);
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        color: #ffffff;
-        font-size: 12px;
-        font-weight: 500;
+        border-radius: var(--radius-pill);
+        background: var(--color-bg-player);
+        backdrop-filter: blur(var(--blur-md));
+        -webkit-backdrop-filter: blur(var(--blur-md));
+        border: 1px solid var(--color-border-default);
+        color: var(--color-text-primary);
+        font-size: var(--text-caption-size);
+        font-weight: var(--font-weight-medium);
         cursor: pointer;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+        box-shadow: var(--shadow-sm);
         transition:
-            border-color 160ms ease,
-            background 160ms ease,
-            color 160ms ease,
-            transform 160ms ease;
+            border-color var(--duration-fast) var(--ease-standard),
+            background var(--duration-fast) var(--ease-standard),
+            color var(--duration-fast) var(--ease-standard),
+            transform var(--duration-fast) var(--ease-standard);
 
         small {
-            color: rgba(255, 255, 255, 0.65);
-            font-size: 11px;
+            color: var(--color-text-muted);
+            font-size: var(--text-overline-size);
             font-variant-numeric: tabular-nums;
         }
 
         &:hover {
-            border-color: rgba(56, 214, 162, 0.45);
-            color: #38d6a2;
-            background: rgba(28, 62, 54, 0.95);
+            border-color: var(--color-border-brand);
+            color: var(--color-text-brand);
+            background: color-mix(
+                in srgb,
+                var(--color-bg-popover) 88%,
+                var(--color-fill-brand) 12%
+            );
             transform: translateY(-1px);
         }
 
         &.is-active {
-            border-color: #38d6a2;
-            color: #07100f;
-            background: #38d6a2;
-            font-weight: 700;
-            box-shadow: 0 2px 10px rgba(56, 214, 162, 0.4);
+            border-color: var(--color-fill-brand);
+            color: var(--color-text-on-brand);
+            background: var(--color-fill-brand);
+            font-weight: var(--font-weight-bold);
+            box-shadow: 0 2px 10px color-mix(in srgb, var(--color-fill-brand) 38%, transparent);
 
             small {
-                color: rgba(7, 16, 15, 0.75);
-                font-weight: 600;
+                color: color-mix(in srgb, var(--color-text-on-brand) 78%, transparent);
+                font-weight: var(--font-weight-semibold);
             }
         }
     }
@@ -1096,37 +1112,17 @@
 .p-radio-explorer__attribution {
     position: absolute;
     z-index: 4;
-    right: 24px;
+    right: var(--space-6);
     bottom: 64px;
-    color: rgba(255, 255, 255, 0.6);
-    font-size: 11px;
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+    color: var(--color-text-muted);
+    font-size: var(--text-overline-size);
     pointer-events: auto;
 
     a {
-        color: #38d6a2;
+        color: var(--color-text-brand);
         text-decoration: underline;
     }
 }
-
-// ─── 动态呼吸动画 ───
-
-@keyframes radioPulse {
-    0% {
-        transform: scale(0.9);
-        box-shadow: 0 0 0 0 rgba(56, 214, 162, 0.8);
-    }
-    70% {
-        transform: scale(1.15);
-        box-shadow: 0 0 0 8px rgba(56, 214, 162, 0);
-    }
-    100% {
-        transform: scale(0.9);
-        box-shadow: 0 0 0 0 rgba(56, 214, 162, 0);
-    }
-}
-
-// ─── 响应式自适应 ───
 
 // ─── 量子调频 / 搜寻通道 Loading 浮层 ───
 
@@ -1139,50 +1135,50 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-2);
     padding: 16px 28px;
-    border-radius: 16px;
-    background: rgba(8, 20, 18, 0.88);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border: 1px solid rgba(56, 214, 162, 0.4);
+    border-radius: var(--radius-panel);
+    background: var(--color-bg-popover);
+    backdrop-filter: blur(var(--blur-md));
+    -webkit-backdrop-filter: blur(var(--blur-md));
+    border: 1px solid var(--color-border-brand);
     box-shadow:
-        0 18px 42px rgba(0, 0, 0, 0.65),
-        0 0 32px rgba(56, 214, 162, 0.22);
+        var(--shadow-xl),
+        0 0 32px var(--color-fill-brand-muted);
     pointer-events: none;
-    animation: tuningModalFadeIn 240ms cubic-bezier(0.16, 1, 0.3, 1);
+    animation: tuningModalFadeIn var(--duration-normal) var(--ease-popup);
 }
 
 .p-radio-explorer__tuning-badge {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-1-5);
     padding: 3px 12px;
-    border-radius: 999px;
-    background: rgba(56, 214, 162, 0.15);
-    border: 1px solid rgba(56, 214, 162, 0.3);
-    color: #38d6a2;
-    font-size: 11px;
-    font-weight: 600;
+    border-radius: var(--radius-pill);
+    background: var(--color-fill-brand-muted);
+    border: 1px solid var(--color-border-brand);
+    color: var(--color-text-brand);
+    font-size: var(--text-overline-size);
+    font-weight: var(--font-weight-semibold);
     letter-spacing: 0.5px;
 }
 
 .p-radio-explorer__tuning-icon {
-    animation: radioPulse 1.2s infinite ease-in-out;
+    animation: radioTuningPulse 1.2s infinite ease-in-out;
 }
 
 .p-radio-explorer__tuning-waves {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--space-1);
     height: 18px;
-    margin: 4px 0;
+    margin: var(--space-1) 0;
 
     span {
         width: 3.5px;
         border-radius: 2px;
-        background: #38d6a2;
-        box-shadow: 0 0 8px rgba(56, 214, 162, 0.7);
+        background: var(--color-fill-brand);
+        box-shadow: 0 0 8px color-mix(in srgb, var(--color-fill-brand) 65%, transparent);
         animation: waveBars 0.75s infinite ease-in-out alternate;
 
         &:nth-child(1) {
@@ -1209,22 +1205,50 @@
 }
 
 .p-radio-explorer__tuning-title {
-    font-size: 15px;
-    font-weight: 600;
-    color: #ffffff;
+    font-size: var(--text-body-size);
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-text-primary);
     text-align: center;
     max-width: 340px;
     text-overflow: ellipsis;
     white-space: nowrap;
     overflow: hidden;
-    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
 }
 
 .p-radio-explorer__tuning-sub {
-    font-size: 11px;
-    color: rgba(255, 255, 255, 0.7);
+    font-size: var(--text-overline-size);
+    color: var(--color-text-secondary);
     letter-spacing: 0.4px;
     font-variant-numeric: tabular-nums;
+}
+
+// ─── 动画 ───
+
+@keyframes radioPulse {
+    0% {
+        transform: scale(0.9);
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-fill-brand) 75%, transparent);
+    }
+    70% {
+        transform: scale(1.15);
+        box-shadow: 0 0 0 8px transparent;
+    }
+    100% {
+        transform: scale(0.9);
+        box-shadow: 0 0 0 0 transparent;
+    }
+}
+
+@keyframes radioTuningPulse {
+    0%,
+    100% {
+        transform: scale(1);
+        opacity: 0.85;
+    }
+    50% {
+        transform: scale(1.18);
+        opacity: 1;
+    }
 }
 
 @keyframes tuningModalFadeIn {
@@ -1247,17 +1271,7 @@
     }
 }
 
-@keyframes radioPulse {
-    0%,
-    100% {
-        transform: scale(1);
-        opacity: 0.85;
-    }
-    50% {
-        transform: scale(1.18);
-        opacity: 1;
-    }
-}
+// ─── 响应式自适应 ───
 
 @media (max-width: 860px) {
     .p-radio-explorer__topbar {
@@ -1271,27 +1285,17 @@
     }
 
     .p-radio-explorer__bottom {
-        left: 20px;
-        right: 20px;
+        left: var(--space-5);
+        right: var(--space-5);
         bottom: 215px;
         align-items: flex-start;
     }
 
     .p-radio-explorer__station-hud {
-        left: 20px;
-        right: 20px;
-        bottom: 20px;
+        left: var(--space-5);
+        right: var(--space-5);
+        bottom: var(--space-5);
         width: auto;
-    }
-}
-
-@media (max-width: 520px) {
-    .p-radio-explorer__filter-options {
-        grid-template-columns: repeat(2, 1fr);
-    }
-
-    .p-radio-explorer__filter-row {
-        grid-template-columns: 1fr;
     }
 }
 
