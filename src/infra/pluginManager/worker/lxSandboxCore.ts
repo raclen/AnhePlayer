@@ -2338,6 +2338,73 @@ export async function executeLxPluginCode(
     let initedPayload: ILxInitedPayload | null = null;
     let updateUrl = meta.update_url;
 
+    type CallbackOwner = (error: Error) => void;
+    let activeOwner: CallbackOwner | undefined;
+    // 只在同步执行范围内携带归属；回调在注册时捕获它，不以「最新请求」猜测归属。
+    function withOwner<T>(owner: CallbackOwner | undefined, run: () => T): T {
+        const previous = activeOwner;
+        activeOwner = owner;
+        try {
+            return run();
+        } finally {
+            activeOwner = previous;
+        }
+    }
+
+    async function runRequest(run: () => unknown): Promise<unknown> {
+        let rejectCallback: CallbackOwner | undefined;
+        const failed = new Promise<never>((_, reject) => {
+            rejectCallback = reject;
+        });
+        const owner: CallbackOwner = (error) => rejectCallback?.(error);
+        try {
+            return await Promise.race([
+                failed,
+                Promise.resolve().then(() => withOwner(owner, run)),
+            ]);
+        } finally {
+            rejectCallback = undefined;
+        }
+    }
+
+    function runCallback(
+        owner: CallbackOwner | undefined,
+        stage: 'http' | 'timer',
+        run: () => unknown,
+        stop?: () => void,
+    ): void {
+        const onError = () => {
+            stop?.();
+            if (owner) owner(new Error('洛雪音源回调失败'));
+            else console.warn(`[LxWorker] 无归属的音源回调失败 (${stage})`);
+        };
+        try {
+            void Promise.resolve(withOwner(owner, run)).catch(onError);
+        } catch {
+            onError();
+        }
+    }
+
+    const guardTimer =
+        (schedule: typeof setTimeout, stop?: typeof clearInterval) =>
+        (callback: TimerHandler, delay?: number, ...args: any[]) => {
+            if (typeof callback !== 'function') return schedule(callback, delay, ...args);
+            const owner = activeOwner;
+            const id = schedule(
+                function (this: unknown, ...params: any[]) {
+                    runCallback(
+                        owner,
+                        'timer',
+                        () => callback.apply(this, params),
+                        stop && (() => stop(id)),
+                    );
+                },
+                delay,
+                ...args,
+            );
+            return id;
+        };
+
     const lx = {
         EVENT_NAMES: LX_EVENT_NAMES,
         // 洛雪运行时版本与环境标识：部分音源据此判断是否启用 utils、以及拼接 User-Agent
@@ -2368,36 +2435,40 @@ export async function executeLxPluginCode(
         request(
             url: string,
             _options: Record<string, any>,
-            callback: (err: any, resp: any) => void,
+            callback: (err: any, resp: any) => unknown,
         ) {
+            const owner = activeOwner;
+            const deliver = (error: unknown, response: unknown) =>
+                runCallback(owner, 'http', () => callback(error, response));
             if (url === updateUrl) {
-                callback(new Error('Update checks are handled by the app'), {
+                deliver(new Error('Update checks are handled by the app'), {
                     statusCode: 500,
                     body: null,
                 });
                 return;
             }
 
-            hostHttp(_options?.method ?? 'GET', url, {
+            void hostHttp(_options?.method ?? 'GET', url, {
                 timeout: _options?.timeout ?? 15000,
                 responseType: 'json',
                 body: _options?.body,
                 headers: _options?.headers,
-            })
-                .then((resp) => {
-                    callback(null, {
+            }).then(
+                (resp) => {
+                    deliver(null, {
                         statusCode: resp.status,
                         headers: resp.headers,
                         body: resp.data,
                     });
-                })
-                .catch((err) => {
-                    callback(err, {
+                },
+                (err) => {
+                    deliver(err, {
                         statusCode: 500,
                         headers: {},
                         body: null,
                     });
-                });
+                },
+            );
         },
     };
 
@@ -2411,9 +2482,9 @@ export async function executeLxPluginCode(
             debug: console.debug.bind(console),
             trace: console.trace.bind(console),
         },
-        setTimeout,
+        setTimeout: guardTimer(setTimeout),
         clearTimeout,
-        setInterval,
+        setInterval: guardTimer(setInterval, clearInterval),
         clearInterval,
         Promise,
         URL,
@@ -2461,9 +2532,14 @@ export async function executeLxPluginCode(
     const sandboxGlobals = createProtectedGlobal(sandboxBaseGlobals);
 
     try {
-        // Worker 环境改用 new Function 执行；lx 经参数注入，插件闭包仍可捕获自身作用域
-        const runner = new Function('globalThis', `var lx = globalThis.lx;\n${code}`);
-        runner(sandboxGlobals as any);
+        // 裸定时器和 globalThis 定时器共用兜底，脚本内部仍可声明同名变量。
+        const createRunner = new Function(
+            'setTimeout',
+            'setInterval',
+            `return function (globalThis) { var lx = globalThis.lx;\n${code}\n};`,
+        );
+        const runner = createRunner(sandboxGlobals.setTimeout, sandboxGlobals.setInterval);
+        runner(sandboxGlobals);
 
         // 洛雪插件可能在 Promise.then 或异步请求后才发送 inited，轮询等待（最多 3 秒）
         for (let i = 0; i < 60; i++) {
@@ -2519,7 +2595,7 @@ export async function executeLxPluginCode(
                     };
 
                     for (const handler of requestHandlers) {
-                        const result = await handler(payload);
+                        const result = await runRequest(() => handler(payload));
                         const normalized = normalizeLxMusicUrlResult(result);
                         if (normalized?.url) {
                             return {

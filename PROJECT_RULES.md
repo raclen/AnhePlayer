@@ -439,6 +439,8 @@ Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*anhe*' } | ForEac
 
 **适用范围**：洛雪平台搜索适配、分页与公共客户端认证。
 
+**脚本回调错误隔离**：保留 HTTP 状态和纯文本响应，让脚本自行处理。每次宿主响应只调用脚本一次；脚本抛错或回调 Promise 被拒绝时，只结束对应的 Worker 调用。不能确认归属时，不猜测并发请求。用 `node --test scripts/lx-worker.test.cjs` 验证错误页、并行成功与回调重试边界。
+
 ---
 
 ### 3.5 洛雪歌单的列表 ID、播放 ID 和平台显示名不可混用
