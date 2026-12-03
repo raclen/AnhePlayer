@@ -6,7 +6,7 @@ const ts = require('typescript');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-async function bootWorker(handler) {
+async function bootWorker(handler, source = 'kw') {
     const messages = [];
     let onMessage;
     globalThis.self = {
@@ -44,32 +44,33 @@ async function bootWorker(handler) {
         type: 'init_plugin',
         id: 'init',
         code: `globalThis.lx.on('request', ${handler});
-            lx.send('inited', { sources: { kw: { name: '测试', type: 'music', actions: ['musicUrl'] } } });`,
+            lx.send('inited', { sources: { ${source}: { name: '测试', type: 'music', actions: ['musicUrl'] } } });`,
     });
     await flush();
     const init = messages.find((message) => message.id === 'init');
     assert.equal(init.type, 'init_success');
+    const invoke = (id, method, args) =>
+        send({ type: 'call_method', id, method, platform: init.delegates[0].platform, args });
+    const respondTo = (req, status, data, error = null) =>
+        send({
+            type: 'host_response',
+            reqId: req.reqId,
+            result: error ? null : { status, headers: {}, data },
+            error,
+        });
     return {
+        invoke,
+        respondTo,
+        requests: () => messages.filter((message) => message.type === 'host_request'),
         call(id) {
-            send({
-                type: 'call_method',
-                id,
-                method: 'getMediaSource',
-                platform: init.delegates[0].platform,
-                args: [{ id, title: '测试', platform: '测试' }, 'low'],
-            });
+            invoke(id, 'getMediaSource', [{ id, title: '测试', platform: '测试' }, 'low']);
         },
         respond(id, status, data, error = null) {
             const req = messages.findLast(
                 (message) => message.payload?.url === `https://fixture.invalid/${id}`,
             );
             assert.ok(req, `找不到 ${id} 对应的 HTTP 请求`);
-            send({
-                type: 'host_response',
-                reqId: req.reqId,
-                result: error ? null : { status, headers: {}, data },
-                error,
-            });
+            respondTo(req, status, data, error);
         },
         replies(id) {
             return messages.filter((message) => message.id === id);
@@ -125,5 +126,115 @@ test('HTTP 回调返回的 Promise 拒绝和定时器异常都不丢失请求归
         assert.deepEqual(worker.replies(id), [
             { type: 'call_error', id, error: '洛雪音源回调失败' },
         ]);
+    }
+});
+
+const qqSheetId = 12345678901;
+const qqPage = (songlist, total, hasmore, overrides = {}) => ({
+    code: 0,
+    req: {
+        code: 0,
+        data: {
+            code: 0,
+            dirinfo: { id: qqSheetId },
+            songlist,
+            total_song_num: total,
+            hasmore,
+            ...overrides,
+        },
+    },
+});
+
+test('QQ 分享链接读取所有分页，按原始条数翻页并保留洛雪取流字段', async () => {
+    const worker = await bootWorker(
+        `({ info: { musicInfo } }) => {
+        if (musicInfo.songmid !== 'track-A' || musicInfo.songId !== 21 ||
+            musicInfo.strMediaMid !== 'media-A' || musicInfo.singer !== '甲 / 乙') {
+            throw new Error('QQ 曲目信息错误');
+        }
+        return 'https://fixture.invalid/audio';
+    }`,
+        'tx',
+    );
+    worker.invoke('sheet', 'importMusicSheet', [
+        `分享歌单 https://i2.y.qq.com/n3/other/pages/details/playlist.html?id=${qqSheetId}`,
+    ]);
+    const [first] = worker.requests();
+    assert.equal(first.payload.url, 'https://u.y.qq.com/cgi-bin/musicu.fcg');
+    assert.equal(first.payload.method, 'POST');
+    assert.equal(first.payload.responseType, 'json');
+    assert.equal(first.payload.body.req.param.disstid, qqSheetId);
+    assert.equal(first.payload.body.req.param.song_begin, 0);
+    const song = {
+        id: 21,
+        mid: 'track-A',
+        name: '歌曲 A',
+        singer: [{ name: '甲' }, { name: '乙' }],
+        interval: 129,
+        album: { id: 11, mid: 'album-A', name: '专辑 A' },
+        file: { media_mid: 'media-A' },
+        url: 'https://fixture.invalid/not-persisted',
+    };
+    worker.respondTo(first, 200, qqPage([song, song], 3, 1));
+    await flush();
+    const [, last] = worker.requests();
+    assert.equal(last.payload.body.req.param.song_begin, 2);
+    worker.respondTo(last, 200, qqPage([{ id: 22, mid: 'track-B', title: '歌曲 B' }], 3, 0));
+    await flush();
+    const [reply] = worker.replies('sheet');
+    assert.equal(reply.type, 'call_success');
+    assert.deepEqual(
+        reply.result.map(({ id, title }) => [id, title]),
+        [
+            ['track-A', '歌曲 A'],
+            ['track-B', '歌曲 B'],
+        ],
+    );
+    const [track] = reply.result;
+    assert.equal(track.artist, '甲 / 乙');
+    assert.equal(track.album, '专辑 A');
+    assert.equal(track.duration, 129);
+    assert.match(track.artwork, /album-A\.jpg$/);
+    assert.equal(track.raw.url, undefined);
+    worker.invoke('play', 'getMediaSource', [track, 'low']);
+    await flush();
+    assert.equal(worker.replies('play')[0].result.url, 'https://fixture.invalid/audio');
+});
+
+test('QQ 导入区分有效空歌单和接口错误，不返回不完整歌单', async () => {
+    const worker = await bootWorker('() => null', 'tx');
+    worker.invoke('empty', 'importMusicSheet', [
+        `https://y.qq.com/n/ryqq_v2/playlist/${qqSheetId}`,
+    ]);
+    worker.respondTo(worker.requests().at(-1), 200, qqPage([], 0, 0));
+    worker.invoke('inaccessible', 'importMusicSheet', [String(qqSheetId)]);
+    worker.respondTo(worker.requests().at(-1), 200, qqPage([], 0, 0, { code: -100006 }));
+    worker.invoke('bad-http', 'importMusicSheet', [String(qqSheetId)]);
+    worker.respondTo(worker.requests().at(-1), 503, qqPage([], 0, 0));
+    worker.invoke('bad-body', 'importMusicSheet', [String(qqSheetId)]);
+    worker.respondTo(worker.requests().at(-1), 200, { code: 0 });
+    worker.invoke('timeout', 'importMusicSheet', [String(qqSheetId)]);
+    worker.respondTo(worker.requests().at(-1), 0, null, 'Host request timed out');
+    worker.invoke('incomplete', 'importMusicSheet', [String(qqSheetId)]);
+    worker.respondTo(
+        worker.requests().at(-1),
+        200,
+        qqPage([{ mid: 'track-A', name: '歌曲 A' }], 2, 1),
+    );
+    await flush();
+    worker.respondTo(worker.requests().at(-1), 200, qqPage([], 2, 1));
+    await flush();
+
+    assert.deepEqual(worker.replies('empty')[0].result, []);
+    for (const [id, message] of [
+        ['inaccessible', /不可读取/],
+        ['bad-http', /接口响应异常/],
+        ['bad-body', /接口响应异常/],
+        ['timeout', /请求超时/],
+        ['incomplete', /曲目不完整/],
+    ]) {
+        const [reply] = worker.replies(id);
+        assert.equal(reply.type, 'call_error');
+        assert.match(reply.error, message);
     }
 });

@@ -12,6 +12,7 @@
 import CryptoJS from 'crypto-js';
 import { createQishuiSearchClient } from './qishuiSearch';
 import { resolveLxSourceName } from '../common/lxSourceNameResolver';
+import { MAX_MUSIC_PER_SHEET } from '../../musicSheet/common/constant';
 
 // ─── Worker 侧：与宿主的 HTTP 桥 ───
 
@@ -289,6 +290,7 @@ const LX_QUALITY_MAP: Record<IMusic.IQualityKey, string> = {
 
 const LX_SEARCH_PAGE_SIZE = 30;
 const NETEASE_PLAYLIST_PAGE_SIZE = 30;
+const TENCENT_IMPORT_PAGE_SIZE = 200;
 const ONLINE_PLAYLIST_PAGE_SIZE = 30;
 const BROWSER_USER_AGENT = 'Mozilla/5.0';
 const MOBILE_USER_AGENT =
@@ -1451,11 +1453,10 @@ function parseNeteaseSheetLink(urlLike: string): IParsedSheetLink | null {
 
 function parseTencentSheetLink(urlLike: string): IParsedSheetLink | null {
     const id =
-        getUrlParam(urlLike, ['disstid', 'id', 'dirid']) ??
         urlLike.match(/\/playlist\/(\d+)/i)?.[1] ??
-        urlLike.match(/\/n\/ryqq\/playlist\/(\d+)/i)?.[1] ??
+        getUrlParam(urlLike, ['disstid', 'id', 'dirid']) ??
         parseNumericInput(urlLike);
-    return id ? { id } : null;
+    return id && /^\d+$/.test(id) ? { id } : null;
 }
 
 function parseKuwoSheetLink(urlLike: string): IParsedSheetLink | null {
@@ -1574,40 +1575,121 @@ async function importTencentMusicSheet(
     urlLike: string,
     platform: string,
 ): Promise<IMusic.IMusicItem[]> {
-    const resolved = await resolveShareUrl(urlLike);
-    const parsed = parseTencentSheetLink(resolved);
-    if (!parsed?.id) return [];
+    const parsed = parseTencentSheetLink(extractFirstUrl(urlLike) ?? urlLike);
+    const id = Number(parsed?.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return [];
 
-    const resp = await axios.get(
-        'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg',
-        {
-            params: {
-                type: 1,
-                json: 1,
-                utf8: 1,
-                onlysong: 0,
-                disstid: parsed.id,
-                format: 'json',
-                g_tk: 5381,
-                loginUin: 0,
-                hostUin: 0,
-                inCharset: 'utf8',
-                outCharset: 'utf-8',
-                notice: 0,
-                platform: 'yqq',
-                needNewCode: 0,
-            },
-            headers: {
-                Referer: 'https://y.qq.com/',
-                'User-Agent': BROWSER_USER_AGENT,
-            },
-            timeout: 15000,
-            responseType: 'json',
-        },
-    );
+    // 分享页只预载少量歌曲；部分可公开访问的歌单在旧接口会返回隐私检查错误。
+    const songs = new Map<string, IMusic.IMusicItem>();
+    for (let offset = 0; ; ) {
+        const resp = await axios
+            .post(
+                'https://u.y.qq.com/cgi-bin/musicu.fcg',
+                {
+                    comm: { ct: 24, cv: 0, uin: '0', format: 'json', platform: 'yqq.json' },
+                    req: {
+                        module: 'music.srfDissInfo.aiDissInfo',
+                        method: 'uniform_get_Dissinfo',
+                        param: {
+                            disstid: id,
+                            tag: 1,
+                            userinfo: 1,
+                            orderlist: 1,
+                            song_begin: offset,
+                            song_num: TENCENT_IMPORT_PAGE_SIZE,
+                            onlysonglist: 0,
+                        },
+                    },
+                },
+                {
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Referer: 'https://y.qq.com/',
+                        'User-Agent': BROWSER_USER_AGENT,
+                    },
+                    timeout: 15000,
+                    responseType: 'json',
+                },
+            )
+            .catch((error: unknown) => {
+                if (error instanceof Error && error.message === 'Host request timed out') {
+                    throw new Error('QQ 音乐歌单请求超时，请稍后重试');
+                }
+                throw new Error('QQ 音乐歌单请求失败，请检查网络或稍后重试');
+            });
 
-    const list = resp.data?.cdlist?.[0]?.songlist;
-    return Array.isArray(list) ? list.map((item: any) => mapTencentSongInfo(item, platform)) : [];
+        const page = resp.data?.req?.data;
+        if (
+            resp.status < 200 ||
+            resp.status >= 300 ||
+            resp.data?.code !== 0 ||
+            resp.data.req?.code !== 0 ||
+            !page
+        ) {
+            throw new Error('QQ 音乐歌单接口响应异常，请稍后重试');
+        }
+        if (page.code === -100006 || page.subcode === 4000) {
+            throw new Error('QQ 音乐歌单不可读取，请确认歌单存在且已公开');
+        }
+        const { songlist, total_song_num: total, hasmore } = page;
+        if (
+            page.code !== 0 ||
+            (page.subcode != null && page.subcode !== 0) ||
+            Number(page.dirinfo?.id) !== id ||
+            !Array.isArray(songlist) ||
+            !Number.isSafeInteger(total) ||
+            total < 0 ||
+            (hasmore !== 0 && hasmore !== 1)
+        ) {
+            throw new Error('QQ 音乐歌单接口响应异常，请稍后重试');
+        }
+
+        // 偏移量用上游返回的原始条数，不能使用去重后的本地曲目数。
+        const nextOffset = offset + songlist.length;
+        if (Math.max(total, nextOffset) > MAX_MUSIC_PER_SHEET) {
+            throw new Error('QQ 音乐歌单超出单个歌单的曲目上限');
+        }
+        if (hasmore ? songlist.length === 0 || nextOffset >= total : nextOffset !== total) {
+            throw new Error('QQ 音乐歌单返回的曲目不完整，请稍后重试');
+        }
+
+        for (const item of songlist) {
+            const songmid = typeof item?.mid === 'string' ? item.mid.trim() : '';
+            const name = typeof item?.name === 'string' ? item.name.trim() : '';
+            const title = typeof item?.title === 'string' ? item.title.trim() : '';
+            if (!songmid || !(name || title)) {
+                throw new Error('QQ 音乐歌单返回的歌曲信息不完整，请稍后重试');
+            }
+            if (songs.has(songmid)) continue;
+
+            // 归一为 QQ 搜索使用的曲目信息，同时保留洛雪脚本区分的歌曲 ID 和媒体 MID。
+            const track = mapTencentSongInfo(
+                {
+                    songmid,
+                    songid: item.id,
+                    songname: name || title,
+                    singer: item.singer,
+                    albumname: item.album?.name,
+                    albummid: item.album?.mid,
+                    albumid: item.album?.id,
+                    interval: item.interval,
+                    strMediaMid: item.file?.media_mid,
+                    media_mid: item.file?.media_mid,
+                },
+                platform,
+            );
+            songs.set(songmid, {
+                ...track,
+                name: track.title,
+                singer: track.artist,
+                songId: item.id,
+                albumId: item.album?.id,
+            });
+        }
+
+        if (!hasmore) return [...songs.values()];
+        offset = nextOffset;
+    }
 }
 
 async function importKuwoMusicSheet(
