@@ -23,6 +23,22 @@ const DEFAULT_HEIGHT: f64 = 160.0;
 /// 首次显示时距工作区底部的偏移（逻辑像素），约在播放器底部歌词条的位置
 const DEFAULT_BOTTOM_OFFSET: f64 = 72.0;
 
+/// Wayland 只提供普通歌词窗口，不承诺绝对定位、置顶或鼠标穿透。
+pub fn uses_wayland() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    if let Ok(backend) = std::env::var("GDK_BACKEND") {
+        match backend.split(',').next() {
+            Some("x11") => return false,
+            Some("wayland") => return true,
+            _ => {}
+        }
+    }
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland")
+}
+
 /// 窗口几何：位置用物理像素（跨屏精确），尺寸用逻辑像素（跨 DPI 视觉一致）
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Placement {
@@ -105,6 +121,9 @@ pub fn handle_lyric_window_event(window: &Window, event: &WindowEvent) {
 
     match event {
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            if uses_wayland() {
+                return;
+            }
             if is_suppressed(&app) {
                 return;
             }
@@ -167,13 +186,14 @@ pub fn sync_lyric_window(
         return Ok(());
     }
 
-    let (width, height, x, y) = resolve_placement(&app, &window);
-    suppress_placement_save(&app);
-
-    let _ = window.set_size(PhysicalSize::new(width, height));
-    let _ = window.set_position(PhysicalPosition::new(x, y));
-    let _ = window.set_always_on_top(always_on_top);
-    let _ = window.set_ignore_cursor_events(locked);
+    if !uses_wayland() {
+        let (width, height, x, y) = resolve_placement(&app, &window);
+        suppress_placement_save(&app);
+        let _ = window.set_size(PhysicalSize::new(width, height));
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+        let _ = window.set_always_on_top(always_on_top);
+        let _ = window.set_ignore_cursor_events(locked);
+    }
 
     // 最后才显示，且不抢键盘焦点
     if !window.is_visible().unwrap_or(false) {
@@ -326,6 +346,9 @@ fn read_webview_placement(window: &tauri::WebviewWindow) -> Option<Placement> {
 // ─── 位置持久化 ───
 
 fn persist_current(app: &AppHandle) {
+    if uses_wayland() {
+        return;
+    }
     let Some(window) = app.get_webview_window(LYRIC_WINDOW_LABEL) else {
         return;
     };

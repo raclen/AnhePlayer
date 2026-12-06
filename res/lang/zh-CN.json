@@ -458,6 +458,7 @@
             "pause": "暂停播放",
             "output_device_label": "音频输出设备",
             "output_device_desc": "选择当前播放输出",
+            "output_device_system_only": "当前播放器内核仅支持系统默认输出，请在系统声音设置中切换设备。",
             "system_default": "系统默认",
             "device_removed_label": "设备断开时",
             "device_removed_desc": "输出设备断开后的播放行为",
@@ -498,6 +499,7 @@
         "lyric": {
             "subtitle": "样式、颜色与显示策略",
             "enable_desktop_label": "显示桌面歌词",
+            "wayland_window_desc": "当前桌面使用 Wayland，歌词以普通独立窗口显示，不支持固定位置、置顶和鼠标穿透。",
             "enable_desktop_desc": "支持桌面与播放器内同步",
             "auto_match_label": "自动匹配歌词",
             "auto_match_desc": "无歌词时自动联网搜索匹配并缓存",

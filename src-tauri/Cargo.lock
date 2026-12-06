@@ -49,6 +49,9 @@ dependencies = [
  "env_logger",
  "lofty",
  "log",
+ "objc2",
+ "objc2-foundation",
+ "objc2-web-kit",
  "open",
  "reqwest 0.12.28",
  "serde",
@@ -62,6 +65,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tiny_http",
  "tokio",
+ "webkit2gtk",
 ]
 
 [[package]]

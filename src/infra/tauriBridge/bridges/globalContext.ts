@@ -20,6 +20,7 @@ const defaultContext = {
         res: '',
     },
     platform,
+    wayland: false,
     isWin10OrAbove: platform === 'win32',
 };
 

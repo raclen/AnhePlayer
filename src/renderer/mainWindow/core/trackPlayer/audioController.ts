@@ -9,6 +9,7 @@ import EventEmitter from 'eventemitter3';
 import Hls from 'hls.js';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import { PlayerState, ErrorReason, LogLevel } from '@common/constant';
+import { chooseHlsPlayback } from '@common/hlsPlayback';
 import requestForwarder from '@infra/requestForwarder/renderer';
 import type { IResolvedMediaSource } from './types';
 import {
@@ -147,7 +148,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
         // HLS 支持
         if (this.isHls(source)) {
-            if (Hls.isSupported()) {
+            const route = chooseHlsPlayback(this.audio, Hls.isSupported(), !!headers);
+            if (route === 'mse') {
                 this.initHls(() => {
                     if (this._sourceId !== sourceId || !this.playRequested) return;
                     this.playAudio();
@@ -162,6 +164,10 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
                 }
                 this.logAudio('source-route', { route: 'hls', hasHeaders: !!headers });
                 this.hls!.loadSource(url);
+            } else if (route === 'native') {
+                // 保留原清单 URL，避免分片相对路径解析到本地转发服务。
+                this.logAudio('source-route', { route: 'hls-native' });
+                this.audio.src = url;
             } else {
                 this.failPlayback(ErrorReason.UnsupportedResource);
             }
@@ -530,7 +536,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         const url = source.url ?? '';
         try {
             const pathname = new URL(url).pathname;
-            return pathname.endsWith('.m3u8');
+            return pathname.toLowerCase().endsWith('.m3u8');
         } catch {
             return url.includes('.m3u8');
         }

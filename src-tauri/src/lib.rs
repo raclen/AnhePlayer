@@ -49,7 +49,6 @@ fn restore_main_window(app: &AppHandle) {
 fn configure_network() {
     let proxy = commands::network::read_settings();
     let active = proxy.is_active();
-    let webview_arguments = proxy.webview_arguments();
 
     if active {
         // 有显式代理时清掉直连标记，避免第三方 HTTP 插件把 NO_PROXY=* 也套到代理请求上
@@ -77,7 +76,7 @@ fn configure_network() {
             })
             .collect();
         let mut args = kept.join(" ");
-        match webview_arguments {
+        match proxy.webview_arguments() {
             Some(arguments) => args.push_str(&format!(" {arguments}")),
             // 未启用代理或代理地址不完整时，WebView2 一律直连
             None => args.push_str(" --no-proxy-server"),
@@ -179,6 +178,14 @@ pub fn run() {
             netease_logout,
         ])
         .setup(|app| {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            for window in app.webview_windows().values() {
+                commands::network::configure_webkit(
+                    window,
+                    commands::network::read_settings(),
+                    None,
+                )?;
+            }
             diagnostics::record(
                 "info",
                 "app-start",
@@ -204,12 +211,13 @@ pub fn run() {
                 app_config::get_config_bool("lyric.enableDesktopLyric", false),
                 None::<&str>,
             )?;
+            let can_lock_lyric = !lyric_window::uses_wayland();
             let lock_lyric_item = CheckMenuItem::with_id(
                 app,
                 "tray-lock-lyric",
                 "锁定桌面歌词",
-                true,
-                app_config::get_config_bool("lyric.lockLyric", false),
+                can_lock_lyric,
+                can_lock_lyric && app_config::get_config_bool("lyric.lockLyric", false),
                 None::<&str>,
             )?;
             let exit_item = MenuItem::with_id(app, "tray-exit", "退出", true, None::<&str>)?;
@@ -223,7 +231,7 @@ pub fn run() {
                 // 左键单击恢复窗口，右键才弹出菜单
                 .show_menu_on_left_click(false)
                 .tooltip("AnhePlayer")
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "tray-show" => restore_main_window(app),
                     // 只写配置，窗口由主窗口控制器统一驱动，避免双驱动
                     "tray-desktop-lyric" => {
@@ -233,7 +241,7 @@ pub fn run() {
                             serde_json::json!({ "lyric.enableDesktopLyric": next }),
                         );
                     }
-                    "tray-lock-lyric" => {
+                    "tray-lock-lyric" if can_lock_lyric => {
                         let next = !app_config::get_config_bool("lyric.lockLyric", false);
                         let _ = app_config::patch_config(
                             app,
@@ -283,7 +291,7 @@ pub fn run() {
                     let _ = lyric_for_config.set_checked(checked);
                 }
                 if let Some(checked) = patch.get("lyric.lockLyric").and_then(|v| v.as_bool()) {
-                    let _ = lock_for_config.set_checked(checked);
+                    let _ = lock_for_config.set_checked(can_lock_lyric && checked);
                 }
             });
 
@@ -325,6 +333,26 @@ pub fn run() {
                 _ => {}
             }
         })
-        .run(tauri::generate_context!())
+        .run({
+            let mut context = tauri::generate_context!();
+            if lyric_window::uses_wayland() {
+                if let Some(lyric) = context
+                    .config_mut()
+                    .app
+                    .windows
+                    .iter_mut()
+                    .find(|w| w.label == "lyric")
+                {
+                    lyric.always_on_top = false;
+                    lyric.skip_taskbar = false;
+                    lyric.decorations = true;
+                    lyric.transparent = false;
+                    lyric.background_color = Some(tauri::utils::config::Color(18, 18, 18, 255));
+                    lyric.focus = true;
+                    lyric.closable = true;
+                }
+            }
+            context
+        })
         .expect("error while running anhe-player tauri application");
 }

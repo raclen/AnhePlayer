@@ -18,6 +18,7 @@ pub struct GlobalContext {
     #[serde(rename = "appPath")]
     pub app_path: AppPath,
     pub platform: String,
+    pub wayland: bool,
     #[serde(rename = "isWin10OrAbove")]
     pub is_win10_or_above: bool,
 }
@@ -56,5 +57,6 @@ pub fn global_context_get(app: tauri::AppHandle) -> GlobalContext {
         }
         .to_string(),
         is_win10_or_above: cfg!(target_os = "windows"),
+        wayland: super::lyric_window::uses_wayland(),
     }
 }

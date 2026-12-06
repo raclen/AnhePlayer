@@ -41,6 +41,7 @@ function UnlockedToolbar({ visible }: { visible: boolean }) {
 
     const [alwaysOnTop] = useConfigValue('lyric.alwaysOnTop');
     const isOnTop = alwaysOnTop ?? true;
+    const supportsOverlay = !globalThis.globalContext?.wayland;
 
     const [fontSize] = useConfigValue('lyric.fontSize');
     const currentSize = fontSize ?? 54;
@@ -51,6 +52,7 @@ function UnlockedToolbar({ visible }: { visible: boolean }) {
             <button
                 className={cn('lyric-toolbar__btn', isOnTop && 'is-active')}
                 type="button"
+                disabled={!supportsOverlay}
                 onClick={() => {
                     appConfig.setConfig({ 'lyric.alwaysOnTop': !isOnTop });
                 }}
@@ -125,6 +127,7 @@ function UnlockedToolbar({ visible }: { visible: boolean }) {
             <button
                 className="lyric-toolbar__btn"
                 type="button"
+                disabled={!supportsOverlay}
                 onClick={() => {
                     appConfig.setConfig({ 'lyric.lockLyric': true });
                 }}

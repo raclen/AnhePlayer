@@ -11,11 +11,12 @@ import './global.scss';
 
 import appConfig from '@infra/appConfig/renderer';
 import i18n from '@infra/i18n/renderer';
+import { whenGlobalContextReady } from '@infra/tauriBridge/bridges/globalContext';
 
 export default async function bootstrapAuxiliaryWindow(): Promise<void> {
     // Phase 1: appConfig 必须最先初始化
     await appConfig.setup();
 
     // Phase 2: 无相互依赖的模块并行初始化
-    await Promise.all([i18n.setup()]);
+    await Promise.all([i18n.setup(), whenGlobalContextReady()]);
 }

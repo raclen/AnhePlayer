@@ -15,6 +15,7 @@ import requestForwarder from '@infra/requestForwarder/renderer';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { playerStateAtom, store as musicStore } from '@renderer/mainWindow/core/trackPlayer/store';
 import { PlayerState } from '@common/constant';
+import { chooseHlsPlayback } from '@common/hlsPlayback';
 import { addToRadioHistory } from './radioHistory';
 
 export type RadioPlaybackState = 'idle' | 'buffering' | 'playing' | 'paused' | 'error';
@@ -116,7 +117,12 @@ class RadioAudioPlayer {
         const rawUrl = stream.url;
         const hlsStream = stream.isHls || this.isHls(rawUrl);
 
-        if (hlsStream && Hls.isSupported()) {
+        const hlsRoute = hlsStream ? chooseHlsPlayback(this.audio, Hls.isSupported()) : null;
+        if (hlsRoute === 'unsupported') {
+            store.set(radioPlaybackStateAtom, 'error');
+            return;
+        }
+        if (hlsRoute === 'mse') {
             this.hls = new Hls({ enableWorker: true });
             this.hls.attachMedia(this.audio);
             this.hls.once(Hls.Events.MANIFEST_PARSED, () => {
@@ -136,16 +142,14 @@ class RadioAudioPlayer {
             return;
         }
 
-        const finalUrl = requestForwarder.isProxyRequired(rawUrl)
-            ? requestForwarder.buildProxyUrl(rawUrl, undefined, true)
-            : rawUrl;
+        const finalUrl =
+            hlsRoute !== 'native' && requestForwarder.isProxyRequired(rawUrl)
+                ? requestForwarder.buildProxyUrl(rawUrl, undefined, true)
+                : rawUrl;
 
         this.audio.src = finalUrl;
         try {
             await this.audio.play();
-            if (this.loadSessionId === sessionId) {
-                store.set(radioPlaybackStateAtom, 'playing');
-            }
         } catch (err) {
             if (this.loadSessionId === sessionId) {
                 store.set(radioPlaybackStateAtom, 'error');
@@ -220,7 +224,7 @@ class RadioAudioPlayer {
 
     private isHls(url: string): boolean {
         try {
-            return new URL(url).pathname.endsWith('.m3u8');
+            return new URL(url).pathname.toLowerCase().endsWith('.m3u8');
         } catch {
             return url.includes('.m3u8');
         }

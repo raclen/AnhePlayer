@@ -117,9 +117,11 @@ export function PlaybackSection() {
     const [outputDevices, setOutputDevices] = useState<IAudioOutputDevice[]>([]);
     const [selectedDeviceId, setSelectedDeviceId] = useState<string>('default');
     const [audioOutputDevice, setAudioOutputDevice] = useConfigValue('playMusic.audioOutputDevice');
+    const supportsAudioOutput =
+        typeof HTMLMediaElement.prototype.setSinkId === 'function' && !!navigator.mediaDevices;
 
     useEffect(() => {
-        if (typeof HTMLMediaElement.prototype.setSinkId !== 'function') return;
+        if (!supportsAudioOutput) return;
         navigator.mediaDevices
             ?.enumerateDevices()
             .then((devices) => {
@@ -135,7 +137,7 @@ export function PlaybackSection() {
             .catch(() => {
                 // 枚举不可用时仅显示系统默认输出设备。
             });
-    }, []);
+    }, [supportsAudioOutput]);
 
     useEffect(() => {
         if (audioOutputDevice) {
@@ -241,10 +243,15 @@ export function PlaybackSection() {
                 />
                 <SettingRow
                     label={t('settings.playback.output_device_label')}
-                    description={t('settings.playback.output_device_desc')}
+                    description={t(
+                        supportsAudioOutput
+                            ? 'settings.playback.output_device_desc'
+                            : 'settings.playback.output_device_system_only',
+                    )}
                     control={
                         <Select
-                            value={selectedDeviceId}
+                            value={supportsAudioOutput ? selectedDeviceId : 'default'}
+                            disabled={!supportsAudioOutput}
                             onChange={handleDeviceChange}
                             options={deviceOptions}
                         />
@@ -256,6 +263,7 @@ export function PlaybackSection() {
                     control={
                         <Select
                             value={whenDeviceRemoved ?? 'play'}
+                            disabled={!supportsAudioOutput}
                             onChange={setWhenDeviceRemoved}
                             options={[
                                 { value: 'play', label: t('settings.playback.continue_playing') },

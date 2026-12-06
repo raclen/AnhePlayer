@@ -104,7 +104,6 @@ pub fn open_path(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn show_item_in_folder(path: String) -> Result<bool, String> {
-    let path = path.trim().to_string();
     // 文件已被移动/删除时不要拉起资源管理器，交由前端提示失败
     if path.is_empty() || !std::path::Path::new(&path).exists() {
         return Ok(false);
@@ -126,7 +125,13 @@ pub fn show_item_in_folder(path: String) -> Result<bool, String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        open::that(path).map_err(|e| e.to_string())?;
+        let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        if tauri_plugin_opener::reveal_item_in_dir(&path).is_ok() {
+            return Ok(true);
+        }
+        // 没有文件管理器定位接口的环境，至少能打开所在目录，不直接打开歌曲。
+        let parent = path.parent().unwrap_or(&path);
+        open::that(parent).map_err(|e| e.to_string())?;
         Ok(true)
     }
 }
@@ -134,6 +139,9 @@ pub fn show_item_in_folder(path: String) -> Result<bool, String> {
 /// 忽略鼠标事件（歌词窗口穿透点击等）
 #[tauri::command]
 pub fn ignore_mouse_event(window: WebviewWindow, ignore: bool) -> Result<(), String> {
+    if super::lyric_window::uses_wayland() && window.label() == "lyric" {
+        return Ok(());
+    }
     window
         .set_ignore_cursor_events(ignore)
         .map_err(|e| e.to_string())

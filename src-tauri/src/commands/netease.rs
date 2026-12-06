@@ -1,6 +1,6 @@
 //! 网易云账号：登录窗口与带 Cookie 的请求
 //!
-//! 登录窗口与主窗口共用同一个 WebView2 profile，Cookie 由 WebView2 加密持久化。
+//! 登录会话由平台 WebView 持久化，Cookie 不由前端访问。
 //! MUSIC_U 只在本模块内读取并拼进请求头，从不返回给前端；
 //! weapi 加密与业务编排在前端完成（src/infra/neteaseAccount/common）。
 
@@ -120,32 +120,43 @@ pub async fn netease_login_open(app: AppHandle) -> Result<(), String> {
 
     let url = Url::parse(LOGIN_URL).map_err(|e| e.to_string())?;
     let (width, height) = login_window_size(&app);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let initial_url = Url::parse("about:blank").expect("valid about:blank URL");
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let initial_url = url;
 
-    WebviewWindowBuilder::new(&app, LOGIN_WINDOW_LABEL, WebviewUrl::External(url))
-        .title("网易云音乐账号登录")
-        .inner_size(width, height)
-        .min_inner_size(480.0, 420.0)
-        .resizable(true)
-        .center()
-        .focused(true)
-        .on_navigation(|url| {
-            if is_login_allowed(url) {
-                return true;
-            }
-            open_external_safely(url);
-            false
-        })
-        // 第三方登录（QQ/微信）依赖 window.open 弹窗：白名单内放行，其余交给系统浏览器
-        .on_new_window(|url, _features| {
-            if is_login_allowed(&url) {
-                NewWindowResponse::Allow
-            } else {
-                open_external_safely(&url);
-                NewWindowResponse::Deny
-            }
-        })
-        .build()
-        .map_err(|e| e.to_string())?;
+    let _window =
+        WebviewWindowBuilder::new(&app, LOGIN_WINDOW_LABEL, WebviewUrl::External(initial_url))
+            .title("网易云音乐账号登录")
+            .inner_size(width, height)
+            .min_inner_size(480.0, 420.0)
+            .resizable(true)
+            .center()
+            .focused(true)
+            .on_navigation(|url| {
+                if url.as_str() == "about:blank" || is_login_allowed(url) {
+                    return true;
+                }
+                open_external_safely(url);
+                false
+            })
+            // 第三方登录（QQ/微信）依赖 window.open 弹窗：白名单内放行，其余交给系统浏览器
+            .on_new_window(|url, _features| {
+                if is_login_allowed(&url) {
+                    NewWindowResponse::Allow
+                } else {
+                    open_external_safely(&url);
+                    NewWindowResponse::Deny
+                }
+            })
+            .build()
+            .map_err(|e| e.to_string())?;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Err(error) = network::configure_webkit(&_window, network::read_settings(), Some(url)) {
+        let _ = _window.close();
+        return Err(error.to_string());
+    }
 
     Ok(())
 }

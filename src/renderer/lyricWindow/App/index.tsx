@@ -16,7 +16,7 @@ import './index.scss';
 
 export default function App() {
     const [locked] = useConfigValue('lyric.lockLyric');
-    const isLocked = locked ?? false;
+    const isLocked = !globalThis.globalContext?.wayland && (locked ?? false);
 
     // hover 状态管理
     const [showToolbar, setShowToolbar] = useState(false);

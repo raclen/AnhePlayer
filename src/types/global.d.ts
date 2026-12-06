@@ -18,6 +18,7 @@ declare global {
             res: string;
         };
         platform: NodeJS.Platform;
+        wayland?: boolean;
         /** 是否为 Windows 10 或更高版本 */
         isWin10OrAbove: boolean;
     }

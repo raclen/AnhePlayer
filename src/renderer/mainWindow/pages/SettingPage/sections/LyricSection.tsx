@@ -29,6 +29,7 @@ const FONT_SIZE_MAX = 80;
  */
 export function LyricSection() {
     const { t } = useTranslation();
+    const supportsOverlay = !globalThis.globalContext?.wayland;
     const [enableDesktopLyric, setEnableDesktopLyric] = useConfigValue('lyric.enableDesktopLyric');
     const [autoMatch, setAutoMatch] = useConfigValue('lyric.autoMatch');
     const [alwaysOnTop, setAlwaysOnTop] = useConfigValue('lyric.alwaysOnTop');
@@ -139,7 +140,11 @@ export function LyricSection() {
         >
             <SettingRow
                 label={t('settings.lyric.enable_desktop_label')}
-                description={t('settings.lyric.enable_desktop_desc')}
+                description={t(
+                    supportsOverlay
+                        ? 'settings.lyric.enable_desktop_desc'
+                        : 'settings.lyric.wayland_window_desc',
+                )}
                 control={
                     <Toggle
                         checked={enableDesktopLyric ?? false}
@@ -155,12 +160,24 @@ export function LyricSection() {
             <SettingRow
                 label={t('settings.lyric.always_on_top_label')}
                 description={t('settings.lyric.always_on_top_desc')}
-                control={<Toggle checked={alwaysOnTop ?? false} onChange={setAlwaysOnTop} />}
+                control={
+                    <Toggle
+                        checked={supportsOverlay && (alwaysOnTop ?? false)}
+                        onChange={setAlwaysOnTop}
+                        disabled={!supportsOverlay}
+                    />
+                }
             />
             <SettingRow
                 label={t('settings.lyric.lock_label')}
                 description={t('settings.lyric.lock_desc')}
-                control={<Toggle checked={lockLyric ?? false} onChange={setLockLyric} />}
+                control={
+                    <Toggle
+                        checked={supportsOverlay && (lockLyric ?? false)}
+                        onChange={setLockLyric}
+                        disabled={!supportsOverlay}
+                    />
+                }
             />
             <SettingRow
                 label={t('settings.lyric.font_label')}
