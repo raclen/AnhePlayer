@@ -26,6 +26,7 @@ import { runPostBootstrapTasks } from './postBootstrap';
 import { setupCommandHandlers } from '@renderer/mainWindow/core/commandHandlers';
 import { setupDesktopLyricController } from '@renderer/mainWindow/core/desktopLyricController';
 import { syncKV } from '@renderer/common/kvStore';
+import { logPlayback } from '@renderer/mainWindow/core/trackPlayer/diagnostics';
 
 // TODO(v1.1.0): Remove this function and its call in bootstrapMainWindow
 function migrateLegacyKVKeys(): void {
@@ -77,6 +78,7 @@ export default async function bootstrapMainWindow(): Promise<void> {
 
     // Phase 5: 非播放器相关的 command handler
     setupCommandHandlers();
+    logPlayback('desktop-ready');
 
     // Phase 6: 启动后副作用（自动更新插件、检查软件更新），不阻塞 UI
     runPostBootstrapTasks();

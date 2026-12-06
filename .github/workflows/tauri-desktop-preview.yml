@@ -97,11 +97,16 @@ jobs:
                   else
                     packages=("$root"/dmg/*.dmg)
                     test "${#packages[@]}" = 1
-                    app="$root/macos/AnhePlayer.app"
-                    test "$(lipo -archs "$app/Contents/MacOS/anhe-player")" = arm64
+                    hdiutil verify "${packages[0]}"
+                    mount="$RUNNER_TEMP/anhe-dmg"
+                    mkdir "$mount"
+                    hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${packages[0]}"
+                    trap 'hdiutil detach "$mount"' EXIT
+                    app="$mount/AnhePlayer.app"
+                    binary="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+                    test "$(lipo -archs "$app/Contents/MacOS/$binary")" = arm64
                     codesign --verify --deep --strict "$app"
                     codesign -dv "$app" 2>&1 | grep -F 'Signature=adhoc'
-                    hdiutil verify "${packages[0]}"
                   fi
                   cp "${packages[@]}" desktop-installers/
                   for asset in "$root"/deb/*.deb.sig "$root"/macos/*.app.tar.gz "$root"/macos/*.app.tar.gz.sig; do
@@ -113,3 +118,7 @@ jobs:
                   name: AnhePlayer-Preview-${{ matrix.target }}
                   path: desktop-installers/*
                   if-no-files-found: error
+
+            - name: Smoke-test the packaged application
+              if: ${{ !inputs.signed-updates }}
+              run: bash scripts/smoke-desktop-preview.sh desktop-installers
