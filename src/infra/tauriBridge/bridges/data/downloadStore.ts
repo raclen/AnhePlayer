@@ -32,7 +32,14 @@ import { JsonFileStore } from './jsonFile';
 import { mediaMetaStore } from './mediaMetaStore';
 import { musicSheetStore } from './musicSheetStore';
 import { joinPath, extOf, dirnameOf } from './pathUtils';
-import { getUserDataDir, isFile, removePath, renamePath, ensureDir } from './tauriFs';
+import {
+    getUserDataDir,
+    getUserDataFile,
+    isFile,
+    removePath,
+    renamePath,
+    ensureDir,
+} from './tauriFs';
 import { tauriInvoke, tauriListen } from '../../ipc';
 
 /** MIME → 文件扩展名映射（对齐 downloadTask.ts） */
@@ -71,7 +78,7 @@ type TaskEventListener = (event: IDownloadTaskEvent) => void;
 
 class DownloadStore {
     private file = new JsonFileStore<IDownloadData>(
-        () => joinPath(getUserDataDir(), 'anhe-player-data/download-tasks.json'),
+        () => getUserDataFile('anhe-player-data/download-tasks.json'),
         createDefaultData,
     );
 
@@ -217,6 +224,7 @@ class DownloadStore {
             this.config['download.path'] ||
             (globalThis as any).globalContext?.appPath?.defaultDownloadPath ||
             getUserDataDir();
+        if (!downloadPath) throw new Error('无法获取下载目录，请检查下载设置');
 
         const platform = musicItem.platform;
         const musicId = String(musicItem.id);

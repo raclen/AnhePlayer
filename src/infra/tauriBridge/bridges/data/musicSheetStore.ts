@@ -33,8 +33,7 @@ import type {
 } from '@appTypes/infra/musicSheet';
 import type { IBackupSheet, RestoreMode } from '@appTypes/infra/backup';
 import { JsonFileStore } from './jsonFile';
-import { joinPath } from './pathUtils';
-import { getUserDataDir } from './tauriFs';
+import { getUserDataFile } from './tauriFs';
 
 // ─── 存储结构 ───
 
@@ -151,7 +150,7 @@ type SheetEventListener = (event: IMusicSheetEvent) => void;
 
 class MusicSheetStore {
     private file = new JsonFileStore<IMusicSheetData>(
-        () => joinPath(getUserDataDir(), 'anhe-player-data/music-sheet.json'),
+        () => getUserDataFile('anhe-player-data/music-sheet.json'),
         createDefaultData,
     );
 

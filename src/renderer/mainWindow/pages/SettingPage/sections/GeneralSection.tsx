@@ -9,6 +9,7 @@ import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import i18n, { useLangNames } from '@infra/i18n/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
+import { isWindowsHost } from '@infra/tauriBridge/bridges/data/pathUtils';
 import formatFileSize from '@common/formatFileSize';
 
 /**
@@ -75,7 +76,14 @@ export function GeneralSection() {
                         onChange={setCloseBehavior}
                         options={[
                             { value: 'exit_app', label: t('settings.general.exit_app') },
-                            { value: 'minimize', label: t('settings.general.minimize_to_tray') },
+                            {
+                                value: 'minimize',
+                                label: t(
+                                    isWindowsHost()
+                                        ? 'settings.general.minimize_to_tray'
+                                        : 'app.minimize',
+                                ),
+                            },
                         ]}
                     />
                 }

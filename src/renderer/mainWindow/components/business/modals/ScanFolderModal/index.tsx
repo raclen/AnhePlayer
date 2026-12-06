@@ -20,19 +20,11 @@ import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import localMusic from '@infra/localMusic/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
 import appConfig from '@infra/appConfig/renderer';
-import fsUtil from '@infra/fsUtil/renderer';
+import { pathKey } from '@infra/tauriBridge/bridges/data/pathUtils';
 import './index.scss';
 
 export interface ScanFolderModalProps {
     close: () => void;
-}
-
-/**
- * 规范化路径用于比较：统一正反斜杠为 '\'，去除末尾分隔符，转小写。
- * Windows 文件系统不区分大小写。
- */
-function normalizeForCompare(folderPath: string): string {
-    return fsUtil.normalizePath(folderPath).toLowerCase();
 }
 
 /**
@@ -44,17 +36,18 @@ function checkPathOverlap(
     existingPaths: string[],
     t: (key: string, opts?: Record<string, string>) => string,
 ): string | null {
-    const sep = fsUtil.pathSep;
-    const newNorm = normalizeForCompare(newPath);
+    const newNorm = pathKey(newPath);
+    const newPrefix = newNorm.endsWith('/') ? newNorm : `${newNorm}/`;
     for (const ep of existingPaths) {
-        const existingNorm = normalizeForCompare(ep);
+        const existingNorm = pathKey(ep);
+        const existingPrefix = existingNorm.endsWith('/') ? existingNorm : `${existingNorm}/`;
         if (newNorm === existingNorm) {
             return t('local_music.scan_folder_duplicate');
         }
-        if (newNorm.startsWith(existingNorm + sep)) {
+        if (newNorm.startsWith(existingPrefix)) {
             return t('local_music.scan_folder_child_overlap', { parent: ep });
         }
-        if (existingNorm.startsWith(newNorm + sep)) {
+        if (existingNorm.startsWith(newPrefix)) {
             return t('local_music.scan_folder_parent_overlap', { child: ep });
         }
     }

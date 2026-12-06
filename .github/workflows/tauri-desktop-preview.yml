@@ -1,0 +1,70 @@
+name: Linux & macOS Desktop Preview
+
+on:
+    workflow_dispatch:
+    push:
+        branches:
+            - 'codex/desktop-linux-macos'
+
+permissions:
+    contents: read
+
+jobs:
+    build-preview:
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - runner: ubuntu-24.04
+                      target: x86_64-unknown-linux-gnu
+                      bundle: deb
+                    - runner: macos-15
+                      target: aarch64-apple-darwin
+                      bundle: dmg
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 45
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Install Linux build dependencies
+              if: runner.os == 'Linux'
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+
+            - uses: pnpm/action-setup@v4
+              with:
+                  version: 9
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: pnpm
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: ${{ matrix.target }}
+
+            - uses: swatinem/rust-cache@v2
+              with:
+                  workspaces: './src-tauri -> target'
+                  key: desktop-preview-${{ matrix.target }}
+
+            - run: pnpm install --frozen-lockfile
+
+            - name: Run path and source-worker checks
+              run: node --test scripts/desktop-paths.test.cjs scripts/lx-worker.test.cjs
+
+            - name: Package preview
+              env:
+                  TARGET: ${{ matrix.target }}
+                  BUNDLE: ${{ matrix.bundle }}
+                  # macOS 使用临时签名供内部验证，不需要 Developer ID 或公证凭据。
+                  APPLE_SIGNING_IDENTITY: '-'
+              run: pnpm tauri:build --ci --target "$TARGET" --bundles "$BUNDLE" --config src-tauri/tauri.preview.conf.json
+
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: AnhePlayer-Preview-${{ matrix.target }}
+                  path: src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.bundle }}
+                  if-no-files-found: error

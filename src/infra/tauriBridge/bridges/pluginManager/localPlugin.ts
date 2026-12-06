@@ -11,6 +11,16 @@
  */
 import { LOCAL_PLUGIN_NAME, SUPPORTED_AUDIO_EXTS } from '@common/constant';
 import { tauriInvoke } from '../../ipc';
+import {
+    baseNameNoExt,
+    extOf,
+    fileUrlFromPath,
+    fileUrlToPath,
+    isAbsolutePath,
+    joinPath,
+    splitPath,
+} from '../data/pathUtils';
+import { pathToAssetUrl as toAssetUrl } from '../fsUtil';
 import { matchTrackAcrossPlugins, type TrackCallPluginMethodFn } from './trackMatcher';
 
 export interface ILocalPluginDeps {
@@ -47,63 +57,17 @@ async function t(key: string, fallback: string): Promise<string> {
     }
 }
 
-/** 提取扩展名（含点号，小写） */
-function extOf(name: string): string {
-    const i = name.lastIndexOf('.');
-    return i >= 0 ? name.slice(i).toLowerCase() : '';
-}
-
-function getBaseName(p: string): string {
-    const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
-    return i >= 0 ? p.slice(i + 1) : p;
-}
-
-function stripExt(name: string): string {
-    const i = name.lastIndexOf('.');
-    return i > 0 ? name.slice(0, i) : name;
-}
-
-function joinPath(dir: string, name: string): string {
-    return `${dir.replace(/[\\/]+$/, '')}\\${name}`;
-}
-
-/** 将本地路径转为 file:// URL（与上游 localPlugin 的 url 字段保持同构） */
-function pathToFileUrl(filePath: string): string {
-    const normalized = filePath.replace(/\\/g, '/');
-    return `file:///${normalized.startsWith('/') ? normalized.slice(1) : normalized}`;
-}
-
-function fileUrlToPath(fileUrl: string): string | null {
-    if (!fileUrl.startsWith('file:')) return null;
-    try {
-        const p = decodeURIComponent(fileUrl.replace(/^file:\/\/\/?/, ''));
-        return p ? p.replace(/\//g, '\\') : null;
-    } catch {
-        return null;
-    }
-}
-
-/** 将本地文件路径转换为 Tauri asset 协议 URL（供 audio 元素直接播放） */
-function toAssetUrl(filePath: string): string {
-    const internals = (window as any).__TAURI_INTERNALS__;
-    if (internals?.convertFileSrc) {
-        try {
-            return internals.convertFileSrc(filePath, 'asset');
-        } catch {
-            /* 回退到手工拼接 */
-        }
-    }
-    const encoded = encodeURIComponent(filePath);
-    return `http://asset.localhost/${encoded}`;
-}
-
-/** 解析 musicItem 的本地路径（localPath 优先，其次 file:/// URL 或裸盘符路径） */
+/** 解析 musicItem 的本地路径（localPath 优先，其次 file URL 或本机绝对路径） */
 function resolveLocalPath(musicItem: any): string | null {
     if (musicItem?.localPath) return String(musicItem.localPath);
     const u = musicItem?.url;
     if (typeof u === 'string' && u) {
-        if (u.startsWith('file:')) return fileUrlToPath(u);
-        if (/^[a-zA-Z]:[\\/]/.test(u)) return u;
+        try {
+            const path = fileUrlToPath(u);
+            if (isAbsolutePath(path)) return path;
+        } catch {
+            /* 忽略无效的本地 URL */
+        }
     }
     return null;
 }
@@ -145,9 +109,8 @@ async function isReadableFile(filePath: string): Promise<boolean> {
 
 /** 读取同目录同名图片或通用 `cover.*` / `folder.*` 封面 */
 async function readSidecarCover(filePath: string): Promise<string | null> {
-    const i = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'));
-    const dir = i >= 0 ? filePath.slice(0, i + 1) : '';
-    const base = stripExt(getBaseName(filePath));
+    const { dir } = splitPath(filePath);
+    const base = baseNameNoExt(filePath);
     if (!dir) return null;
 
     if (base) {
@@ -185,7 +148,7 @@ async function readEmbeddedLyric(filePath: string): Promise<string | null> {
 
 /** 解析单个本地音乐文件为曲目（标题取文件名，标签解析在扫描入库时完成） */
 async function parseLocalMusicItem(filePath: string): Promise<IMusic.IMusicItem> {
-    const title = stripExt(getBaseName(filePath)) || filePath;
+    const title = baseNameNoExt(filePath) || filePath;
 
     return {
         id: hashPath(filePath),
@@ -194,7 +157,7 @@ async function parseLocalMusicItem(filePath: string): Promise<IMusic.IMusicItem>
         artist: await t('media.unknown_artist', '未知歌手'),
         album: await t('media.unknown_album', '未知专辑'),
         duration: null,
-        url: pathToFileUrl(filePath),
+        url: fileUrlFromPath(filePath),
         localPath: filePath,
     };
 }

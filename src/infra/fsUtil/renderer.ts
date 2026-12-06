@@ -5,6 +5,7 @@
  * 底层由 Tauri Rust commands 提供。
  */
 import type { IFsUtilMod } from '@appTypes/infra/fsUtil';
+import { pathToAssetUrl } from '@infra/tauriBridge/bridges/fsUtil';
 import { CONTEXT_BRIDGE_KEY } from './common/constant';
 
 const mod = window[CONTEXT_BRIDGE_KEY as any] as unknown as IFsUtilMod;
@@ -70,28 +71,20 @@ class FsUtilRenderer {
      * 本地文件播放必须走 asset 协议。
      */
     public pathToAssetUrl(filePath: string): string {
-        const internals = (window as any).__TAURI_INTERNALS__;
-        if (internals?.convertFileSrc) {
-            try {
-                return internals.convertFileSrc(filePath, 'asset');
-            } catch {
-                /* 回退到手工拼接 */
-            }
-        }
-        return `http://asset.localhost/${encodeURIComponent(filePath)}`;
+        return pathToAssetUrl(filePath);
     }
 
     /**
      * 将 `file://` URL 转换为本地文件系统路径。
      * 与 `addFileScheme` 互为逆操作。
-     * @throws {TypeError} 当传入的不是 `file:` 协议的 URL 时抛出
+     * 普通路径原样返回；无效的 file URL 会抛出异常。
      */
     public fileUrlToPath(fileUrl: string): string {
         return mod.fileUrlToPath(fileUrl);
     }
 
     /**
-     * 规范化文件路径（解析 `.`、`..`、多余分隔符等）。
+     * 将 Windows 路径的斜杠换成本机分隔符，不改动 POSIX 文件名。
      */
     public normalizePath(filePath: string): string {
         return mod.normalizePath(filePath);

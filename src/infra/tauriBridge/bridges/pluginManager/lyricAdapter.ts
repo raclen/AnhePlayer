@@ -4,7 +4,7 @@
  * 由旧版歌词适配器移植：
  * - fs（本地 .lrc 读取）→ Tauri fs_is_file / fs_read_file 命令
  * - axios（lrcUrl 抓取）→ Tauri http_request（带原生 fetch 回退）
- * - path 操作 → 轻量字符串工具（Windows 路径语义）
+ * - path 操作 → 共用的跨平台路径工具
  *
  * 多步获取顺序与原版保持一致：
  * 0. mediaMeta.associatedLyric → 1. rawLrc → 2. 本地同名 .lrc/-tr
@@ -13,6 +13,7 @@
 import { isSameMedia } from '@common/mediaKey';
 import type { IMediaMeta } from '@appTypes/infra/mediaMeta';
 import { tauriInvoke } from '../../ipc';
+import { splitPath } from '../data/pathUtils';
 import { matchTrackAcrossPlugins } from './trackMatcher';
 
 /** getLyric 适配器所需的参数 */
@@ -127,14 +128,6 @@ async function fetchText(url: string, timeoutMs = 5000): Promise<string | null> 
             return null;
         }
     }
-}
-
-// ─── 路径工具（Windows 语义） ───
-
-/** 拆分路径为目录前缀与文件名 */
-function splitPath(p: string): { dir: string; base: string } {
-    const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
-    return i >= 0 ? { dir: p.slice(0, i + 1), base: p.slice(i + 1) } : { dir: '', base: p };
 }
 
 /** 去掉最后一个扩展名（path.parse(x).name 等价物） */

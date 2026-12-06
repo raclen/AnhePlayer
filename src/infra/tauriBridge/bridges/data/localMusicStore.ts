@@ -23,8 +23,8 @@ import type {
 import type { IAppConfig } from '@appTypes/infra/appConfig';
 import { JsonFileStore } from './jsonFile';
 import { mediaMetaStore } from './mediaMetaStore';
-import { baseNameNoExt, dirnameOf, fileUrlFromPath, joinPath, pathKey } from './pathUtils';
-import { getUserDataDir } from './tauriFs';
+import { baseNameNoExt, dirnameOf, fileUrlFromPath, pathKey } from './pathUtils';
+import { getUserDataFile } from './tauriFs';
 import { tauriInvoke } from '../../ipc';
 
 interface ILocalMusicData {
@@ -66,7 +66,7 @@ type ScanProgressListener = (progress: IScanProgress) => void;
 
 class LocalMusicStore {
     private file = new JsonFileStore<ILocalMusicData>(
-        () => joinPath(getUserDataDir(), 'anhe-player-data/local-music.json'),
+        () => getUserDataFile('anhe-player-data/local-music.json'),
         createDefaultData,
     );
 

@@ -2,7 +2,7 @@
  * data 层：JSON 文件存储（惰性加载 + 防抖落盘）
  *
  * - 首次 load 前等待 globalContext 就绪（Rust 回填真实 userData 路径），
- *   避免把数据读写到默认硬编码路径
+ *   无真实路径时不初始化空数据，以免之后覆盖已有文件
  * - 文件损坏时回退默认值（不覆盖原文件，下一次落盘重建）
  */
 import { whenGlobalContextReady } from '../globalContext';
@@ -23,7 +23,10 @@ export class JsonFileStore<T extends object> {
     async load(): Promise<T> {
         if (this.data) return this.data;
         if (!this.loadPromise) {
-            this.loadPromise = this.doLoad();
+            this.loadPromise = this.doLoad().catch((error) => {
+                this.loadPromise = null;
+                throw error;
+            });
         }
         return this.loadPromise;
     }
@@ -32,8 +35,7 @@ export class JsonFileStore<T extends object> {
         await whenGlobalContextReady();
         const path = this.resolvePath();
         if (!path) {
-            this.data = this.createDefault();
-            return this.data;
+            throw new Error('用户数据目录尚未就绪');
         }
         const raw = await readTextFile(path);
         if (raw) {

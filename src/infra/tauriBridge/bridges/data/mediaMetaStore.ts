@@ -9,8 +9,8 @@
 import { compositeKey } from '@common/mediaKey';
 import type { IMediaMeta, IMediaMetaChangeEvent, MediaMetaPatch } from '@appTypes/infra/mediaMeta';
 import { JsonFileStore } from './jsonFile';
-import { joinPath } from './pathUtils';
-import { getUserDataDir } from './tauriFs';
+import { isWindowsHost } from './pathUtils';
+import { getUserDataFile } from './tauriFs';
 
 interface IStoredMetaEntry {
     platform: string;
@@ -35,7 +35,7 @@ type MetaChangeListener = (event: IMediaMetaChangeEvent) => void;
 
 class MediaMetaStore {
     private file = new JsonFileStore<IMediaMetaData>(
-        () => joinPath(getUserDataDir(), 'anhe-player-data/media-meta.json'),
+        () => getUserDataFile('anhe-player-data/media-meta.json'),
         createDefaultData,
     );
 
@@ -170,15 +170,17 @@ class MediaMetaStore {
         return result;
     }
 
-    /** 通过下载路径反查（大小写不敏感，对齐 COLLATE NOCASE） */
+    /** 按当前平台的路径语义反查下载记录。 */
     public async getMetaByDownloadPath(
         filePath: string,
     ): Promise<{ platform: string; musicId: string } | null> {
         const data = await this.init();
-        const target = filePath.toLowerCase();
+        const windows = isWindowsHost();
+        // Windows 沿用旧的下载反查行为，避免改变已有曲库的歌曲 ID。
+        const target = windows ? filePath.toLowerCase() : filePath;
         for (const entry of Object.values(data.entries)) {
             const path = entry.data?.downloadData?.path;
-            if (path && path.toLowerCase() === target) {
+            if (path && (windows ? path.toLowerCase() : path) === target) {
                 return { platform: entry.platform, musicId: entry.musicId };
             }
         }

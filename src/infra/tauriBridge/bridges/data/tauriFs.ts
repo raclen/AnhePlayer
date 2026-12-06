@@ -2,6 +2,7 @@
  * data 层小工具：对 Tauri fs 命令的薄封装（全部容错，不抛出）
  */
 import { tauriInvoke } from '../../ipc';
+import { joinPath } from './pathUtils';
 
 export async function readTextFile(path: string): Promise<string | null> {
     try {
@@ -58,9 +59,14 @@ export async function renamePath(src: string, dest: string): Promise<void> {
     await tauriInvoke('fs_rename', { src, dest });
 }
 
-/** 当前 userData 目录（globalContext 同步默认值即可用，异步回填后为准） */
+/** 当前 userData 目录；原生路径就绪前不允许使用相对目录替代。 */
 export function getUserDataDir(): string {
     const ctx = (globalThis as any).globalContext;
     const value = ctx?.appPath?.userData;
     return typeof value === 'string' && value ? value : '';
+}
+
+export function getUserDataFile(relativePath: string): string {
+    const dir = getUserDataDir();
+    return dir ? joinPath(dir, relativePath) : '';
 }

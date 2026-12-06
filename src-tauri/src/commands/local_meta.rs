@@ -46,7 +46,7 @@ pub fn local_scan_dir(
     let excluded: Vec<String> = excluded_paths
         .unwrap_or_default()
         .iter()
-        .map(|p| normalize_lower(p))
+        .map(|p| scan_path_key(p))
         .filter(|p| !p.is_empty())
         .collect();
     let exts: Vec<String> = extensions
@@ -60,16 +60,26 @@ pub fn local_scan_dir(
     Ok(out)
 }
 
-fn normalize_lower(path: &str) -> String {
-    path.replace('\\', "/")
-        .trim_end_matches('/')
-        .to_lowercase()
+fn scan_path_key(path: &str) -> String {
+    if cfg!(target_os = "windows") {
+        path.replace('\\', "/").trim_end_matches('/').to_lowercase()
+    } else {
+        let key = path.trim_end_matches('/');
+        // POSIX 的反斜杠和大小写都可能区分文件名。
+        if key.is_empty() && path.starts_with('/') {
+            "/".into()
+        } else {
+            key.into()
+        }
+    }
 }
 
 fn is_excluded(normalized_path: &str, excluded: &[String]) -> bool {
-    excluded
-        .iter()
-        .any(|ep| normalized_path == ep || normalized_path.starts_with(&format!("{ep}/")))
+    excluded.iter().any(|ep| {
+        normalized_path
+            .strip_prefix(ep.as_str())
+            .is_some_and(|suffix| suffix.is_empty() || ep.ends_with('/') || suffix.starts_with('/'))
+    })
 }
 
 fn walk_dir(
@@ -88,8 +98,7 @@ fn walk_dir(
 
     for entry in entries.flatten() {
         let path = entry.path();
-        let normalized = normalize_lower(&path.to_string_lossy());
-        if is_excluded(&normalized, excluded) {
+        if !excluded.is_empty() && is_excluded(&scan_path_key(&path.to_string_lossy()), excluded) {
             continue;
         }
 

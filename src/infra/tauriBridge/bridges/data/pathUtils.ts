@@ -1,27 +1,42 @@
-/**
- * data 层小工具：跨平台路径字符串操作（renderer 无 node:path）
- */
+/** 跨平台路径工具（renderer 无 node:path） */
 
-export function normalizePath(p: string): string {
-    return p.replace(/\\/g, '/');
+export function isWindowsHost(): boolean {
+    const platform = globalThis.globalContext?.platform as string | undefined;
+    if (platform) return platform === 'win32' || platform === 'windows';
+    return typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
 }
 
-/** 拼接目录与文件名（保持目录原有分隔符风格） */
+export function pathSeparator(): '\\' | '/' {
+    return isWindowsHost() ? '\\' : '/';
+}
+
+/** 拼接目录与文件名。POSIX 反斜杠是文件名正文，不是分隔符。 */
 export function joinPath(dir: string, name: string): string {
     if (!dir) return name;
-    const sep = dir.includes('\\') ? '\\' : '/';
-    return dir.replace(/[\\/]+$/, '') + sep + name;
+    return isWindowsHost()
+        ? dir.replace(/[\\/]+$/, '') + '\\' + name
+        : dir.replace(/\/+$/, '') + '/' + name;
+}
+
+export function isAbsolutePath(p: string): boolean {
+    return isWindowsHost() ? /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(p) : p.startsWith('/');
+}
+
+/** 保留目录末尾的分隔符，便于拼接同名封面和歌词。 */
+export function splitPath(p: string): { dir: string; base: string } {
+    const slash = p.lastIndexOf('/');
+    const idx = isWindowsHost() ? Math.max(slash, p.lastIndexOf('\\')) : slash;
+    return { dir: p.slice(0, idx + 1), base: p.slice(idx + 1) };
 }
 
 /** 取父目录（保留原始分隔符） */
 export function dirnameOf(p: string): string {
-    const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
-    return idx > 0 ? p.slice(0, idx) : '';
+    const { dir } = splitPath(p);
+    return dir === '/' || (isWindowsHost() && /^[a-z]:[\\/]$/i.test(dir)) ? dir : dir.slice(0, -1);
 }
 
 export function baseNameOf(p: string): string {
-    const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
-    return idx >= 0 ? p.slice(idx + 1) : p;
+    return splitPath(p).base;
 }
 
 export function baseNameNoExt(p: string): string {
@@ -37,20 +52,41 @@ export function extOf(p: string): string {
     return dot >= 0 ? base.slice(dot).toLowerCase() : '';
 }
 
-/** 路径比较键（统一分隔符、去尾斜杠、小写——Windows 大小写不敏感） */
+/** 仅沿用 Windows 的大小写折叠；macOS 也可能使用大小写敏感的卷。 */
 export function pathKey(p: string): string {
-    return normalizePath(p).replace(/\/+$/, '').toLowerCase();
+    if (isWindowsHost()) return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    return p.replace(/\/+$/, '') || (p.startsWith('/') ? '/' : '');
 }
 
-/** 本地路径 → file:// URL（Windows 盘符路径为主场景） */
+/** 为持久化的本地歌曲生成 file URL；播放仍使用 Tauri asset 协议。 */
 export function fileUrlFromPath(p: string): string {
-    const norm = normalizePath(p);
+    const windows = isWindowsHost();
+    const norm = windows ? p.replace(/\\/g, '/') : p;
     const encoded = norm
         .split('/')
         .map((seg) => encodeURIComponent(seg))
         .join('/');
-    if (/^[A-Za-z]:/.test(norm)) {
+    if (windows && /^[A-Za-z]:/.test(norm)) {
         return 'file:///' + encoded.replace(/^([A-Za-z])%3A/, '$1:');
     }
+    if (windows && norm.startsWith('//')) {
+        // localhost 作 URL 主机时表示本地磁盘，UNC 路径则保留两个前导斜杠。
+        return /^\/\/localhost\//i.test(norm) ? 'file://' + encoded : 'file:' + encoded;
+    }
     return 'file://' + (encoded.startsWith('/') ? encoded : `/${encoded}`);
+}
+
+export function fileUrlToPath(fileUrl: string): string {
+    if (!fileUrl.startsWith('file://')) return fileUrl;
+    // 旧版保存的 URL 未编码 # 和 ?，不能用 URL API 截断文件名。
+    const [, host, pathname] = /^file:\/\/([^/]*)(\/.*)$/s.exec(fileUrl) ?? [];
+    if (!pathname) throw new TypeError('Invalid file URL');
+    const path = decodeURIComponent(pathname);
+    const localHost = !host || host.toLowerCase() === 'localhost';
+    if (isWindowsHost()) {
+        const native = localHost ? path.replace(/^\/(?=[a-z]:)/i, '') : `//${host}${path}`;
+        return native.replace(/\//g, '\\');
+    }
+    if (!localHost) throw new TypeError('Non-local file URL');
+    return path;
 }

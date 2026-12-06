@@ -36,6 +36,7 @@ import type {
     IPluginMetaAll,
 } from '@appTypes/infra/pluginManager';
 import { tauriInvoke } from '../ipc';
+import { joinPath } from './data/pathUtils';
 import { getLyricAdapterWeb } from './pluginManager/lyricAdapter';
 import localPluginDefine, { configureLocalPluginDeps } from './pluginManager/localPlugin';
 import { resolveLxSourceName } from '@infra/pluginManager/common/lxSourceNameResolver';
@@ -44,10 +45,6 @@ import { resolveLxSourceName } from '@infra/pluginManager/common/lxSourceNameRes
 const PLUGIN_CACHE_STORAGE_KEY = 'anhe-player-plugin-cache';
 
 // ─── fs / 哈希工具 ───
-
-function joinPath(dir: string, name: string): string {
-    return `${dir.replace(/[\\/]+$/, '')}\\${name}`;
-}
 
 async function fsReadText(path: string): Promise<string | null> {
     try {

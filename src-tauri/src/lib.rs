@@ -193,7 +193,7 @@ pub fn run() {
             lyric_window::init_lyric_window(app.handle());
 
             // ── 系统托盘 ──
-            // 关闭按钮在「最小化」模式下只会隐藏窗口，必须提供托盘入口将其找回。
+            // Windows 的「最小化到托盘」会隐藏主窗口，必须提供恢复入口。
             let show_item = MenuItem::with_id(app, "tray-show", "显示主窗口", true, None::<&str>)?;
             // 桌面歌词锁定时整窗鼠标穿透，托盘是唯一可靠的解锁入口
             let lyric_item = CheckMenuItem::with_id(
@@ -257,7 +257,14 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
-            tray_builder.build(app)?;
+            if let Err(err) = tray_builder.build(app) {
+                if cfg!(target_os = "linux") {
+                    // 桌面环境可能没有可用的托盘。主窗口仍能从任务栏找回。
+                    log::warn!("[tray] system tray unavailable: {err}");
+                } else {
+                    return Err(err.into());
+                }
+            }
 
             // 任一入口（设置页 / 主窗口 / 歌词工具栏）改动配置后，同步托盘勾选状态
             let lyric_for_config = lyric_item.clone();
@@ -297,8 +304,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             match window.label() {
-                // 主窗口关闭请求：按配置决定「退出」还是「隐藏到托盘」，
-                // 避免窗口被销毁后进程与音频仍在后台运行却无法找回。
+                // Windows 可以隐藏到托盘；其他平台保留系统任务栏或 Dock 恢复入口。
                 "main" => {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         if read_close_behavior() == "exit_app" {
@@ -306,8 +312,12 @@ pub fn run() {
                             return;
                         }
                         api.prevent_close();
-                        let _ = window.hide();
-                        let _ = window.set_skip_taskbar(true);
+                        if cfg!(target_os = "windows") {
+                            let _ = window.hide();
+                            let _ = window.set_skip_taskbar(true);
+                        } else {
+                            let _ = window.minimize();
+                        }
                     }
                 }
                 // 歌词窗口：几何变化防抖持久化 + 关闭请求拦截

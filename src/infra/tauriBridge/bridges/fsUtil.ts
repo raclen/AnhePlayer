@@ -3,6 +3,21 @@
  */
 import { CONTEXT_BRIDGE_KEY } from '@infra/fsUtil/common/constant';
 import { tauriInvoke } from '../ipc';
+import { fileUrlFromPath, fileUrlToPath, isWindowsHost, pathSeparator } from './data/pathUtils';
+
+/** 播放本地媒体使用 Tauri asset 协议，不把 file URL 交给 WebView。 */
+export function pathToAssetUrl(filePath: string): string {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    if (internals?.convertFileSrc) {
+        try {
+            return internals.convertFileSrc(filePath, 'asset');
+        } catch {
+            /* 回退到当前平台的默认协议形式 */
+        }
+    }
+    const origin = isWindowsHost() ? 'http://asset.localhost' : 'asset://localhost';
+    return `${origin}/${encodeURIComponent(filePath)}`;
+}
 
 export function registerFsUtilBridge(): void {
     const mod = {
@@ -75,29 +90,22 @@ export function registerFsUtilBridge(): void {
             }
         },
 
-        pathToFileUrl: (p: string): string => {
-            const normalized = p.replace(/\\/g, '/');
-            return `file:///${normalized.startsWith('/') ? normalized.slice(1) : normalized}`;
-        },
+        pathToFileUrl: fileUrlFromPath,
 
         addFileScheme: (filePath: string): string => {
             if (filePath.startsWith('file://')) return filePath;
-            const normalized = filePath.replace(/\\/g, '/');
-            return `file:///${normalized.startsWith('/') ? normalized.slice(1) : normalized}`;
+            return fileUrlFromPath(filePath);
         },
 
-        fileUrlToPath: (fileUrl: string): string => {
-            if (!fileUrl.startsWith('file://')) return fileUrl;
-            let p = fileUrl.replace(/^file:(?:[/]){2,3}/, '');
-            p = decodeURIComponent(p);
-            return p.split('/').join('\\');
-        },
+        fileUrlToPath,
 
         normalizePath: (filePath: string): string => {
-            return filePath.replace(/[/\\]+/g, '\\');
+            return isWindowsHost() ? filePath.replace(/\//g, '\\') : filePath;
         },
 
-        pathSep: '\\',
+        get pathSep() {
+            return pathSeparator();
+        },
     };
 
     (window as any)[CONTEXT_BRIDGE_KEY] = mod;

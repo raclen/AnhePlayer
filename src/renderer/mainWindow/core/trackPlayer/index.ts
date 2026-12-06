@@ -237,7 +237,7 @@ class TrackPlayer {
         });
 
         // 9. 监听音频输出设备断开
-        navigator.mediaDevices.addEventListener('devicechange', async () => {
+        navigator.mediaDevices?.addEventListener('devicechange', async () => {
             try {
                 const savedDevice = appConfig.getConfigByKey('playMusic.audioOutputDevice');
                 if (!savedDevice?.deviceId || savedDevice.deviceId === 'default') return;
@@ -687,10 +687,22 @@ class TrackPlayer {
     }
 
     private bindMediaSession(): void {
-        navigator.mediaSession.setActionHandler('nexttrack', () => this.skipToNext());
-        navigator.mediaSession.setActionHandler('previoustrack', () => this.skipToPrev());
-        navigator.mediaSession.setActionHandler('play', () => this.resume());
-        navigator.mediaSession.setActionHandler('pause', () => this.pause());
+        const session = navigator.mediaSession;
+        if (typeof session?.setActionHandler !== 'function') return;
+
+        const actions: Array<[MediaSessionAction, () => unknown]> = [
+            ['nexttrack', () => this.skipToNext()],
+            ['previoustrack', () => this.skipToPrev()],
+            ['play', () => this.resume()],
+            ['pause', () => this.pause()],
+        ];
+        for (const [action, handler] of actions) {
+            try {
+                session.setActionHandler(action, handler);
+            } catch {
+                // 部分 WebView 只支持部分媒体键，不影响播放器初始化。
+            }
+        }
     }
 
     // ─── 错误处理 ───

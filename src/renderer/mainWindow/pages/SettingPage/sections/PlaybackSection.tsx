@@ -119,16 +119,22 @@ export function PlaybackSection() {
     const [audioOutputDevice, setAudioOutputDevice] = useConfigValue('playMusic.audioOutputDevice');
 
     useEffect(() => {
-        navigator.mediaDevices.enumerateDevices().then((devices) => {
-            const audioOutputs: IAudioOutputDevice[] = devices
-                .filter((d) => d.kind === 'audiooutput')
-                .map((d) => ({
-                    deviceId: d.deviceId,
-                    label: d.label,
-                    groupId: d.groupId,
-                }));
-            setOutputDevices(audioOutputs);
-        });
+        if (typeof HTMLMediaElement.prototype.setSinkId !== 'function') return;
+        navigator.mediaDevices
+            ?.enumerateDevices()
+            .then((devices) => {
+                const audioOutputs: IAudioOutputDevice[] = devices
+                    .filter((d) => d.kind === 'audiooutput')
+                    .map((d) => ({
+                        deviceId: d.deviceId,
+                        label: d.label,
+                        groupId: d.groupId,
+                    }));
+                setOutputDevices(audioOutputs);
+            })
+            .catch(() => {
+                // 枚举不可用时仅显示系统默认输出设备。
+            });
     }, []);
 
     useEffect(() => {

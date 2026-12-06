@@ -4,16 +4,23 @@
 import { CONTEXT_BRIDGE_KEY } from '@infra/globalContext/common/constant';
 import { tauriInvoke } from '../ipc';
 
+const userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+const platform = /Windows/i.test(userAgent)
+    ? 'win32'
+    : /Macintosh/i.test(userAgent)
+      ? 'darwin'
+      : 'linux';
+
 const defaultContext = {
     appVersion: '1.0.20',
     appPath: {
-        defaultDownloadPath: 'C:\\Users\\Administrator\\Downloads',
-        temp: 'C:\\Users\\Administrator\\AppData\\Local\\Temp',
-        userData: 'C:\\Users\\Administrator\\AppData\\Roaming\\AnhePlayer',
+        defaultDownloadPath: '',
+        temp: '',
+        userData: '',
         res: '',
     },
-    platform: 'win32',
-    isWin10OrAbove: true,
+    platform,
+    isWin10OrAbove: platform === 'win32',
 };
 
 // ─── 就绪信号（Rust 回填真实路径/版本完成） ───

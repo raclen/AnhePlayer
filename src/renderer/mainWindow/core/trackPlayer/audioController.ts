@@ -98,12 +98,14 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.diagnosticMusic = summarizeMusic(musicItem);
         this.diagnosticSource = null;
         this.logAudio('prepare-track');
-        navigator.mediaSession.metadata = new MediaMetadata({
-            title: musicItem.title,
-            artist: musicItem.artist,
-            album: musicItem.album ?? undefined,
-            artwork: musicItem.artwork ? [{ src: musicItem.artwork }] : undefined,
-        });
+        if (navigator.mediaSession && typeof MediaMetadata === 'function') {
+            navigator.mediaSession.metadata = new MediaMetadata({
+                title: musicItem.title,
+                artist: musicItem.artist,
+                album: musicItem.album ?? undefined,
+                artwork: musicItem.artwork ? [{ src: musicItem.artwork }] : undefined,
+            });
+        }
         this._sourceId++;
         this.playRequested = false;
         this.sourceFailed = false;
@@ -114,7 +116,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.revokeBlobUrl();
         this.audio.src = '';
         this.audio.removeAttribute('src');
-        navigator.mediaSession.playbackState = 'none';
+        this.setMediaSessionState('none');
     }
 
     setTrackSource(source: IResolvedMediaSource, musicItem: IMusic.IMusicItem): void {
@@ -234,7 +236,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.stopProgressWatch();
         this.audio.pause();
         this.setPlayerState(PlayerState.Paused);
-        navigator.mediaSession.playbackState = 'paused';
+        this.setMediaSessionState('paused');
     }
 
     seekTo(seconds: number): void {
@@ -256,7 +258,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     }
 
     setSinkId(deviceId: string): Promise<void> {
-        return (this.audio as any).setSinkId(deviceId);
+        if (typeof this.audio.setSinkId !== 'function') return Promise.resolve();
+        return this.audio.setSinkId(deviceId);
     }
 
     reset(): void {
@@ -271,14 +274,18 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.revokeBlobUrl();
         this.audio.src = '';
         this.audio.removeAttribute('src');
-        navigator.mediaSession.metadata = null;
-        navigator.mediaSession.playbackState = 'none';
+        if (navigator.mediaSession) navigator.mediaSession.metadata = null;
+        this.setMediaSessionState('none');
     }
 
     destroy(): void {
         this.destroyHls();
         this.reset();
         this.removeAllListeners();
+    }
+
+    private setMediaSessionState(state: MediaSessionPlaybackState): void {
+        if (navigator.mediaSession) navigator.mediaSession.playbackState = state;
     }
 
     // ─── Private Methods ───
@@ -307,7 +314,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             if (!this.playRequested || this.sourceFailed) return;
             this.markPlaybackProgress();
             this.setPlayerState(PlayerState.Playing);
-            navigator.mediaSession.playbackState = 'playing';
+            this.setMediaSessionState('playing');
         };
 
         this.audio.onpause = () => {
@@ -315,7 +322,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             this.playRequested = false;
             this.stopProgressWatch();
             this.setPlayerState(PlayerState.Paused);
-            navigator.mediaSession.playbackState = 'paused';
+            this.setMediaSessionState('paused');
         };
 
         this.audio.onwaiting = () => {
@@ -347,7 +354,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             this.playRequested = false;
             this.stopProgressWatch();
             this.setPlayerState(PlayerState.Paused);
-            navigator.mediaSession.playbackState = 'paused';
+            this.setMediaSessionState('paused');
             this.emit('ended');
         };
 
@@ -440,7 +447,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.stopProgressWatch();
         this.audio.pause();
         this.setPlayerState(PlayerState.Paused);
-        navigator.mediaSession.playbackState = 'paused';
+        this.setMediaSessionState('paused');
         this.emit('error', reason, detail);
     }
 

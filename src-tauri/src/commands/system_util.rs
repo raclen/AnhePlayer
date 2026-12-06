@@ -14,7 +14,7 @@ pub fn restart_app(app: AppHandle) {
 #[tauri::command]
 pub fn minimize_window(window: WebviewWindow, skip_task_bar: Option<bool>) {
     let _ = window.minimize();
-    if let Some(true) = skip_task_bar {
+    if cfg!(target_os = "windows") && skip_task_bar == Some(true) {
         let _ = window.set_skip_taskbar(true);
     }
 }

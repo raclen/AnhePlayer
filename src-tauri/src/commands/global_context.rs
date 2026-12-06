@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use tauri::Manager;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -25,14 +24,13 @@ pub struct GlobalContext {
 
 #[tauri::command]
 pub fn global_context_get(app: tauri::AppHandle) -> GlobalContext {
-    let download_dir = dirs::download_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .to_string_lossy()
-        .to_string();
-
     let config_dir = dirs::config_dir()
         .map(|p| p.join("AnhePlayer"))
-        .unwrap_or_else(|| PathBuf::from("."))
+        .or_else(|| app.path().app_config_dir().ok());
+    let download_dir = dirs::download_dir()
+        .or_else(dirs::audio_dir)
+        .or_else(|| config_dir.as_ref().map(|p| p.join("downloads")))
+        .unwrap_or_default()
         .to_string_lossy()
         .to_string();
 
@@ -45,10 +43,18 @@ pub fn global_context_get(app: tauri::AppHandle) -> GlobalContext {
         app_path: AppPath {
             default_download_path: download_dir,
             temp: temp_dir,
-            user_data: config_dir,
+            user_data: config_dir
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
             res: String::new(),
         },
-        platform: std::env::consts::OS.to_string(),
-        is_win10_or_above: true,
+        platform: match std::env::consts::OS {
+            "windows" => "win32",
+            "macos" => "darwin",
+            os => os,
+        }
+        .to_string(),
+        is_win10_or_above: cfg!(target_os = "windows"),
     }
 }
