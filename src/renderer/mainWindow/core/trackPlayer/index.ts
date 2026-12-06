@@ -19,6 +19,7 @@ import appConfig from '@infra/appConfig/renderer';
 import downloadManager from '@infra/downloadManager/renderer';
 import fsUtil from '@infra/fsUtil/renderer';
 import neteaseAccount from '@infra/neteaseAccount/renderer';
+import { tauriInvoke, tauriListen } from '@infra/tauriBridge/ipc';
 import { addToRecentlyPlayed } from '../recentlyPlayed';
 import appSync from '@infra/appSync/renderer/main';
 import { syncKV } from '@renderer/common/kvStore';
@@ -687,6 +688,11 @@ class TrackPlayer {
     }
 
     private bindMediaSession(): void {
+        const platform = globalThis.globalContext?.platform;
+        if (platform === 'linux' || platform === 'darwin') {
+            this.bindNativeMediaSession();
+            return;
+        }
         const session = navigator.mediaSession;
         if (typeof session?.setActionHandler !== 'function') return;
 
@@ -703,6 +709,59 @@ class TrackPlayer {
                 // 部分 WebView 只支持部分媒体键，不影响播放器初始化。
             }
         }
+    }
+
+    private bindNativeMediaSession(): void {
+        void tauriListen<{ action: string; position?: number }>(
+            'desktop-media-command',
+            (event) => {
+                switch (event.action) {
+                    case 'play':
+                        this.resume();
+                        break;
+                    case 'pause':
+                        this.pause();
+                        break;
+                    case 'toggle':
+                        this.togglePlayPause();
+                        break;
+                    case 'next':
+                        void this.skipToNext();
+                        break;
+                    case 'previous':
+                        void this.skipToPrev();
+                        break;
+                    case 'seek':
+                        if (typeof event.position === 'number' && Number.isFinite(event.position)) {
+                            this.seekTo(Math.max(0, event.position));
+                        }
+                        break;
+                }
+            },
+        );
+        const publish = throttle(() => {
+            const music = store.get(currentMusicAtom);
+            const state = store.get(playerStateAtom);
+            const progress = store.get(progressAtom);
+            void tauriInvoke('desktop_media_update', {
+                state: {
+                    title: music?.title,
+                    artist: music?.artist,
+                    album: music?.album,
+                    duration: Number.isFinite(progress.duration) ? progress.duration : null,
+                    position: progress.currentTime,
+                    status: !music
+                        ? 'stopped'
+                        : state === PlayerState.Playing
+                          ? 'playing'
+                          : 'paused',
+                },
+            }).catch(() => {});
+        }, 1000);
+        store.sub(currentMusicAtom, publish);
+        store.sub(playerStateAtom, publish);
+        store.sub(progressAtom, publish);
+        publish();
     }
 
     // ─── 错误处理 ───

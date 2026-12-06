@@ -1,7 +1,8 @@
 pub mod app_config;
 pub mod audio_tag;
-pub mod dialog;
+pub mod desktop_media;
 pub mod diagnostics;
+pub mod dialog;
 pub mod download;
 pub mod forwarder;
 pub mod fs_util;

@@ -114,6 +114,7 @@ pub fn run() {
             app_config_set,
             app_config_reset,
             // System Util
+            commands::desktop_media::desktop_media_update,
             exit_app,
             restart_app,
             minimize_window,
@@ -178,6 +179,8 @@ pub fn run() {
             netease_logout,
         ])
         .setup(|app| {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            commands::desktop_media::init(app.handle());
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             for window in app.webview_windows().values() {
                 commands::network::configure_webkit(

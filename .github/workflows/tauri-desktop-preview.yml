@@ -2,6 +2,16 @@ name: Linux & macOS Desktop Preview
 
 on:
     workflow_dispatch:
+    workflow_call:
+        inputs:
+            signed-updates:
+                type: boolean
+                default: false
+        secrets:
+            updater-key:
+                required: false
+            updater-password:
+                required: false
     push:
         branches:
             - 'codex/desktop-linux-macos'
@@ -59,12 +69,47 @@ jobs:
               env:
                   TARGET: ${{ matrix.target }}
                   BUNDLE: ${{ matrix.bundle }}
+                  SIGNED_UPDATES: ${{ inputs.signed-updates || false }}
+                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.updater-key }}
+                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.updater-password }}
                   # macOS 使用临时签名供内部验证，不需要 Developer ID 或公证凭据。
                   APPLE_SIGNING_IDENTITY: '-'
-              run: pnpm tauri:build --ci --target "$TARGET" --bundles "$BUNDLE" --config src-tauri/tauri.preview.conf.json
+              run: |
+                  if [ "$SIGNED_UPDATES" = true ]; then
+                    test -n "$TAURI_SIGNING_PRIVATE_KEY"
+                  fi
+                  pnpm tauri:build --ci --target "$TARGET" --bundles "$BUNDLE" \
+                    --config src-tauri/tauri.preview.conf.json \
+                    --config "{\"bundle\":{\"createUpdaterArtifacts\":$SIGNED_UPDATES}}"
+
+            - name: Collect installers and verify package metadata
+              env:
+                  TARGET: ${{ matrix.target }}
+              run: |
+                  shopt -s nullglob
+                  mkdir desktop-installers
+                  root="src-tauri/target/$TARGET/release/bundle"
+                  if [ "$RUNNER_OS" = Linux ]; then
+                    packages=("$root"/deb/*.deb)
+                    test "${#packages[@]}" = 1
+                    test "$(dpkg-deb -f "${packages[0]}" Architecture)" = amd64
+                    dpkg-deb -f "${packages[0]}" Package Version Depends
+                  else
+                    packages=("$root"/dmg/*.dmg)
+                    test "${#packages[@]}" = 1
+                    app="$root/macos/AnhePlayer.app"
+                    test "$(lipo -archs "$app/Contents/MacOS/anhe-player")" = arm64
+                    codesign --verify --deep --strict "$app"
+                    codesign -dv "$app" 2>&1 | grep -F 'Signature=adhoc'
+                    hdiutil verify "${packages[0]}"
+                  fi
+                  cp "${packages[@]}" desktop-installers/
+                  for asset in "$root"/deb/*.deb.sig "$root"/macos/*.app.tar.gz "$root"/macos/*.app.tar.gz.sig; do
+                    cp "$asset" desktop-installers/
+                  done
 
             - uses: actions/upload-artifact@v4
               with:
                   name: AnhePlayer-Preview-${{ matrix.target }}
-                  path: src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.bundle }}
+                  path: desktop-installers/*
                   if-no-files-found: error

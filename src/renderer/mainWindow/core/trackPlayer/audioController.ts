@@ -11,6 +11,7 @@ import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import { PlayerState, ErrorReason, LogLevel } from '@common/constant';
 import { chooseHlsPlayback } from '@common/hlsPlayback';
 import requestForwarder from '@infra/requestForwarder/renderer';
+import { isWindowsHost } from '@infra/tauriBridge/bridges/data/pathUtils';
 import type { IResolvedMediaSource } from './types';
 import {
     logPlayback,
@@ -99,7 +100,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.diagnosticMusic = summarizeMusic(musicItem);
         this.diagnosticSource = null;
         this.logAudio('prepare-track');
-        if (navigator.mediaSession && typeof MediaMetadata === 'function') {
+        if (isWindowsHost() && navigator.mediaSession && typeof MediaMetadata === 'function') {
             navigator.mediaSession.metadata = new MediaMetadata({
                 title: musicItem.title,
                 artist: musicItem.artist,
@@ -280,7 +281,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.revokeBlobUrl();
         this.audio.src = '';
         this.audio.removeAttribute('src');
-        if (navigator.mediaSession) navigator.mediaSession.metadata = null;
+        if (isWindowsHost() && navigator.mediaSession) navigator.mediaSession.metadata = null;
         this.setMediaSessionState('none');
     }
 
@@ -291,7 +292,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     }
 
     private setMediaSessionState(state: MediaSessionPlaybackState): void {
-        if (navigator.mediaSession) navigator.mediaSession.playbackState = state;
+        if (isWindowsHost() && navigator.mediaSession) navigator.mediaSession.playbackState = state;
     }
 
     // ─── Private Methods ───

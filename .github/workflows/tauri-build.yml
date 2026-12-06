@@ -144,18 +144,40 @@ jobs:
                       src-tauri/target/release/*.exe
                   if-no-files-found: warn
 
-            - name: Publish GitHub Release
-              if: startsWith(github.ref, 'refs/tags/v')
-              uses: softprops/action-gh-release@v2
-              env:
-                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    build-linux-macos:
+        if: startsWith(github.ref, 'refs/tags/v')
+        permissions:
+            contents: read
+        uses: ./.github/workflows/tauri-desktop-preview.yml
+        with:
+            signed-updates: true
+        secrets:
+            updater-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+            updater-password: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+    publish:
+        if: startsWith(github.ref, 'refs/tags/v')
+        needs: [build-tauri, build-linux-macos]
+        permissions:
+            contents: write
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
               with:
-                  # 标签构建下 ref_name 即版本标签，不再回退到旧版本号误发
-                  tag_name: ${{ github.ref_name }}
-                  name: ${{ format('AnhePlayer {0}', github.ref_name) }}
-                  body_path: ./release-notes.md
-                  draft: false
-                  prerelease: false
-                  files: |
-                      src-tauri/target/release/bundle/nsis/*.exe
-                      src-tauri/target/release/bundle/msi/*.msi
+                  node-version: 22
+            - uses: actions/download-artifact@v4
+              with:
+                  path: desktop-release-assets
+            - name: Install signature verifier
+              run: sudo apt-get update && sudo apt-get install -y minisign
+            - name: Verify all packages and generate a single updater manifest
+              run: node scripts/build-desktop-updater-manifest.mjs desktop-release-assets "$GITHUB_REF_NAME"
+            - name: Upload verified artifacts to draft and publish
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  test "$(gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft)" = true
+                  gh release upload "$GITHUB_REF_NAME" latest.json desktop-release-assets/AnhePlayer-Preview-*/* --clobber
+                  node scripts/gen-release-notes.mjs
+                  gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md --draft=false
