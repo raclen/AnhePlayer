@@ -28,7 +28,9 @@ jobs:
                     - runner: ubuntu-24.04
                       target: x86_64-unknown-linux-gnu
                       bundle: deb
-                    - runner: macos-15
+                    # 正式包无需在 runner 上启动，可在 Intel 主机用 Xcode 交叉构建 arm64。
+                    # 内测仍使用 ARM runner，以保留原生启动烟测；两条路径校验相同的包架构。
+                    - runner: ${{ inputs.signed-updates && 'macos-15-intel' || 'macos-15' }}
                       target: aarch64-apple-darwin
                       bundle: dmg
         runs-on: ${{ matrix.runner }}
