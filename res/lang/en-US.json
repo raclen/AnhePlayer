@@ -135,6 +135,7 @@
         "repeat_mode": "Repeat Mode",
         "collapse_player_detail": "Collapse player details",
         "play_all": "Play All",
+        "start_timeout": "Audio source timed out. Playback stopped; retry or switch sources.",
         "source_fallback_hint": "The original source \"{{original}}\" is unavailable. Switched to \"{{platform}}\"; playback may differ from the original track.",
         "source_fallback_toast": "\"{{original}}\" is unavailable. Switched to \"{{platform}}\"; playback may differ from the original track."
     },

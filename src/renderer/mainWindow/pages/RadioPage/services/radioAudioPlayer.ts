@@ -2,13 +2,15 @@ import Hls from 'hls.js';
 import { atom, getDefaultStore, useAtomValue } from 'jotai';
 import { LogLevel, PlayerState } from '@common/constant';
 import { chooseHlsPlayback } from '@common/hlsPlayback';
+import { canUseMp3Mse, isMp3RadioStream } from '@common/mp3Stream';
 import {
     DOMESTIC_RADIO_PLATFORM,
     type IRadioStation,
     type IRadioStream,
 } from '@common/radioBrowser';
 import { isQingtingStreamUrl } from '@infra/radio/domesticCatalog';
-import { createQingtingHlsLoader } from '@infra/radio/hlsForwarder';
+import { createForwardedHlsLoader } from '@infra/radio/hlsForwarder';
+import { startMp3MseStream, type Mp3MseStreamHandle } from '@infra/radio/mp3Mse';
 import {
     RadioPlaybackError,
     tryRadioLines,
@@ -26,8 +28,10 @@ const store = getDefaultStore();
 const STARTUP_BUDGET_MS = 14_000;
 const DOMESTIC_STARTUP_BUDGET_MS = 22_000;
 const LINE_TIMEOUT_MS = 6500;
+const MP3_LINE_TIMEOUT_MS = 12_000;
 const QINGTING_MP3_TIMEOUT_MS = 18_000;
 const DOMESTIC_HEDGE_MS = 2200;
+const INTERNATIONAL_HEDGE_MS = 3500;
 const STALL_TIMEOUT_MS = 7500;
 
 function readVolume(): number {
@@ -62,6 +66,11 @@ interface IRadioSession {
     station: IRadioStation;
     controller: AbortController;
     serial: number;
+    startedAt: number;
+    /** 整个会话共用的起播截止时间，恢复线路时不能重新获得完整预算。 */
+    deadline: number;
+    /** 是否已经成功起播；成功后掉线恢复应使用新的恢复预算。 */
+    started: boolean;
     alternates: IRadioStream[];
     paused: boolean;
     recoveryUsed: boolean;
@@ -107,6 +116,9 @@ class RadioAudioPlayer {
             station,
             controller: new AbortController(),
             serial: ++this.serial,
+            startedAt: performance.now(),
+            deadline: startupDeadline(station),
+            started: false,
             alternates: [],
             paused: false,
             recoveryUsed: false,
@@ -115,9 +127,12 @@ class RadioAudioPlayer {
         publishState('buffering');
         store.set(radioCurrentStationAtom, station);
 
-        const deadline = startupDeadline(station);
         try {
-            return await this.startStreams(session, await this.resolveStreams(session), deadline);
+            return await this.startStreams(
+                session,
+                await this.resolveStreams(session),
+                session.deadline,
+            );
         } catch (error) {
             if (this.session === session) this.failSession(session, failureOf(error));
             return false;
@@ -209,11 +224,22 @@ class RadioAudioPlayer {
             {
                 signal,
                 deadline,
-                hedgeMs: domestic ? DOMESTIC_HEDGE_MS : undefined,
-                lineTimeoutMs: (stream) =>
-                    domestic && !stream.isHls && isQingtingStreamUrl(stream.url)
-                        ? QINGTING_MP3_TIMEOUT_MS
-                        : LINE_TIMEOUT_MS,
+                hedgeMs: domestic ? DOMESTIC_HEDGE_MS : INTERNATIONAL_HEDGE_MS,
+                lineTimeoutMs: (stream) => {
+                    if (
+                        !stream.isHls &&
+                        isMp3RadioStream(
+                            stream.url,
+                            stream.isHls,
+                            session.station.radioBrowser.codec,
+                        )
+                    ) {
+                        return domestic && isQingtingStreamUrl(stream.url)
+                            ? QINGTING_MP3_TIMEOUT_MS
+                            : MP3_LINE_TIMEOUT_MS;
+                    }
+                    return LINE_TIMEOUT_MS;
+                },
             },
         );
         if (this.session !== session || signal.aborted) {
@@ -226,6 +252,7 @@ class RadioAudioPlayer {
         this.pauseMusic();
         attempt.audio.volume = store.get(radioVolumeAtom);
         attempt.audio.muted = false;
+        session.started = true;
         publishState('playing');
         return true;
     }
@@ -239,9 +266,11 @@ class RadioAudioPlayer {
         audio.preload = 'none';
         audio.muted = true;
         let hls: Hls | undefined;
+        let mse: Mp3MseStreamHandle | undefined;
         let started = false;
         let disposed = false;
         let failed = false;
+        let mseFallbackUsed = false;
         let stallTimer: ReturnType<typeof setTimeout> | undefined;
         let resolveReady: () => void;
         let rejectReady: (error: RadioPlaybackError) => void;
@@ -250,14 +279,17 @@ class RadioAudioPlayer {
             rejectReady = reject;
         });
         const began = performance.now();
-        const proxiedHls =
-            stream.isHls &&
-            session.station.platform === DOMESTIC_RADIO_PLATFORM &&
-            isQingtingStreamUrl(stream.url);
+        // 所有远程 HLS 都经 forwarder 的 publicOnly 校验，避免国际电台清单/分片被 CORS 拦截。
+        const proxiedHls = stream.isHls;
+        const useMp3Mse =
+            !stream.isHls &&
+            isMp3RadioStream(stream.url, stream.isHls, session.station.radioBrowser.codec) &&
+            canUseMp3Mse();
         const logFields = {
             radioSession: session.serial,
             source: summarizeSource(stream.url),
             isHls: stream.isHls,
+            route: useMp3Mse ? 'mse-mp3' : stream.isHls ? 'hls' : 'html-audio',
         };
         const isCurrent = () => this.session === session && !disposed && !failed;
         const isActive = () => this.attempt === attempt;
@@ -270,7 +302,13 @@ class RadioAudioPlayer {
             failed = true;
             logPlayback(
                 'radio-line-failed',
-                { ...logFields, reason, status, elapsedMs: Math.round(performance.now() - began) },
+                {
+                    ...logFields,
+                    reason,
+                    status,
+                    elapsedMs: Math.round(performance.now() - began),
+                    sessionElapsedMs: Math.round(performance.now() - session.startedAt),
+                },
                 LogLevel.Warn,
             );
             if (isActive()) void this.recoverSession(session, reason);
@@ -294,6 +332,7 @@ class RadioAudioPlayer {
                     audio.onended =
                         null;
                 hls?.destroy();
+                mse?.dispose();
                 audio.pause();
                 audio.removeAttribute('src');
                 audio.load();
@@ -309,6 +348,7 @@ class RadioAudioPlayer {
                 logPlayback('radio-line-playing', {
                     ...logFields,
                     elapsedMs: Math.round(performance.now() - began),
+                    sessionElapsedMs: Math.round(performance.now() - session.startedAt),
                 });
                 resolveReady();
             } else if (isActive()) {
@@ -332,6 +372,40 @@ class RadioAudioPlayer {
         const startAudio = () => {
             if (isCurrent()) void audio.play().catch(() => failedLine('unreadable'));
         };
+        const startHtmlAudio = () => {
+            if (!isCurrent()) return;
+            if (!requestForwarder.isReady()) {
+                failedLine('unreadable');
+                return;
+            }
+            audio.src = requestForwarder.buildProxyUrl(stream.url, undefined, true);
+            startAudio();
+        };
+        const fallbackFromMse = (reason: RadioPlaybackFailure, status?: number) => {
+            // 首次 append 前失败才回退；已起播后的中断交给统一的换线/恢复逻辑。
+            if (!isCurrent() || started || mseFallbackUsed) {
+                failedLine(reason, status);
+                return;
+            }
+            mseFallbackUsed = true;
+            logPlayback(
+                'radio-mse-fallback',
+                {
+                    ...logFields,
+                    reason,
+                    status,
+                    elapsedMs: Math.round(performance.now() - began),
+                    sessionElapsedMs: Math.round(performance.now() - session.startedAt),
+                },
+                LogLevel.Warn,
+            );
+            mse?.dispose();
+            mse = undefined;
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load();
+            startHtmlAudio();
+        };
         try {
             const hlsRoute = stream.isHls ? chooseHlsPlayback(audio, Hls.isSupported()) : null;
             if (hlsRoute === 'unsupported') {
@@ -344,7 +418,7 @@ class RadioAudioPlayer {
                 hls = new Hls({
                     enableWorker: true,
                     ...(proxiedHls && {
-                        loader: createQingtingHlsLoader(Hls.DefaultConfig.loader, (url) =>
+                        loader: createForwardedHlsLoader(Hls.DefaultConfig.loader, (url) =>
                             requestForwarder.isReady()
                                 ? requestForwarder.buildProxyUrl(url, undefined, true)
                                 : null,
@@ -370,9 +444,25 @@ class RadioAudioPlayer {
             } else if (hlsRoute === 'native') {
                 audio.src = stream.url;
                 startAudio();
+            } else if (useMp3Mse) {
+                if (!requestForwarder.isReady()) {
+                    failedLine('unreadable');
+                } else {
+                    mse = startMp3MseStream({
+                        audio,
+                        url: requestForwarder.buildProxyUrl(stream.url, undefined, true),
+                        onFirstAppend: startAudio,
+                        onError: fallbackFromMse,
+                        onDiagnostic: (event, fields) =>
+                            logPlayback(`radio-mse-${event}`, {
+                                ...logFields,
+                                sessionElapsedMs: Math.round(performance.now() - session.startedAt),
+                                ...fields,
+                            }),
+                    });
+                }
             } else if (requestForwarder.isReady()) {
-                audio.src = requestForwarder.buildProxyUrl(stream.url, undefined, true);
-                startAudio();
+                startHtmlAudio();
             } else {
                 // 转发服务不可用时不改用绕过 publicOnly 校验的直连。
                 failedLine('unreadable');
@@ -395,7 +485,11 @@ class RadioAudioPlayer {
         session.recoveryUsed = true;
         this.releaseAttempt();
         publishState('buffering');
-        const deadline = startupDeadline(session.station);
+        const deadline = session.started ? startupDeadline(session.station) : session.deadline;
+        if (!session.started && session.deadline <= performance.now()) {
+            this.failSession(session, 'timeout');
+            return;
+        }
         try {
             let streams = session.alternates;
             if (!streams.length) {

@@ -24,7 +24,7 @@ export const DOMESTIC_RADIO_CATEGORIES = {
     news: 2,
 } as const;
 type DomesticRadioCategory = keyof typeof DOMESTIC_RADIO_CATEGORIES;
-export type DomesticRadioFilter = DomesticRadioCategory | 'all';
+export type DomesticRadioFilter = DomesticRadioCategory | 'all' | 'network';
 
 export const DOMESTIC_RADIO_REGIONS = [
     '央广',
@@ -185,11 +185,15 @@ const domesticSeed: readonly IDomesticSeedStation[] = [
 export const DOMESTIC_RADIO_SEED = domesticSeed.map((entry) => entry.station);
 
 export function getDomesticSeedStations(category: DomesticRadioFilter): IRadioStation[] {
-    return category === 'all'
-        ? DOMESTIC_RADIO_SEED
-        : domesticSeed
-              .filter((entry) => entry.categories.includes(category))
-              .map((entry) => entry.station);
+    if (category === 'all') return DOMESTIC_RADIO_SEED;
+    if (category === 'network') {
+        return domesticSeed
+            .filter((entry) => entry.station.radioBrowser.country === NETWORK_REGION)
+            .map((entry) => entry.station);
+    }
+    return domesticSeed
+        .filter((entry) => entry.categories.includes(category))
+        .map((entry) => entry.station);
 }
 
 function normalizeSearch(value: string) {
@@ -264,7 +268,8 @@ export function filterDomesticStations(stations: IRadioStation[], region: string
 
 export function getDomesticDirectoryCategoryId(category: DomesticRadioFilter): number | undefined {
     // 与移动版一致：双语接口返回混合结果，方言没有有效目录，均只筛选内置分类。
-    if (category === 'bilingual' || category === 'dialect') return undefined;
+    if (category === 'bilingual' || category === 'dialect' || category === 'network')
+        return undefined;
     return category === 'all' ? 0 : DOMESTIC_RADIO_CATEGORIES[category];
 }
 

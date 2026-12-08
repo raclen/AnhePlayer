@@ -57,9 +57,11 @@ import {
     playbackSourceAtom,
 } from './store';
 
-const SOURCE_RECOVERY_BUDGET_MS = 35_000;
-const SOURCE_MATCH_TIMEOUT_MS = 6_000;
-const SOURCE_RECOVERY_ATTEMPT_MS = 20_000;
+const TRACK_RESOLVE_BUDGET_MS = 8_000;
+const PLAYBACK_START_BUDGET_MS = 12_000;
+const SOURCE_RECOVERY_BUDGET_MS = 12_000;
+const SOURCE_MATCH_TIMEOUT_MS = 4_000;
+const SOURCE_RECOVERY_ATTEMPT_MS = 6_000;
 
 // ─── AppSync 桥接 ───
 
@@ -159,6 +161,8 @@ class TrackPlayer {
     private sourceRetryMusicKey = '';
     private sourceRetryTriedHashes = new Set<string>();
     private playbackActionId = 0; // 手动暂停/切歌使异步换源结果失效
+    private playbackStartTimer: ReturnType<typeof setTimeout> | null = null;
+    private playbackStartDeadlineAt = 0;
 
     // ─── 启动恢复 ───
 
@@ -308,6 +312,7 @@ class TrackPlayer {
         this.audioController.prepareTrack(targetSlim);
         store.set(playerStateAtom, PlayerState.Buffering);
         this.resetProgress();
+        this.armPlaybackStartWatchdog(actionId, targetSlim);
 
         try {
             // 从 SQLite 获取完整数据；搜索结果刚入队时持久化可能尚未完成，回退到队列内存缓存。
@@ -321,7 +326,8 @@ class TrackPlayer {
             // 电台使用受控直连源，普通歌曲优先使用已下载的本地文件。
             const quality = store.get(qualityAtom);
             const localSource = isLive ? null : await this.tryLocalSource(musicItem);
-            const result = localSource ?? (await this.resolveMediaSource(musicItem, quality));
+            const result =
+                localSource ?? (await this.resolveMediaSourceWithinBudget(musicItem, quality));
 
             if (!result?.url) throw new Error('No media source');
             if (this.playbackActionId !== actionId || !this.isCurrentMusic(targetSlim)) {
@@ -450,6 +456,7 @@ class TrackPlayer {
 
     pause(): void {
         this.playbackActionId++;
+        this.clearPlaybackStartWatchdog();
         this.audioController.pause();
         // 换源等待时底层已暂停，不会再发 stateChange，仍需退出界面的缓冲状态。
         store.set(playerStateAtom, PlayerState.Paused);
@@ -531,7 +538,8 @@ class TrackPlayer {
 
             // 切换音质：仅在音质匹配时使用本地文件
             const localSource = await this.tryLocalSource(musicItem, quality);
-            const result = localSource ?? (await this.resolveMediaSource(musicItem, quality));
+            const result =
+                localSource ?? (await this.resolveMediaSourceWithinBudget(musicItem, quality));
             if (this.playbackActionId !== actionId || !this.isCurrentMusic(current)) return false;
 
             if (result?.url) {
@@ -602,6 +610,7 @@ class TrackPlayer {
     /** 清空当前播放状态 */
     clearPlayback(): void {
         this.playbackActionId++;
+        this.clearPlaybackStartWatchdog();
         this.audioController.reset();
         this.lyricManager.reset();
         this.resetSourceRetryState();
@@ -617,6 +626,7 @@ class TrackPlayer {
     private bindAudioEvents(): void {
         this.audioController.on('stateChange', (state) => {
             store.set(playerStateAtom, state);
+            if (state === PlayerState.Playing) this.clearPlaybackStartWatchdog();
             if (state === PlayerState.Paused) {
                 syncKV.set('player.currentProgress', store.get(progressAtom).currentTime);
             }
@@ -783,12 +793,76 @@ class TrackPlayer {
 
     // ─── 错误处理 ───
 
-    private async handlePlayError(musicItem: IMusicItemSlim | null, _error?: any): Promise<void> {
+    /** 从点击播放开始计时，避免取源/首帧无限等待让界面一直转圈。 */
+    private armPlaybackStartWatchdog(actionId: number, musicItem: IMusicItemSlim): void {
+        this.clearPlaybackStartWatchdog();
+        this.playbackStartDeadlineAt = performance.now() + PLAYBACK_START_BUDGET_MS;
+        this.rearmPlaybackStartWatchdog(actionId, musicItem);
+    }
+
+    /** 换源重试沿用同一个起播截止时间，不重新获得完整超时预算。 */
+    private rearmPlaybackStartWatchdog(actionId: number, musicItem: IMusicItemSlim): void {
+        this.clearPlaybackStartTimer();
+        // 已经成功起播或已结束的歌曲不再重新挂起播超时，避免播放中途出错时误判为起播失败。
+        if (this.playbackStartDeadlineAt <= 0) return;
+        const remaining = this.playbackStartDeadlineAt - performance.now();
+        if (remaining <= 0) {
+            this.handlePlaybackStartTimeout(actionId, musicItem);
+            return;
+        }
+        this.playbackStartTimer = setTimeout(() => {
+            this.playbackStartTimer = null;
+            this.handlePlaybackStartTimeout(actionId, musicItem);
+        }, remaining);
+    }
+
+    private clearPlaybackStartWatchdog(): void {
+        this.clearPlaybackStartTimer();
+        this.playbackStartDeadlineAt = 0;
+    }
+
+    private clearPlaybackStartTimer(): void {
+        if (this.playbackStartTimer !== null) {
+            clearTimeout(this.playbackStartTimer);
+            this.playbackStartTimer = null;
+        }
+    }
+
+    private handlePlaybackStartTimeout(actionId: number, musicItem: IMusicItemSlim): void {
+        if (
+            actionId !== this.playbackActionId ||
+            !this.isCurrentMusic(musicItem) ||
+            store.get(playerStateAtom) !== PlayerState.Buffering
+        ) {
+            return;
+        }
+        logPlayback(
+            'playback-start-timeout',
+            {
+                actionId,
+                music: summarizeMusic(musicItem),
+                budgetMs: PLAYBACK_START_BUDGET_MS,
+            },
+            LogLevel.Warn,
+        );
+        this.clearPlaybackStartWatchdog();
+        this.playbackActionId++;
+        this.audioController.reset();
+        this.consecutiveErrors = 0;
+        this.resetSourceRetryState();
+        store.set(playerStateAtom, PlayerState.Paused);
+        showToast(i18n.t('playback.start_timeout'), { type: 'warn' });
+    }
+
+    private async handlePlayError(musicItem: IMusicItemSlim | null, error?: any): Promise<void> {
         if (!musicItem || !this.isCurrentMusic(musicItem)) return;
         const actionId = ++this.playbackActionId;
+        this.rearmPlaybackStartWatchdog(actionId, musicItem);
+        if (this.playbackActionId !== actionId || !this.isCurrentMusic(musicItem)) return;
         const resumeAt = store.get(progressAtom).currentTime;
 
         if (isRadioMedia(musicItem)) {
+            this.clearPlaybackStartWatchdog();
             this.audioController.reset();
             store.set(playerStateAtom, PlayerState.Paused);
             this.consecutiveErrors = 0;
@@ -804,12 +878,14 @@ class TrackPlayer {
         syncKV.set('player.currentQuality', 'standard');
 
         const behavior = appConfig.getConfigByKey('playMusic.playError') ?? 'retry_with_source';
+        const failure = describeLxFailure(error);
         logPlayback(
             'play-error-policy',
             {
                 actionId,
                 music: summarizeMusic(musicItem),
-                error: summarizePlaybackError(_error),
+                error: summarizePlaybackError(error),
+                failure,
                 behavior,
                 consecutiveErrors: this.consecutiveErrors,
                 resumeAt,
@@ -849,10 +925,12 @@ class TrackPlayer {
             store.set(playerStateAtom, PlayerState.Paused);
             this.consecutiveErrors = 0;
             this.resetSourceRetryState();
+            this.clearPlaybackStartWatchdog();
         } else {
             // 单曲队列 / 非 skip 配置，暂停
             logPlayback('error-stop', { actionId, cause: 'no-recovery', behavior }, LogLevel.Warn);
             store.set(playerStateAtom, PlayerState.Paused);
+            this.clearPlaybackStartWatchdog();
         }
     }
 
@@ -934,18 +1012,21 @@ class TrackPlayer {
             try {
                 const quality: IMusic.IQualityKey = 'standard';
                 let failure: LxMediaFailure | undefined;
-                const result = await pluginManager.adapters.getMediaSource({
-                    hash: plugin.hash,
-                    musicItem: candidateMusic,
-                    quality,
-                    qualityOrder: QUALITY_KEYS,
-                    qualityFallbackOrder: this.getQualityFallbackOrder(),
+                const result = await withLxTimeout(
+                    pluginManager.adapters.getMediaSource({
+                        hash: plugin.hash,
+                        musicItem: candidateMusic,
+                        quality,
+                        qualityOrder: QUALITY_KEYS,
+                        qualityFallbackOrder: this.getQualityFallbackOrder(),
+                        budgetMs,
+                        exactSource: true,
+                        onFailure: (detail) => {
+                            failure = detail;
+                        },
+                    }),
                     budgetMs,
-                    exactSource: true,
-                    onFailure: (detail) => {
-                        failure = detail;
-                    },
-                });
+                );
 
                 if (!isActive()) {
                     logPlayback('retry-cancelled', { actionId, hash: plugin.hash });
@@ -1105,7 +1186,8 @@ class TrackPlayer {
             void this.enrichMusicInfo(musicItem).catch(() => {});
 
             const localSource = await this.tryLocalSource(musicItem);
-            const result = localSource ?? (await this.resolveMediaSource(musicItem, quality));
+            const result =
+                localSource ?? (await this.resolveMediaSourceWithinBudget(musicItem, quality));
 
             // 用户已接管播放（点了播放、切歌、切音质）时放弃恢复，避免重新换源并覆盖进度
             const untouched =
@@ -1169,6 +1251,27 @@ class TrackPlayer {
     /**
      * 解析音源：若为网易云音乐，优先尝试官方账号音源接口，失败时平滑回退插件
      */
+    private resolveMediaSourceWithinBudget(
+        musicItem: IMusic.IMusicItem,
+        quality: IMusic.IQualityKey,
+    ): Promise<IResolvedMediaSource | null> {
+        return withLxTimeout(
+            this.resolveMediaSource(musicItem, quality),
+            TRACK_RESOLVE_BUDGET_MS,
+        ).catch((error) => {
+            logPlayback(
+                'resolve-budget-failed',
+                {
+                    music: summarizeMusic(musicItem),
+                    budgetMs: TRACK_RESOLVE_BUDGET_MS,
+                    failure: describeLxFailure(error),
+                },
+                LogLevel.Warn,
+            );
+            throw error;
+        });
+    }
+
     private async resolveMediaSource(
         musicItem: IMusic.IMusicItem,
         quality: IMusic.IQualityKey,
@@ -1217,6 +1320,7 @@ class TrackPlayer {
                 quality,
                 qualityOrder: QUALITY_KEYS,
                 qualityFallbackOrder: this.getQualityFallbackOrder(),
+                budgetMs: TRACK_RESOLVE_BUDGET_MS,
                 onFailure: (detail) => {
                     failure = detail;
                 },

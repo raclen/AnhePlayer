@@ -142,15 +142,17 @@ function useDomesticExplorer(
 
     const current = onlineEnabled && directory?.category === category ? directory : undefined;
     const onlineStations = current?.result?.stations;
+    // 网络台是内置目录，不受设置里的地区筛选影响。
+    const stationRegion = category === 'network' ? '' : region;
     const stations = useMemo(
         () =>
             enabled
                 ? filterDomesticStations(
                       onlineStations ?? getDomesticSeedStations(category),
-                      region,
+                      stationRegion,
                   )
                 : EMPTY_STATIONS,
-        [category, enabled, onlineStations, region],
+        [category, enabled, onlineStations, stationRegion],
     );
     return {
         stations,

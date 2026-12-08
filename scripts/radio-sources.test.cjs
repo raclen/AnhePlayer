@@ -46,7 +46,7 @@ const {
     parseDomesticStreams,
     usesDomesticOnlineDirectory,
 } = load('infra/radio/domesticCatalog');
-const { createQingtingHlsLoader } = load('infra/radio/hlsForwarder');
+const { createForwardedHlsLoader, createQingtingHlsLoader } = load('infra/radio/hlsForwarder');
 const { RadioPlaybackError, tryRadioLines } = load('infra/radio/playbackAttempts');
 const { normalizeRadioBrowserMirror, raceRadioBrowserMirrors } = load('infra/radioBrowser/mirrors');
 
@@ -81,6 +81,15 @@ test('国内目录使用移动端的分类顺序与来源 ID，方言和双语�
     assert.equal(usesDomesticOnlineDirectory('', 'bilingual'), false);
     assert.equal(usesDomesticOnlineDirectory('广东', 'traffic'), true);
     assert.equal(usesDomesticOnlineDirectory('网络台', 'music'), false);
+    assert.equal(getDomesticDirectoryCategoryId('network'), undefined);
+    assert.equal(usesDomesticOnlineDirectory('广东', 'network'), false);
+    assert.equal(getDomesticSeedStations('network').length, 20);
+    assert.deepEqual(
+        getDomesticSeedStations('network')
+            .slice(0, 2)
+            .map(({ id }) => id),
+        ['qtfm:20500149', 'qtfm:4804'],
+    );
     assert.deepEqual(getDomesticSeedStations('bilingual'), []);
     assert.deepEqual(
         getDomesticSeedStations('dialect').map(({ id }) => id),
@@ -366,6 +375,34 @@ test('HLS 转发保留相对地址的源站基址，下级资源也执行域名�
     );
     assert.ok(requested.every((url) => new URL(url).searchParams.get('publicOnly') === '1'));
     assert.deepEqual(errors, [0, 0, 0]);
+});
+
+test('国际 HLS 使用通用转发 loader，清单与分片都经过 publicOnly 入口', () => {
+    const requested = [];
+    class DefaultLoader {
+        stats = {};
+        constructor(config) {
+            this.config = config;
+        }
+        load(context, _config, callbacks) {
+            this.config.xhrSetup({ open: (_method, url) => requested.push(url) });
+            callbacks.onSuccess({ url: requested.at(-1), data: 'media' }, this.stats, context);
+        }
+    }
+    const ProxyLoader = createForwardedHlsLoader(
+        DefaultLoader,
+        (url) => `http://127.0.0.1:9000/?${new URLSearchParams({ url, publicOnly: '1' })}`,
+    );
+    new ProxyLoader({}).load(
+        { url: 'https://radio.example.org/live/index.m3u8' },
+        {},
+        { onSuccess() {}, onError() {} },
+    );
+    assert.equal(
+        new URL(requested[0]).searchParams.get('url'),
+        'https://radio.example.org/live/index.m3u8',
+    );
+    assert.equal(new URL(requested[0]).searchParams.get('publicOnly'), '1');
 });
 
 test('起播只保留胜出的线路，快速失败才换线且并发最多两路', async () => {

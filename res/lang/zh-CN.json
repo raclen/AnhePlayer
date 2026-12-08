@@ -125,6 +125,7 @@
         "category_folk": "曲艺台",
         "category_dialect": "方言台",
         "category_news": "资讯台",
+        "category_network": "网络台",
         "exit": "退出电台",
         "exit_immersive": "退出沉浸模式",
         "fullscreen": "全屏",
@@ -259,6 +260,7 @@
         "repeat_mode": "循环模式",
         "collapse_player_detail": "收起播放详情",
         "play_all": "播放全部",
+        "start_timeout": "音源加载超时，已停止播放，请重试或更换音源",
         "source_fallback_hint": "原音源「{{original}}」不可用，已自动切换到「{{platform}}」，播放内容可能与原曲不一致",
         "source_fallback_toast": "「{{original}}」音源不可用，已切换到「{{platform}}」，播放内容可能与原曲不一致"
     },

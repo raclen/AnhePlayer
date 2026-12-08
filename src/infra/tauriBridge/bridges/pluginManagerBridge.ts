@@ -34,6 +34,7 @@ import {
     boundedTimeout,
     LX_MEDIA_BUDGET_MS,
     LxRuntimeError,
+    withLxTimeout,
     type LxPluginUpdateNotice,
 } from '@infra/pluginManager/common/lxRuntime';
 import { CONTEXT_BRIDGE_KEY as LOGGER_KEY } from '@infra/logger/common/constant';
@@ -837,15 +838,19 @@ class TauriPluginManagerService {
             else resolvedHash = params.hash;
         }
         const lxQualities = this.plugins.get(resolvedHash)?.delegate.lxQualities;
-        const result = await getMediaSourceAdapter(
-            {
-                ...params,
-                hash: resolvedHash,
-                musicItem,
-                lxQualities,
-                budgetMs: Math.max(1, Math.floor(deadline - performance.now())),
-            },
-            (p) => this.callPluginMethod(p),
+        const remaining = () => Math.max(1, Math.floor(deadline - performance.now()));
+        const result = await withLxTimeout(
+            getMediaSourceAdapter(
+                {
+                    ...params,
+                    hash: resolvedHash,
+                    musicItem,
+                    lxQualities,
+                    budgetMs: remaining(),
+                },
+                (p) => this.callPluginMethod(p),
+            ),
+            remaining(),
         );
         if (result && resolvedHash !== params.hash && target && musicItem !== params.musicItem) {
             return { ...result, sourcePlatform: target.platform };

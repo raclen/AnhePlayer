@@ -80,6 +80,7 @@ const GENRE_FILTERS: InternationalRadioFilter[] = [ALL_STATIONS, ...RADIO_GENRE_
 const DOMESTIC_FILTERS: DomesticRadioFilter[] = [
     'all',
     ...(Object.keys(DOMESTIC_RADIO_CATEGORIES) as Array<keyof typeof DOMESTIC_RADIO_CATEGORIES>),
+    'network',
 ];
 const INTERNATIONAL_GENRE_TAGS: Record<RadioGenreFamily, string> = {
     综合: 'mixed',
@@ -243,11 +244,13 @@ export default function RadioPage() {
             : t(`radio.category_${domesticCategory}`)
         : activeGenre;
     const categoryRegion = isDomestic
-        ? domesticRegion || t('radio.all_domestic_regions')
+        ? domesticCategory === 'network'
+            ? ''
+            : domesticRegion || t('radio.all_domestic_regions')
         : filters.countryCode
           ? formatCountryName(filters.countryCode, filters.countryCode)
           : t('radio.worldwide');
-    const categoryLabel = `${categoryName} · ${categoryRegion}`;
+    const categoryLabel = categoryRegion ? `${categoryName} · ${categoryRegion}` : categoryName;
     const stationQueue = categoryListOpen ? navigationStations : (categoryNavigation ?? stations);
     const searchCacheHint =
         searchCachedAt !== undefined
@@ -614,10 +617,11 @@ export default function RadioPage() {
             if (station.platform !== directoryPlatform) return;
             focusStation(station);
             void tuneStation(station);
-            if (!categoryListOpen) closeStationPanel(true);
+            // 点击搜索结果或分类列表中的电台后立即收起列表，避免遮挡正在播放的电台信息。
+            closeStationPanel(true);
             setFavoritesOpen(false);
         },
-        [categoryListOpen, closeStationPanel, directoryPlatform, focusStation, tuneStation],
+        [closeStationPanel, directoryPlatform, focusStation, tuneStation],
     );
 
     const chooseFavorite = async (favorite: IRadioStation) => {

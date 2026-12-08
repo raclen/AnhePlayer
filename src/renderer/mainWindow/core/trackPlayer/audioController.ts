@@ -78,7 +78,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     private sourceAssignedAt = 0;
     private diagnosticMusic: ReturnType<typeof summarizeMusic> = null;
     private diagnosticSource: ReturnType<typeof summarizeSource> | null = null;
-    private readonly STALL_TIMEOUT = 15_000;
+    private readonly STALL_TIMEOUT = 12_000;
 
     get playerState(): PlayerState {
         return this._playerState;
