@@ -131,7 +131,7 @@
         color: var(--color-text-secondary);
         margin-top: var(--space-1);
         line-height: var(--text-caption-leading);
-        white-space: nowrap;
+        overflow-wrap: anywhere;
     }
 
     &__row-control {

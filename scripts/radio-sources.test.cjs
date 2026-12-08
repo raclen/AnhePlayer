@@ -33,9 +33,12 @@ function loadModule(path, stubs = {}, loaded = new Map()) {
 const load = (file, stubs) => loadModule(resolve(src, `${file}.ts`), stubs);
 const { isRadioStation, normalizeRadioMode, snapshotRadioStation } = load('common/radioBrowser');
 const {
+    DOMESTIC_RADIO_CATEGORIES,
     DOMESTIC_RADIO_SEED,
     filterDomesticStations,
+    getDomesticDirectoryCategoryId,
     getDomesticPresetStreams,
+    getDomesticSeedStations,
     mergeDomesticStations,
     parseDomesticDirectory,
     parseDomesticStream,
@@ -60,6 +63,85 @@ test('国内模式默认启用，内置网络台可离线浏览并按来源 ID �
     assert.equal(getDomesticPresetStreams('qtfm:4804').length, 2);
     assert.equal(getDomesticPresetStreams('cn:cnr-music')[0].isHls, true);
     assert.deepEqual(getDomesticPresetStreams('qtfm:../../index'), []);
+});
+
+test('国内目录使用移动端的分类顺序与来源 ID，方言和双语不误用全量目录', () => {
+    assert.deepEqual(
+        Object.values(DOMESTIC_RADIO_CATEGORIES),
+        [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, -1, 2],
+    );
+    assert.equal(getDomesticDirectoryCategoryId('all'), 0);
+    assert.equal(getDomesticDirectoryCategoryId('traffic'), 3);
+    assert.equal(getDomesticDirectoryCategoryId('news'), 2);
+    assert.equal(usesDomesticOnlineDirectory('广东', 'dialect'), false);
+    assert.equal(usesDomesticOnlineDirectory('', 'bilingual'), false);
+    assert.equal(usesDomesticOnlineDirectory('广东', 'traffic'), true);
+    assert.equal(usesDomesticOnlineDirectory('网络台', 'music'), false);
+    assert.deepEqual(getDomesticSeedStations('bilingual'), []);
+    assert.deepEqual(
+        getDomesticSeedStations('dialect').map(({ id }) => id),
+        ['cn:gd-pearl'],
+    );
+    assert.deepEqual(
+        getDomesticSeedStations('economy').map(({ id }) => id),
+        ['cn:cnr-economy', 'cn:gd-pearl', 'qtfm:20500170'],
+    );
+    assert.deepEqual(
+        filterDomesticStations(getDomesticSeedStations('general'), '网络台').map(({ id }) => id),
+        ['qtfm:20500172', 'qtfm:20500169', 'qtfm:5022379'],
+    );
+});
+
+test('国内分类使用上游分类参数并完整翻页，不按台名猜分类或混入其他内置台', async () => {
+    const calls = [];
+    const controller = new AbortController();
+    const { loadDomesticDirectory } = load('infra/radio/domestic', {
+        './request': {
+            async requestRadioJson(url, { signal }) {
+                assert.equal(signal, controller.signal);
+                const params = new URL(url).searchParams;
+                calls.push([params.get('categoryId'), params.get('lastId'), params.get('score')]);
+                const first = calls.length === 1;
+                return {
+                    data: {
+                        code: 200,
+                        data: {
+                            hasMore: first,
+                            list: first
+                                ? [
+                                      {
+                                          id: 31,
+                                          name: '示例之声',
+                                          regionName: '广东',
+                                          source: 'QT',
+                                          score: 81,
+                                      },
+                                  ]
+                                : [
+                                      {
+                                          id: 32,
+                                          name: '示例之声二台',
+                                          regionName: '北京',
+                                          source: 'QT',
+                                      },
+                                  ],
+                        },
+                    },
+                };
+            },
+        },
+    });
+    assert.deepEqual(await loadDomesticDirectory('bilingual', controller.signal), []);
+    assert.equal(calls.length, 0);
+    const stations = await loadDomesticDirectory('traffic', controller.signal);
+    assert.deepEqual(calls, [
+        ['3', '0', '-1'],
+        ['3', '31', '81'],
+    ]);
+    assert.deepEqual(
+        stations.map(({ id }) => id),
+        ['wyfm:31', 'wyfm:32'],
+    );
 });
 
 test('国内目录按原始末条推进，丢弃非广播、无效及非内置网络台，不写入上游资源', () => {

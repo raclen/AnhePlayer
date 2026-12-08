@@ -6,6 +6,25 @@ import {
 } from '@common/radioBrowser';
 
 const NETWORK_REGION = '网络台';
+// 分类顺序与 AnhePlayer Android 一致，数值是网易广播的目录分类 ID。
+export const DOMESTIC_RADIO_CATEGORIES = {
+    music: 1,
+    traffic: 3,
+    economy: 4,
+    arts: 5,
+    city: 6,
+    sports: 7,
+    bilingual: 8,
+    general: 9,
+    life: 10,
+    travel: 11,
+    folk: 12,
+    dialect: -1,
+    news: 2,
+} as const;
+type DomesticRadioCategory = keyof typeof DOMESTIC_RADIO_CATEGORIES;
+export type DomesticRadioFilter = DomesticRadioCategory | 'all';
+
 export const DOMESTIC_RADIO_REGIONS = [
     '央广',
     '北京',
@@ -78,9 +97,15 @@ function qingtingUrl(id: string | number, host = 'lhttp.qtfm.cn') {
     return `https://${host}/live/${id}/64k.mp3`;
 }
 
-const presets = [
+interface IDomesticSeedStation {
+    station: IRadioStation;
+    categories: readonly DomesticRadioCategory[];
+}
+
+const presets: ReadonlyArray<IDomesticSeedStation & { urls: string[] }> = [
     {
         station: station('cn:cnr-news', '中国之声', '央广', 'news'),
+        categories: ['news'],
         urls: [
             'https://satellitepull.cnr.cn/live/wxzgzs/playlist.m3u8',
             qingtingUrl(15318317, 'lhttp.qingting.fm'),
@@ -88,18 +113,22 @@ const presets = [
     },
     {
         station: station('cn:cnr-music', '音乐之声', '央广', 'pop'),
+        categories: ['music'],
         urls: ['https://satellitepull.cnr.cn/live/wxyyzs/playlist.m3u8'],
     },
     {
         station: station('cn:cnr-economy', '经济之声', '央广', 'news'),
+        categories: ['economy'],
         urls: ['https://satellitepull.cnr.cn/live/wxjjzs/playlist.m3u8'],
     },
     {
         station: station('cn:cri-news', '环球资讯广播', '央广', 'news'),
+        categories: ['news'],
         urls: ['https://sk.cri.cn/905.m3u8'],
     },
     {
         station: station('cn:gd-music', '广东音乐之声', '广东', 'pop'),
+        categories: ['music'],
         urls: [
             'https://satellitepull.cnr.cn/live/wxgdyyzs/playlist.m3u8',
             qingtingUrl(1260),
@@ -108,17 +137,18 @@ const presets = [
     },
     {
         station: station('cn:gd-pearl', '广东珠江经济台', '广东', 'news', 'MP3'),
+        categories: ['economy', 'dialect'],
         urls: [qingtingUrl(1259), qingtingUrl(1259, 'lhttp.qingting.fm')],
     },
 ];
 
 // 对齐 Android 的蜻蜓 FM 407 目录顺序；只同步频道 ID 和展示字段，不带短效直播参数。
-const networkStations: ReadonlyArray<readonly [number, string, string?]> = [
+const networkStations: ReadonlyArray<readonly [number, string, DomesticRadioCategory?]> = [
     [20500149, '两广之声音乐台'],
     [4804, '怀集音乐之声'],
     [4915, '清晨音乐台'],
     [15318569, 'AsiaFM 亚洲粤语台'],
-    [20500172, '国际新闻', 'news'],
+    [20500172, '国际新闻', 'general'],
     [20500150, '顺德音乐之声'],
     [5022107, '动听音乐台'],
     [15318341, 'AsiaFM HD音乐台'],
@@ -128,30 +158,50 @@ const networkStations: ReadonlyArray<readonly [number, string, string?]> = [
     [20500187, '云梦音乐台'],
     [5022405, 'AsiaFM 亚洲音乐台'],
     [20500215, '891线上音乐台'],
-    [20500169, '新闻听天下', 'news'],
-    [20500170, '海上财经', 'news'],
+    [20500169, '新闻听天下', 'general'],
+    [20500170, '海上财经', 'economy'],
     [20500208, 'AsiaFM 亚洲热歌台'],
-    [5022379, '西江之声', 'mixed'],
+    [5022379, '西江之声', 'general'],
     [20026, '郁南音乐台'],
     [20500153, 'CityFM城市音乐台'],
 ];
 
-export const DOMESTIC_RADIO_SEED = [
-    ...presets.map((preset) => preset.station),
-    ...networkStations.map(([id, name, tag]) =>
-        station(`qtfm:${id}`, name, NETWORK_REGION, tag ?? 'pop', 'MP3'),
-    ),
-    station('wyfm:7', '上海动感101', '上海', 'pop'),
+const domesticSeed: readonly IDomesticSeedStation[] = [
+    ...presets,
+    ...networkStations.map(([id, name, category = 'music']) => ({
+        station: station(
+            `qtfm:${id}`,
+            name,
+            NETWORK_REGION,
+            category === 'music' ? 'pop' : category === 'general' ? 'mixed' : 'news',
+            'MP3',
+        ),
+        categories: [category],
+    })),
+    { station: station('wyfm:7', '上海动感101', '上海', 'pop'), categories: ['music'] },
 ];
+
+export const DOMESTIC_RADIO_SEED = domesticSeed.map((entry) => entry.station);
+
+export function getDomesticSeedStations(category: DomesticRadioFilter): IRadioStation[] {
+    return category === 'all'
+        ? DOMESTIC_RADIO_SEED
+        : domesticSeed
+              .filter((entry) => entry.categories.includes(category))
+              .map((entry) => entry.station);
+}
 
 function normalizeSearch(value: string) {
     return value.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 }
 
-export function mergeDomesticStations(online: IRadioStation[]): IRadioStation[] {
+export function mergeDomesticStations(
+    online: IRadioStation[],
+    category: DomesticRadioFilter = 'all',
+): IRadioStation[] {
     const ids = new Set<string>();
     const names = new Set<string>();
-    return [...DOMESTIC_RADIO_SEED, ...online].filter((row) => {
+    return [...getDomesticSeedStations(category), ...online].filter((row) => {
         const key = `${row.radioBrowser.country}\0${normalizeSearch(row.title)}`;
         if (ids.has(row.id) || names.has(key)) return false;
         ids.add(row.id);
@@ -171,8 +221,21 @@ export function filterDomesticStations(stations: IRadioStation[], region: string
     );
 }
 
-export function usesDomesticOnlineDirectory(region: string): boolean {
-    return region !== '央广' && region !== NETWORK_REGION;
+export function getDomesticDirectoryCategoryId(category: DomesticRadioFilter): number | undefined {
+    // 与移动版一致：双语接口返回混合结果，方言没有有效目录，均只筛选内置分类。
+    if (category === 'bilingual' || category === 'dialect') return undefined;
+    return category === 'all' ? 0 : DOMESTIC_RADIO_CATEGORIES[category];
+}
+
+export function usesDomesticOnlineDirectory(
+    region: string,
+    category: DomesticRadioFilter = 'all',
+): boolean {
+    return (
+        region !== '央广' &&
+        region !== NETWORK_REGION &&
+        getDomesticDirectoryCategoryId(category) !== undefined
+    );
 }
 
 export const DOMESTIC_PAGE_LIMIT = 1000;

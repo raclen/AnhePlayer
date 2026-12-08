@@ -1,5 +1,4 @@
 export const RADIO_BROWSER_PLATFORM = 'radio-browser';
-export const RADIO_BROWSER_WEBSITE = 'https://www.radio-browser.info/';
 export const DOMESTIC_RADIO_PLATFORM = 'radio-domestic';
 
 export type RadioMode = 'domestic' | 'international';

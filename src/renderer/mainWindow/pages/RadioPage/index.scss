@@ -78,7 +78,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: var(--space-3);
     padding: 0 var(--space-5);
+    white-space: nowrap;
     pointer-events: none;
 }
 
@@ -92,9 +94,7 @@
 .p-radio-explorer__top-left {
     position: relative;
     z-index: 1;
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
+    flex: 0 0 auto;
     pointer-events: auto;
 }
 
@@ -133,42 +133,13 @@
     }
 }
 
-.p-radio-explorer__brand {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-
-    &-row {
-        display: flex;
-        align-items: center;
-        gap: var(--space-2);
-        color: var(--color-text-primary);
-        font-size: var(--text-heading-size);
-        font-weight: var(--font-weight-bold);
-
-        svg {
-            color: var(--color-text-brand);
-        }
-    }
-}
-
-.p-radio-explorer__station-badge {
-    padding: 2px 10px;
-    border-radius: var(--radius-pill);
-    background: var(--color-fill-brand-muted);
-    border: 1px solid var(--color-border-brand);
-    color: var(--color-text-brand);
-    font-size: var(--text-overline-size);
-    font-weight: var(--font-weight-semibold);
-    letter-spacing: 0.02em;
-}
-
 .p-radio-explorer__top-right {
     position: relative;
     z-index: 1;
     display: flex;
+    flex: 0 0 auto;
     align-items: center;
-    gap: 14px;
+    gap: var(--space-3);
     pointer-events: auto;
 }
 
@@ -990,7 +961,7 @@
     }
 }
 
-// ─── 底部筛选区与流派标签 ───
+// ─── 底部目录标识与分类 ───
 
 .p-radio-explorer__bottom {
     position: absolute;
@@ -1001,8 +972,14 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 10px;
+    gap: var(--space-1);
     pointer-events: none;
+}
+
+.p-radio-explorer__directory-label {
+    color: var(--color-text-secondary);
+    font-size: var(--text-caption-size);
+    font-weight: var(--font-weight-medium);
 }
 
 .p-radio-explorer__chips-bar {
@@ -1049,6 +1026,7 @@
     flex-wrap: nowrap;
     align-items: center;
     gap: var(--space-1-5);
+    white-space: nowrap;
     overflow-x: auto;
     padding: 4px 2px;
     scrollbar-width: none;
@@ -1063,8 +1041,7 @@
         height: var(--size-control-sm);
         flex: 0 0 auto;
         align-items: center;
-        gap: 5px;
-        padding: 0 10px;
+        padding: 0 var(--space-2);
         border-radius: var(--radius-pill);
         background: var(--color-bg-player);
         backdrop-filter: blur(var(--blur-md));
@@ -1081,13 +1058,7 @@
             color var(--duration-fast) var(--ease-standard),
             transform var(--duration-fast) var(--ease-standard);
 
-        small {
-            color: var(--color-text-muted);
-            font-size: var(--text-overline-size);
-            font-variant-numeric: tabular-nums;
-        }
-
-        &:not(:disabled):hover {
+        &:hover {
             border-color: var(--color-border-brand);
             color: var(--color-text-brand);
             background: color-mix(
@@ -1098,139 +1069,14 @@
             transform: translateY(-1px);
         }
 
-        &:disabled {
-            opacity: var(--opacity-disabled);
-            cursor: default;
-        }
-
         &.is-active {
             border-color: var(--color-fill-brand);
             color: var(--color-text-on-brand);
             background: var(--color-fill-brand);
             font-weight: var(--font-weight-bold);
             box-shadow: 0 2px 10px color-mix(in srgb, var(--color-fill-brand) 38%, transparent);
-
-            small {
-                color: color-mix(in srgb, var(--color-text-on-brand) 78%, transparent);
-                font-weight: var(--font-weight-semibold);
-            }
         }
     }
-}
-
-// ─── 数据署名 ───
-
-.p-radio-explorer__attribution {
-    position: absolute;
-    z-index: 4;
-    right: var(--space-6);
-    bottom: 64px;
-    color: var(--color-text-muted);
-    font-size: var(--text-overline-size);
-    pointer-events: auto;
-
-    a {
-        color: var(--color-text-brand);
-        text-decoration: underline;
-    }
-}
-
-// ─── 量子调频 / 搜寻通道 Loading 浮层 ───
-
-.p-radio-explorer__tuning-modal {
-    position: absolute;
-    top: 76px;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 25;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 16px 28px;
-    border-radius: var(--radius-panel);
-    background: var(--color-bg-popover);
-    backdrop-filter: blur(var(--blur-md));
-    -webkit-backdrop-filter: blur(var(--blur-md));
-    border: 1px solid var(--color-border-brand);
-    box-shadow:
-        var(--shadow-xl),
-        0 0 32px var(--color-fill-brand-muted);
-    pointer-events: none;
-    animation: tuningModalFadeIn var(--duration-normal) var(--ease-popup);
-}
-
-.p-radio-explorer__tuning-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1-5);
-    padding: 3px 12px;
-    border-radius: var(--radius-pill);
-    background: var(--color-fill-brand-muted);
-    border: 1px solid var(--color-border-brand);
-    color: var(--color-text-brand);
-    font-size: var(--text-overline-size);
-    font-weight: var(--font-weight-semibold);
-    letter-spacing: 0.5px;
-}
-
-.p-radio-explorer__tuning-icon {
-    animation: radioTuningPulse 1.2s infinite ease-in-out;
-}
-
-.p-radio-explorer__tuning-waves {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    height: 18px;
-    margin: var(--space-1) 0;
-
-    span {
-        width: 3.5px;
-        border-radius: 2px;
-        background: var(--color-fill-brand);
-        box-shadow: 0 0 8px color-mix(in srgb, var(--color-fill-brand) 65%, transparent);
-        animation: waveBars 0.75s infinite ease-in-out alternate;
-
-        &:nth-child(1) {
-            animation-delay: 0.05s;
-            height: 35%;
-        }
-        &:nth-child(2) {
-            animation-delay: 0.3s;
-            height: 85%;
-        }
-        &:nth-child(3) {
-            animation-delay: 0.15s;
-            height: 100%;
-        }
-        &:nth-child(4) {
-            animation-delay: 0.45s;
-            height: 70%;
-        }
-        &:nth-child(5) {
-            animation-delay: 0.2s;
-            height: 45%;
-        }
-    }
-}
-
-.p-radio-explorer__tuning-title {
-    font-size: var(--text-body-size);
-    font-weight: var(--font-weight-semibold);
-    color: var(--color-text-primary);
-    text-align: center;
-    max-width: 340px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    overflow: hidden;
-}
-
-.p-radio-explorer__tuning-sub {
-    font-size: var(--text-overline-size);
-    color: var(--color-text-secondary);
-    letter-spacing: 0.4px;
-    font-variant-numeric: tabular-nums;
 }
 
 // ─── 动画 ───
@@ -1250,38 +1096,6 @@
     }
 }
 
-@keyframes radioTuningPulse {
-    0%,
-    100% {
-        transform: scale(1);
-        opacity: 0.85;
-    }
-    50% {
-        transform: scale(1.18);
-        opacity: 1;
-    }
-}
-
-@keyframes tuningModalFadeIn {
-    from {
-        opacity: 0;
-        transform: translate(-50%, -10px) scale(0.96);
-    }
-    to {
-        opacity: 1;
-        transform: translate(-50%, 0) scale(1);
-    }
-}
-
-@keyframes waveBars {
-    0% {
-        height: 25%;
-    }
-    100% {
-        height: 100%;
-    }
-}
-
 // ─── 响应式自适应 ───
 
 @media (max-width: 860px) {
@@ -1289,9 +1103,7 @@
         padding: 0 14px;
     }
 
-    .p-radio-explorer__brand span,
-    .p-radio-explorer__view-switch button svg,
-    .p-radio-explorer__attribution {
+    .p-radio-explorer__view-switch button svg {
         display: none;
     }
 
@@ -1307,6 +1119,25 @@
         right: var(--space-5);
         bottom: var(--space-5);
         width: auto;
+    }
+}
+
+@media (max-width: 720px) {
+    .p-radio-explorer__topbar,
+    .p-radio-explorer__top-right,
+    .p-radio-explorer__tools {
+        gap: var(--space-1);
+    }
+
+    .p-radio-explorer__toolbar-label {
+        display: none;
+    }
+
+    .p-radio-explorer__exit-btn,
+    .p-radio-explorer__saved-btn {
+        width: var(--size-control-md);
+        justify-content: center;
+        padding: 0;
     }
 }
 

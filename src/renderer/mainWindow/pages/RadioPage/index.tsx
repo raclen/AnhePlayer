@@ -14,8 +14,6 @@ import {
     Minus,
     Pause,
     Play,
-    Radio,
-    RefreshCw,
     Search,
     SkipBack,
     SkipForward,
@@ -35,11 +33,14 @@ import {
     DOMESTIC_RADIO_PLATFORM,
     RADIO_BITRATE_FILTERS,
     RADIO_BROWSER_PLATFORM,
-    RADIO_BROWSER_WEBSITE,
     normalizeRadioMode,
     type IRadioStation,
 } from '@common/radioBrowser';
-import { normalizeDomesticRegion } from '@infra/radio/domesticCatalog';
+import {
+    DOMESTIC_RADIO_CATEGORIES,
+    normalizeDomesticRegion,
+    type DomesticRadioFilter,
+} from '@infra/radio/domesticCatalog';
 import type { IRadioStationFilters } from '@infra/radioBrowser/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
 import appConfig from '@infra/appConfig/renderer';
@@ -47,7 +48,6 @@ import musicSheet, { useRadioFavorites, useRadioIsFavorite } from '@infra/musicS
 import { useCurrentThemePack } from '@infra/themepack/renderer';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { RoutePaths } from '../../routes';
-import { A } from '../../components/ui/A';
 import RadioScene, { type IRadioSceneHandle } from './components/RadioScene';
 import {
     radioAudioPlayer,
@@ -74,7 +74,13 @@ import {
 import { formatCountryName, formatLanguageName } from './utils/geoLanguageMap';
 import './index.scss';
 
-const GENRE_FILTERS: Array<RadioGenreFamily | '全部'> = ['全部', ...RADIO_GENRE_FAMILIES];
+const ALL_STATIONS = '全部';
+type InternationalRadioFilter = RadioGenreFamily | typeof ALL_STATIONS;
+const GENRE_FILTERS: InternationalRadioFilter[] = [ALL_STATIONS, ...RADIO_GENRE_FAMILIES];
+const DOMESTIC_FILTERS: DomesticRadioFilter[] = [
+    'all',
+    ...(Object.keys(DOMESTIC_RADIO_CATEGORIES) as Array<keyof typeof DOMESTIC_RADIO_CATEGORIES>),
+];
 const INTERNATIONAL_GENRE_TAGS: Record<RadioGenreFamily, string> = {
     综合: 'mixed',
     流行: 'pop',
@@ -132,7 +138,9 @@ export default function RadioPage() {
     const [configBitrate] = useConfigValue('radio.bitrate');
     const [configCountryCode] = useConfigValue('radio.internationalCountryCode');
     const [configLanguage] = useConfigValue('radio.internationalLanguage');
-    const [activeGenre, setActiveGenre] = useState<RadioGenreFamily | '全部'>('全部');
+    const [activeGenre, setActiveGenre] = useState<InternationalRadioFilter>(ALL_STATIONS);
+    const [domesticCategory, setDomesticCategory] = useState<DomesticRadioFilter>('all');
+    const directoryLabel = t(mode === 'domestic' ? 'radio.domestic' : 'radio.international');
 
     const filters = useMemo<IRadioStationFilters>(() => {
         const bitrateTarget =
@@ -146,7 +154,7 @@ export default function RadioPage() {
         };
     }, [configBitrate, configCountryCode, configLanguage]);
     const selectedInternationalTag =
-        mode === 'international' && activeGenre !== '全部'
+        mode === 'international' && activeGenre !== ALL_STATIONS
             ? INTERNATIONAL_GENRE_TAGS[activeGenre]
             : undefined;
     const exploreFilters = useMemo(
@@ -166,18 +174,14 @@ export default function RadioPage() {
     const [tuningState, setTuningState] = useState<TuningState>('idle');
     const [webglLost, setWebglLost] = useState(false);
     const [isFullscreen, setIsFullscreen] = useState(() => !!document.fullscreenElement);
-    const [tuningOverlay, setTuningOverlay] = useState<{
-        genre: string;
-        stationName: string;
-        freq: string;
-    } | null>(null);
 
-    const directory = useRadioExplorer(mode, exploreFilters, domesticRegion);
-    const { stations, status, cachedAt, hasDirectory, canRefresh, refresh } = directory;
+    const directory = useRadioExplorer(mode, exploreFilters, domesticRegion, domesticCategory);
+    const { stations, status, hasDirectory, retry: retryDirectory } = directory;
     const domesticSearch = useDomesticRadioSearch(
         searchQuery,
         searchOpen && mode === 'domestic',
         domesticRegion,
+        domesticCategory,
         directory,
     );
     const internationalSearch = useInternationalRadioSearch(
@@ -192,17 +196,9 @@ export default function RadioPage() {
         cachedAt: searchCachedAt,
         hasDirectory: hasSearchDirectory,
         canLoadMore: canLoadMoreSearch,
-        refresh: refreshSearch,
         retry: retrySearch,
         loadMore: loadMoreSearch,
     } = mode === 'domestic' ? domesticSearch : internationalSearch;
-    const searching = searchOpen && !!searchQuery.trim();
-    const showDirectoryStatus =
-        cachedAt !== undefined || (hasDirectory && status !== RequestStatus.Done);
-    const directoryCacheHint =
-        cachedAt !== undefined
-            ? t('radio.cached_channels_at', { time: cacheTimeFormat.format(cachedAt) })
-            : undefined;
     const searchCacheHint =
         searchCachedAt !== undefined
             ? t('radio.cached_channels_at', { time: cacheTimeFormat.format(searchCachedAt) })
@@ -216,28 +212,20 @@ export default function RadioPage() {
                   : `${t('common.loading')}…`
               : searchCacheHint;
 
-    const allNodes = useMemo(() => buildRadioSceneNodes(stations), [stations]);
+    const listedNodes = useMemo(
+        () => buildRadioSceneNodes(stations.slice(0, GLOBE_STATION_LIMIT)),
+        [stations],
+    );
     const injectedNode = useMemo(
         () => injectedStation && buildRadioSceneNodes([injectedStation])[0],
         [injectedStation],
     );
     const nodes = useMemo(() => {
-        const selected = (
-            mode !== 'domestic' || activeGenre === '全部'
-                ? allNodes
-                : allNodes.filter((node) => node.genreFamily === activeGenre)
-        ).slice(0, GLOBE_STATION_LIMIT);
-        if (!injectedNode || selected.some((node) => node.key === injectedNode.key))
-            return selected;
-        return [...selected.slice(0, GLOBE_STATION_LIMIT - 1), injectedNode];
-    }, [activeGenre, allNodes, injectedNode, mode]);
+        if (!injectedNode || listedNodes.some((node) => node.key === injectedNode.key))
+            return listedNodes;
+        return [...listedNodes.slice(0, GLOBE_STATION_LIMIT - 1), injectedNode];
+    }, [injectedNode, listedNodes]);
     const nodeByKey = useMemo(() => new Map(nodes.map((node) => [node.key, node])), [nodes]);
-    const genreCounts = useMemo(() => {
-        const counts = new Map<RadioGenreFamily, number>();
-        for (const node of allNodes)
-            counts.set(node.genreFamily, (counts.get(node.genreFamily) ?? 0) + 1);
-        return counts;
-    }, [allNodes]);
 
     const chipsRef = useRef<HTMLDivElement>(null);
     const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -273,21 +261,17 @@ export default function RadioPage() {
             }
         };
 
-        el.addEventListener('wheel', handleWheel, { passive: false });
-        window.addEventListener('resize', checkScrollBounds);
+        const observer = new ResizeObserver(checkScrollBounds);
+        observer.observe(el);
+        el.scrollLeft = 0;
         checkScrollBounds();
-        const timer = setTimeout(checkScrollBounds, 300);
+        el.addEventListener('wheel', handleWheel, { passive: false });
 
         return () => {
+            observer.disconnect();
             el.removeEventListener('wheel', handleWheel);
-            window.removeEventListener('resize', checkScrollBounds);
-            clearTimeout(timer);
         };
-    }, [checkScrollBounds]);
-
-    useEffect(() => {
-        checkScrollBounds();
-    }, [nodes.length, checkScrollBounds]);
+    }, [checkScrollBounds, mode]);
     const playingKey = radioStation
         ? compositeKey(radioStation.platform, String(radioStation.id))
         : null;
@@ -408,11 +392,11 @@ export default function RadioPage() {
     useEffect(() => {
         if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
         tuneGenerationRef.current++;
-        setActiveGenre('全部');
+        setActiveGenre(ALL_STATIONS);
+        setDomesticCategory('all');
         setSelectedKey(null);
         setHoveredKey(null);
         setInjectedStation(null);
-        setTuningOverlay(null);
         setTuningState((state) => (state === 'locked' ? 'locked' : 'idle'));
         sceneRef.current?.highlightGenreFamily(null);
     }, [mode, domesticRegion]);
@@ -439,8 +423,6 @@ export default function RadioPage() {
                 setTuningState(locked ? 'locked' : 'idle');
             } catch {
                 if (generation === tuneGenerationRef.current) setTuningState('error');
-            } finally {
-                if (generation === tuneGenerationRef.current) setTuningOverlay(null);
             }
         },
         [locked, playingKey, radioState],
@@ -533,58 +515,36 @@ export default function RadioPage() {
         [focusStation, tuneStation],
     );
 
-    const handleGenreChipClick = useCallback(
-        (genre: RadioGenreFamily | '全部') => {
-            setActiveGenre(genre);
-            setInjectedStation(null);
-            if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
-            setTuningOverlay(null);
+    const resetFilterSelection = () => {
+        if (settleTimerRef.current) {
+            clearTimeout(settleTimerRef.current);
+            settleTimerRef.current = null;
+        }
+        setInjectedStation(null);
+        setHoveredKey(null);
+        setTuningState((state) =>
+            state === 'settling' || state === 'interacting' ? 'idle' : state,
+        );
+    };
 
-            if (genre === '全部') {
-                sceneRef.current?.highlightGenreFamily(null);
-                return;
-            }
-            const family = genre;
+    const handleDomesticCategoryClick = (category: DomesticRadioFilter) => {
+        if (category === domesticCategory) return;
+        // 与移动端一致，切分类只更新目录，不启动或切换当前播放。
+        resetFilterSelection();
+        setDomesticCategory(category);
+    };
 
-            // 1. 自动切换至流派星云视图以呈现星云联动
-            if (layout !== 'genres') {
-                setLayout('genres');
-            }
-
-            // 2. 镜头平滑飞行聚焦并高亮该流派簇
-            sceneRef.current?.focusGenreFamily(family, true);
-            sceneRef.current?.highlightGenreFamily(family);
-
-            // 国际流派需搜索整个目录，不能用首屏 100 台判定该流派没有电台。
-            if (mode === 'international') return;
-
-            // 3. 从该流派星云粒子或候选池中随机挑选一个电台
-            const matchedNodes = allNodes.filter((node) => node.genreFamily === family);
-            if (!matchedNodes.length || locked) return;
-            const chosenNode =
-                matchedNodes[
-                    Math.floor(
-                        Math.random() * Math.min(matchedNodes.length, GLOBE_STATION_LIMIT - 1),
-                    )
-                ];
-            const chosenStation = chosenNode.station;
-            const chosenKey = chosenNode.key;
-
-            // 4. 定位选中该电台
-            setSelectedKey(chosenKey);
-            sceneRef.current?.focusNode(chosenKey, true);
-
-            // 调频动画与实际连接并行，不额外延迟取流。
-            setTuningOverlay({
-                genre: family,
-                stationName: chosenStation.title,
-                freq: (87.5 + Math.random() * 20.5).toFixed(1),
-            });
-
-            void tuneStation(chosenStation);
-        },
-        [allNodes, layout, locked, mode, tuneStation],
-    );
+    const handleGenreChipClick = (genre: InternationalRadioFilter) => {
+        resetFilterSelection();
+        setActiveGenre(genre);
+        if (genre === ALL_STATIONS) {
+            sceneRef.current?.highlightGenreFamily(null);
+            return;
+        }
+        setLayout('genres');
+        sceneRef.current?.focusGenreFamily(genre, true);
+        sceneRef.current?.highlightGenreFamily(genre);
+    };
 
     useEffect(() => {
         const handleKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -690,36 +650,8 @@ export default function RadioPage() {
                         onClick={handleExit}
                     >
                         <ArrowLeft size={16} />
-                        <span>{t('radio.exit')}</span>
+                        <span className="p-radio-explorer__toolbar-label">{t('radio.exit')}</span>
                     </button>
-                    <div className="p-radio-explorer__brand">
-                        <div className="p-radio-explorer__brand-row">
-                            <Radio size={18} />
-                            <strong>
-                                {t(mode === 'domestic' ? 'radio.domestic' : 'radio.international')}
-                            </strong>
-                        </div>
-                        {showDirectoryStatus ? (
-                            <output
-                                className="p-radio-explorer__station-badge"
-                                title={
-                                    status === RequestStatus.Error
-                                        ? t('radio.directory_retained_hint')
-                                        : directoryCacheHint
-                                }
-                            >
-                                {status === RequestStatus.Pending
-                                    ? t('radio.refreshing_directory')
-                                    : status === RequestStatus.Error
-                                      ? t('radio.directory_retained')
-                                      : t('radio.cached_channels')}
-                            </output>
-                        ) : (
-                            <span className="p-radio-explorer__station-badge">
-                                {t('radio.station_count', { count: stations.length })}
-                            </span>
-                        )}
-                    </div>
                 </div>
 
                 <div className="p-radio-explorer__top-right">
@@ -737,19 +669,6 @@ export default function RadioPage() {
                             }}
                         >
                             <Search size={16} />
-                        </button>
-                        <button
-                            className="p-radio-explorer__icon-btn"
-                            type="button"
-                            title={t('radio.refresh_directory')}
-                            aria-label={t('radio.refresh_directory')}
-                            disabled={
-                                !canRefresh ||
-                                (searching ? searchStatus : status) === RequestStatus.Pending
-                            }
-                            onClick={searching ? refreshSearch : refresh}
-                        >
-                            <RefreshCw size={16} />
                         </button>
                         <div
                             className="p-radio-explorer__view-switch"
@@ -777,6 +696,7 @@ export default function RadioPage() {
                             className={`p-radio-explorer__saved-btn ${historyOpen ? 'is-active' : ''}`}
                             type="button"
                             title={t('radio.history')}
+                            aria-label={`${t('radio.history')} ${historyList.length}`}
                             aria-expanded={historyOpen}
                             onClick={() => {
                                 setHistoryOpen((current) => !current);
@@ -785,12 +705,15 @@ export default function RadioPage() {
                             }}
                         >
                             <History size={15} />
-                            {t('radio.history')} {historyList.length}
+                            <span className="p-radio-explorer__toolbar-label">
+                                {t('radio.history')} {historyList.length}
+                            </span>
                         </button>
                         <button
                             className={`p-radio-explorer__saved-btn ${favoritesOpen ? 'is-active' : ''}`}
                             type="button"
                             title={t('radio.favorites')}
+                            aria-label={`${t('radio.favorites')} ${favorites.length}`}
                             aria-expanded={favoritesOpen}
                             onClick={() => {
                                 setFavoritesOpen((current) => !current);
@@ -799,7 +722,9 @@ export default function RadioPage() {
                             }}
                         >
                             <Bookmark size={15} />
-                            {t('radio.favorites')} {favorites.length}
+                            <span className="p-radio-explorer__toolbar-label">
+                                {t('radio.favorites')} {favorites.length}
+                            </span>
                         </button>
                         <button
                             className="p-radio-explorer__icon-btn"
@@ -1181,42 +1106,25 @@ export default function RadioPage() {
 
             {status === RequestStatus.Pending && !hasDirectory && (
                 <div className="p-radio-explorer__status" role="status">
-                    {t('radio.loading_world')}
+                    {t(mode === 'domestic' ? 'radio.loading_domestic' : 'radio.loading_world')}
                 </div>
             )}
             {status === RequestStatus.Error && !hasDirectory && (
                 <div className="p-radio-explorer__status is-error">
                     <AlertTriangle size={26} />
                     <span>{t('radio.load_error')}</span>
-                    <button type="button" onClick={refresh}>
+                    <button type="button" onClick={retryDirectory}>
                         {t('common.retry')}
                     </button>
                 </div>
             )}
             {status === RequestStatus.Done && !stations.length && (
                 <div className="p-radio-explorer__status" role="status">
-                    {t('radio.empty')}
-                </div>
-            )}
-            {tuningOverlay && (
-                <div className="p-radio-explorer__tuning-modal" role="status" aria-live="polite">
-                    <div className="p-radio-explorer__tuning-badge">
-                        <Radio size={14} className="p-radio-explorer__tuning-icon" />
-                        <span>量子调频 · {tuningOverlay.genre}</span>
-                    </div>
-                    <div className="p-radio-explorer__tuning-waves" aria-hidden="true">
-                        <span />
-                        <span />
-                        <span />
-                        <span />
-                        <span />
-                    </div>
-                    <div className="p-radio-explorer__tuning-title">
-                        {tuningOverlay.stationName}
-                    </div>
-                    <div className="p-radio-explorer__tuning-sub">
-                        FM {tuningOverlay.freq} MHz · 正在锁定宇宙无线电信号...
-                    </div>
+                    {t(
+                        mode === 'domestic' && domesticCategory === 'bilingual'
+                            ? 'radio.bilingual_empty'
+                            : 'radio.empty',
+                    )}
                 </div>
             )}
 
@@ -1228,6 +1136,7 @@ export default function RadioPage() {
             )}
 
             <footer className="p-radio-explorer__bottom">
+                <span className="p-radio-explorer__directory-label">{directoryLabel}</span>
                 <div className="p-radio-explorer__chips-bar">
                     {(canScrollLeft || canScrollRight) && (
                         <button
@@ -1246,31 +1155,37 @@ export default function RadioPage() {
                     <div
                         ref={chipsRef}
                         className="p-radio-explorer__chips"
+                        role="group"
+                        aria-label={t('radio.categories')}
                         onScroll={checkScrollBounds}
                     >
-                        {GENRE_FILTERS.map((label) => (
-                            <button
-                                type="button"
-                                key={label}
-                                disabled={
-                                    mode === 'domestic' &&
-                                    label !== '全部' &&
-                                    !genreCounts.has(label)
-                                }
-                                aria-pressed={activeGenre === label}
-                                className={activeGenre === label ? 'is-active' : undefined}
-                                onClick={() => handleGenreChipClick(label)}
-                            >
-                                <span>{label}</span>
-                                {mode === 'domestic' && (
-                                    <small>
-                                        {label === '全部'
-                                            ? stations.length
-                                            : (genreCounts.get(label) ?? 0)}
-                                    </small>
-                                )}
-                            </button>
-                        ))}
+                        {mode === 'domestic'
+                            ? DOMESTIC_FILTERS.map((category) => (
+                                  <button
+                                      type="button"
+                                      key={category}
+                                      aria-pressed={domesticCategory === category}
+                                      className={
+                                          domesticCategory === category ? 'is-active' : undefined
+                                      }
+                                      onClick={() => handleDomesticCategoryClick(category)}
+                                  >
+                                      {category === 'all'
+                                          ? ALL_STATIONS
+                                          : t(`radio.category_${category}`)}
+                                  </button>
+                              ))
+                            : GENRE_FILTERS.map((genre) => (
+                                  <button
+                                      type="button"
+                                      key={genre}
+                                      aria-pressed={activeGenre === genre}
+                                      className={activeGenre === genre ? 'is-active' : undefined}
+                                      onClick={() => handleGenreChipClick(genre)}
+                                  >
+                                      {genre}
+                                  </button>
+                              ))}
                     </div>
                     {(canScrollLeft || canScrollRight) && (
                         <button
@@ -1288,17 +1203,6 @@ export default function RadioPage() {
                     )}
                 </div>
             </footer>
-
-            <div className="p-radio-explorer__attribution">
-                {mode === 'domestic' ? (
-                    t('radio.domestic_attribution')
-                ) : (
-                    <>
-                        {t('radio.attribution_prefix')}{' '}
-                        <A href={RADIO_BROWSER_WEBSITE}>Radio Browser</A>
-                    </>
-                )}
-            </div>
         </div>
     );
 }
