@@ -17,4 +17,5 @@ export interface IPlayOptions {
 export interface IResolvedMediaSource extends IPlugin.IMediaSourceResult {
     isHls?: boolean;
     publicOnly?: boolean;
+    sourcePlatform?: string;
 }

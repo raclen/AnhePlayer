@@ -442,6 +442,8 @@ Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*anhe*' } | ForEac
 
 **脚本回调错误隔离**：保留 HTTP 状态和纯文本响应，让脚本自行处理。每次宿主响应只调用脚本一次；脚本抛错或回调 Promise 被拒绝时，只结束对应的 Worker 调用。不能确认归属时，不猜测并发请求。用 `node --test scripts/lx-worker.test.cjs` 验证错误页、并行成功与回调重试边界。
 
+**脚本请求与诊断**：`lx.request` 统一使用原生代理配置与证书校验；HTTP、Worker、音质回退和探测/换源各有时限，取消时结束有明确归属的原生请求。日志只记录结构化故障、HTTP 状态、内容类别和尝试音质，不保存脚本输出正文、响应体或播放地址。
+
 **网易云自定义取流**：进入洛雪插件适配层后，网易云取流交给所选脚本的 `musicUrl`，不得用未验证的官方外链提前返回（可能是 HTTP 200 的 HTML 页面）。独立的网易云账号播放路径不受此规则影响。
 
 ---
@@ -449,6 +451,8 @@ Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*anhe*' } | ForEac
 ### 3.5 洛雪歌单的列表 ID、播放 ID 和平台显示名不可混用
 
 洛雪歌单可以混合平台。导入时逐曲读取 `source`，不要从歌单来源或文件名推断。v2 曲目顶层的 `id` 是列表内部标识；传给音源的 `songmid` 来自 `meta.songId`，酷狗按 `meta.hash` 取流，QQ 的数字 `songId` 则在 `meta.id`。歌单存储使用稳定的平台代码，播放、歌词和下载查找插件时也要支持代码，不可假定脚本的 `platform` 显示名就等于它。
+
+QQ 的歌曲 MID（`songmid`）和媒体文件 MID（`strMediaMid`）分别传给脚本，由脚本按实际接口选用，禁止在通用层互换。跨平台换源须先在目标目录匹配到同一首歌，再使用目标平台自己的取流字段；未匹配时不能只改 `platform` 复用原曲 ID。
 
 ### 3.6 电台目录缓存与直播取流分离
 

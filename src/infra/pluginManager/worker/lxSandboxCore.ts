@@ -4,15 +4,30 @@
  * 由旧版插件沙箱移植：
  * - Node VM 沙箱执行 → new Function 执行（Worker 环境）
  * - axios / lx.request → host_request 消息桥（宿主经 Tauri http_request 转发，穿透 CORS）
- * - 移除 crypto / https / Buffer 等 Node 依赖
- *   注意：LX 的 lx.utils.crypto 仍需 MD5/AES，这里用浏览器可用的 crypto-js 实现
+ * - Node Buffer、加密等能力分别由浏览器兼容的 buffer 和 crypto-js 提供
  * 由 lxWorker.ts 在 Web Worker 中加载运行。
  */
 
 import CryptoJS from 'crypto-js';
+import { Buffer } from 'buffer/';
 import { createQishuiSearchClient } from './qishuiSearch';
 import { resolveLxSourceName } from '../common/lxSourceNameResolver';
 import { MAX_MUSIC_PER_SHEET } from '../../musicSheet/common/constant';
+import { LX_QUALITY_MAP, readLxQualities } from '../common/lxMediaQuality';
+import { applyLegacyLxUrlCompatibility } from '../common/lxLegacyMediaUrl';
+import {
+    boundedTimeout,
+    describeLxFailure,
+    httpResponseKind,
+    LX_HTTP_MAX_MS,
+    LX_HTTP_TIMEOUT_MS,
+    LxRuntimeError,
+    normalizeLxMethod,
+    readLxFailure,
+    readLxUpdateAlert,
+    readLxUpdateUrl,
+    type LxFailure,
+} from '../common/lxRuntime';
 
 // ─── Worker 侧：与宿主的 HTTP 桥 ───
 
@@ -27,68 +42,143 @@ interface IHostHttpOptions {
     body?: any;
     timeout?: number;
     responseType?: string;
+    form?: Record<string, unknown>;
+    formData?: Record<string, unknown>;
+    binary?: number[];
 }
 
 const workerScope = self as unknown as { postMessage: (message: any) => void };
 
+export interface LxCallContext {
+    id: string;
+    deadline: number;
+    cancelled?: boolean;
+    httpFailure?: LxFailure;
+}
+
+let activeCall: LxCallContext | undefined;
 const pendingHostRequests = new Map<
     string,
-    { resolve: (value: IHostHttpResult) => void; reject: (err: Error) => void }
+    {
+        call?: LxCallContext;
+        finish: (result: IHostHttpResult | null, failure?: LxFailure) => void;
+        cancel: (failure: LxFailure) => void;
+    }
 >();
 let hostRequestSeq = 0;
+
+/** 只在明确的同步入口（或已捕获归属的回调内）恢复上下文。 */
+export function withLxCall<T>(call: LxCallContext | undefined, run: () => T): T {
+    const previous = activeCall;
+    activeCall = call;
+    try {
+        return run();
+    } finally {
+        activeCall = previous;
+    }
+}
+
+export function cancelLxCall(call: LxCallContext): void {
+    call.cancelled = true;
+    for (const request of pendingHostRequests.values()) {
+        if (request.call === call) request.cancel({ code: 'cancelled' });
+    }
+}
+
+function reportHttpFailure(call: LxCallContext | undefined, failure: LxFailure) {
+    if (failure.code === 'cancelled') return;
+    if (call) call.httpFailure = failure;
+    workerScope.postMessage({ type: 'http_diagnostic', id: call?.id, failure });
+}
 
 /** 宿主回复入口（由 lxWorker.ts 收到 host_response 时调用） */
 export function handleHostResponse(
     reqId: string,
     result: IHostHttpResult | null,
-    error: string | null,
+    error: unknown,
 ): void {
-    const waiter = pendingHostRequests.get(reqId);
-    if (!waiter) return;
-    pendingHostRequests.delete(reqId);
-    if (error || !result) {
-        waiter.reject(new Error(error || 'Host request failed'));
-    } else {
-        waiter.resolve(result);
-    }
+    pendingHostRequests
+        .get(reqId)
+        ?.finish(
+            result,
+            error || !result
+                ? (readLxFailure(error) ?? describeLxFailure(error, 'network'))
+                : undefined,
+        );
 }
 
 /** 向宿主发起 HTTP 请求（宿主走 Tauri http_request） */
+function startHostHttp(
+    method: unknown,
+    url: string,
+    options: IHostHttpOptions = {},
+    call = activeCall,
+): { promise: Promise<IHostHttpResult>; cancel: () => void } {
+    const reqId = `req_${++hostRequestSeq}`;
+    const promise = new Promise<IHostHttpResult>((resolve, reject) => {
+        const normalizedMethod = normalizeLxMethod(method);
+        if (call?.cancelled) throw new LxRuntimeError({ code: 'cancelled' });
+        const remaining = call
+            ? Math.min(LX_HTTP_MAX_MS, Math.floor(call.deadline - performance.now()))
+            : LX_HTTP_MAX_MS;
+        if (remaining <= 0) throw new LxRuntimeError({ code: 'timeout' });
+        if (pendingHostRequests.size >= 32) throw new LxRuntimeError({ code: 'request-limit' });
+        const timeout = boundedTimeout(
+            options.timeout,
+            Math.min(remaining, LX_HTTP_TIMEOUT_MS),
+            remaining,
+        );
+        const finish = (value: IHostHttpResult | null, failure?: LxFailure) => {
+            if (!pendingHostRequests.delete(reqId)) return;
+            clearTimeout(timer);
+            if (failure || !value) {
+                const issue = failure ?? { code: 'network' };
+                reportHttpFailure(call, issue);
+                reject(new LxRuntimeError(issue));
+                return;
+            }
+            const content = httpResponseKind(value.headers ?? {}, value.data);
+            if (value.status >= 400) {
+                reportHttpFailure(call, { code: 'http-status', status: value.status, content });
+            } else if (content === 'html') {
+                reportHttpFailure(call, {
+                    code: 'invalid-response',
+                    status: value.status,
+                    content,
+                });
+            }
+            // 不能把 HTTP 4xx/5xx 当作传输拒绝；脚本可以读取并处理错误页或业务错误。
+            resolve(value);
+        };
+        const cancel = (failure: LxFailure) => {
+            if (!pendingHostRequests.has(reqId)) return;
+            finish(null, failure);
+            workerScope.postMessage({ type: 'cancel_host_request', reqId });
+        };
+        // 原生请求首先按毫秒超时；此处略留 IPC 回程时间，作为宿主失联的兜底。
+        const timer = setTimeout(() => cancel({ code: 'timeout' }), timeout + 500);
+        pendingHostRequests.set(reqId, { call, finish, cancel });
+        try {
+            workerScope.postMessage({
+                type: 'host_request',
+                reqId,
+                id: call?.id,
+                payload: { ...options, url, method: normalizedMethod, timeout },
+            });
+        } catch {
+            finish(null, { code: 'invalid-request' });
+        }
+    });
+    return { promise, cancel: () => pendingHostRequests.get(reqId)?.cancel({ code: 'cancelled' }) };
+}
+
 function hostHttp(
     method: string,
     url: string,
-    options: IHostHttpOptions = {},
+    options?: IHostHttpOptions,
+    call = activeCall,
 ): Promise<IHostHttpResult> {
-    const reqId = `req_${++hostRequestSeq}_${Math.random().toString(36).slice(2)}`;
-    return new Promise((resolve, reject) => {
-        const timer = options.timeout
-            ? setTimeout(() => {
-                  pendingHostRequests.delete(reqId);
-                  reject(new Error('Host request timed out'));
-              }, options.timeout)
-            : undefined;
-        pendingHostRequests.set(reqId, {
-            resolve: (value) => {
-                if (timer !== undefined) clearTimeout(timer);
-                resolve(value);
-            },
-            reject: (error) => {
-                if (timer !== undefined) clearTimeout(timer);
-                reject(error);
-            },
-        });
-        workerScope.postMessage({
-            type: 'host_request',
-            reqId,
-            payload: {
-                method,
-                url,
-                headers: options.headers,
-                body: options.body,
-                responseType: options.responseType,
-            },
-        });
-    });
+    return startHostHttp(method, url, options, call).promise;
 }
 
 function buildUrlWithParams(url: string, params?: Record<string, any>): string {
@@ -113,14 +203,19 @@ const axios = {
             responseType: config.responseType,
         }).then((resp) => ({ status: resp.status, headers: resp.headers, data: resp.data }));
     },
-    post(url: string, data?: any, config: Record<string, any> = {}) {
+    post(url: string, data?: any, config: Record<string, any> = {}, call = activeCall) {
         const finalUrl = buildUrlWithParams(url, config.params);
-        return hostHttp('POST', finalUrl, {
-            headers: config.headers,
-            body: data,
-            timeout: config.timeout,
-            responseType: config.responseType,
-        }).then((resp) => ({ status: resp.status, headers: resp.headers, data: resp.data }));
+        return hostHttp(
+            'POST',
+            finalUrl,
+            {
+                headers: config.headers,
+                body: data,
+                timeout: config.timeout,
+                responseType: config.responseType,
+            },
+            call,
+        ).then((resp) => ({ status: resp.status, headers: resp.headers, data: resp.data }));
     },
 };
 
@@ -134,34 +229,12 @@ function decodeBase64Utf8(base64: string): string {
     return new TextDecoder('utf-8').decode(bytes);
 }
 
-/** 供沙箱全局使用的极简 Buffer 兼容垫片（覆盖 base64 与字符串场景） */
-const BufferShim = {
-    from(data: any, encoding?: string) {
-        if (encoding === 'base64' && typeof data === 'string') {
-            return { toString: (_enc?: string) => decodeBase64Utf8(data) };
-        }
-        if (typeof data === 'string') {
-            return { toString: (_enc?: string) => data };
-        }
-        return { toString: () => String(data) };
-    },
-};
-
 /** 把各种输入统一转成字节数组（模拟 Node Buffer.from 的常用编码） */
-function toLxBytes(data: any, encoding?: string): Uint8Array {
+type LxBufferEncoding = Parameters<Buffer['toString']>[0];
+
+function toLxBytes(data: any, encoding?: LxBufferEncoding): Uint8Array {
     if (typeof data === 'string') {
-        const enc = (encoding || 'utf8').toLowerCase();
-        if (enc === 'base64') {
-            const binary = atob(data);
-            return Uint8Array.from(binary, (c) => c.charCodeAt(0));
-        }
-        if (enc === 'hex') {
-            const bytes: number[] = [];
-            for (let i = 0; i + 1 < data.length; i += 2)
-                bytes.push(parseInt(data.slice(i, i + 2), 16));
-            return Uint8Array.from(bytes);
-        }
-        return new TextEncoder().encode(data);
+        return Buffer.from(data, encoding);
     }
     if (data instanceof Uint8Array) return data;
     if (data instanceof ArrayBuffer) return new Uint8Array(data);
@@ -174,18 +247,6 @@ function toLxBytes(data: any, encoding?: string): Uint8Array {
         );
     }
     return new TextEncoder().encode(String(data));
-}
-
-/** 字节数组按指定编码转字符串（对应 Buffer#toString） */
-function lxBytesToString(bytes: Uint8Array, format?: string): string {
-    const fmt = (format || 'utf8').toLowerCase();
-    if (fmt === 'hex') return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    if (fmt === 'base64') {
-        let binary = '';
-        for (const b of bytes) binary += String.fromCharCode(b);
-        return btoa(binary);
-    }
-    return new TextDecoder().decode(bytes);
 }
 
 /** Uint8Array ↔ crypto-js WordArray */
@@ -208,14 +269,15 @@ function wordArrayToBytes(wordArray: any): Uint8Array {
 /** 洛雪 lx.utils 的 Worker 兼容实现（crypto-js 提供同步的 MD5/AES） */
 const lxUtils = {
     buffer: {
-        from: (data: any, encoding?: string) => toLxBytes(data, encoding),
-        bufToString: (buffer: any, format?: string) => lxBytesToString(toLxBytes(buffer), format),
+        from: (data: any, encoding?: LxBufferEncoding) => Buffer.from(toLxBytes(data, encoding)),
+        bufToString: (buffer: any, format?: LxBufferEncoding) =>
+            Buffer.from(toLxBytes(buffer)).toString(format),
     },
     crypto: {
         md5: (value: any) =>
             CryptoJS.MD5(bytesToWordArray(toLxBytes(value))).toString(CryptoJS.enc.Hex),
         randomBytes: (size: number) => {
-            const bytes = new Uint8Array(size);
+            const bytes = Buffer.alloc(size);
             globalThis.crypto.getRandomValues(bytes);
             return bytes;
         },
@@ -232,7 +294,7 @@ const lxUtils = {
                 bytesToWordArray(toLxBytes(key)),
                 config,
             );
-            return wordArrayToBytes(encrypted.ciphertext);
+            return Buffer.from(wordArrayToBytes(encrypted.ciphertext));
         },
         rsaEncrypt: () => {
             throw new Error('当前运行环境不支持 utils.crypto.rsaEncrypt');
@@ -281,13 +343,6 @@ const LX_EVENT_NAMES = {
     updateAlert: 'updateAlert',
 } as const;
 
-const LX_QUALITY_MAP: Record<IMusic.IQualityKey, string> = {
-    low: '128k',
-    standard: '320k',
-    high: 'flac',
-    super: 'flac',
-};
-
 const LX_SEARCH_PAGE_SIZE = 30;
 const NETEASE_PLAYLIST_PAGE_SIZE = 30;
 const TENCENT_IMPORT_PAGE_SIZE = 200;
@@ -303,7 +358,6 @@ const NETEASE_HEADERS = {
 // 汽水音乐（抖音系）没有出现在洛雪内置音源列表中，但社区音源普遍声明 qs 平台。
 // 音源只负责取流，搜索必须由客户端完成；旧 App 接口返回空响应，改用官方公共目录搜索。
 const searchQishuiTracks = createQishuiSearchClient(hostHttp);
-const KUGOU_HTTPS_AGENT = undefined; // Rust http_request 已忽略证书校验
 
 type ILxRequestHandler = (payload: {
     source: string;
@@ -426,9 +480,21 @@ function buildLxMusicInfo(
 
     if (sourceKey === 'kg') {
         info.hash ??= fallbackId;
+    } else if (sourceKey === 'tx') {
+        // QQ 的歌曲 MID 和媒体文件 MID 各自有用途，不从一种标识推断另一种。
+        info.songmid ??=
+            info.mid ?? info.meta?.musicId ?? info.meta?.songId ?? info.id ?? info.songId;
+        info.strMediaMid ??= info.file?.media_mid ?? info.media_mid ?? info.meta?.strMediaMid;
     } else {
         info.songmid ??= fallbackId;
     }
+
+    info.source = sourceKey;
+    info.name = typeof info.name === 'string' ? info.name : info.title;
+    info.singer = typeof info.singer === 'string' ? info.singer : info.artist;
+    info.albumName =
+        typeof info.albumName === 'string' ? info.albumName : (info.album?.name ?? info.album);
+    info.typeUrl ??= {};
 
     return info;
 }
@@ -506,36 +572,6 @@ function normalizeLxMusicUrlResult(result: any): IPlugin.IMediaSourceResult | nu
         };
     }
     return null;
-}
-
-function getLxQuality(sourceKey: string, quality: IMusic.IQualityKey): string {
-    if (sourceKey === 'kg') {
-        return '128k';
-    }
-    return LX_QUALITY_MAP[quality] ?? '320k';
-}
-
-function normalizeLxMusicUrl(url: string, sourceKey: string): string {
-    try {
-        const parsed = new URL(url);
-
-        if (sourceKey === 'tx' && parsed.pathname.includes('/kgqq/qq.php')) {
-            parsed.protocol = 'https:';
-            parsed.hostname = 'music.haitangw.cc';
-            parsed.port = '';
-            parsed.pathname = parsed.pathname.replace('/kgqq/qq.php', '/kgqq1/qq.php');
-            return parsed.toString();
-        }
-
-        if (sourceKey === 'kg' && parsed.pathname.includes('/kg.php')) {
-            parsed.searchParams.set('level', 'standard');
-            return parsed.toString();
-        }
-    } catch {
-        return url;
-    }
-
-    return url;
 }
 
 function normalizeArtistNames(value: unknown): string {
@@ -720,8 +756,11 @@ function splitKugouFilename(value: unknown): { artist?: string; title?: string }
 }
 
 function mapTencentSongInfo(item: any, platform: string): IMusic.IMusicItem {
+    const songmid = item.songmid ?? item.mid;
+    const songId = item.songId ?? item.songid ?? item.id;
+    const mediaMid = item.strMediaMid ?? item.file?.media_mid ?? item.media_mid;
     return {
-        id: String(item.songmid ?? item.songid ?? item.media_mid ?? item.strMediaMid),
+        id: String(songmid ?? songId ?? ''),
         platform,
         title: cleanSearchText(item.songname ?? item.name),
         artist: normalizeArtistNames(item.singer),
@@ -731,9 +770,10 @@ function mapTencentSongInfo(item: any, platform: string): IMusic.IMusicItem {
             : undefined,
         duration: normalizeDurationSeconds(item.interval),
         raw: item,
-        songmid: item.songmid,
-        media_mid: item.media_mid,
-        strMediaMid: item.strMediaMid,
+        songmid,
+        songId,
+        media_mid: item.media_mid ?? mediaMid,
+        strMediaMid: mediaMid,
     };
 }
 
@@ -1176,7 +1216,6 @@ async function fetchKugouPlaylistInfo(
             version: 9108,
         },
         headers: { Referer: 'https://www.kugou.com/', 'User-Agent': BROWSER_USER_AGENT },
-        httpsAgent: KUGOU_HTTPS_AGENT,
         timeout: 15000,
         responseType: 'json',
     });
@@ -1563,6 +1602,7 @@ async function importTencentMusicSheet(
     const parsed = parseTencentSheetLink(extractFirstUrl(urlLike) ?? urlLike);
     const id = Number(parsed?.id);
     if (!Number.isSafeInteger(id) || id <= 0) return [];
+    const call = activeCall;
 
     // 分享页只预载少量歌曲；部分可公开访问的歌单在旧接口会返回隐私检查错误。
     const songs = new Map<string, IMusic.IMusicItem>();
@@ -1595,12 +1635,16 @@ async function importTencentMusicSheet(
                     timeout: 15000,
                     responseType: 'json',
                 },
+                call,
             )
             .catch((error: unknown) => {
-                if (error instanceof Error && error.message === 'Host request timed out') {
-                    throw new Error('QQ 音乐歌单请求超时，请稍后重试');
-                }
-                throw new Error('QQ 音乐歌单请求失败，请检查网络或稍后重试');
+                const failure = describeLxFailure(error, 'network');
+                throw new LxRuntimeError(
+                    failure,
+                    failure.code === 'timeout'
+                        ? 'QQ 音乐歌单请求超时，请稍后重试'
+                        : 'QQ 音乐歌单请求失败，请检查网络或稍后重试',
+                );
             });
 
         const page = resp.data?.req?.data;
@@ -1765,7 +1809,6 @@ async function importKugouMusicSheet(
                 Referer: 'https://www.kugou.com/',
                 'User-Agent': BROWSER_USER_AGENT,
             },
-            httpsAgent: KUGOU_HTTPS_AGENT,
             timeout: 15000,
             responseType: 'json',
         });
@@ -1800,12 +1843,21 @@ async function searchTencentMusic(
         responseType: 'json',
     });
 
-    const song = resp.data?.data?.song ?? {};
-    const list = Array.isArray(song.list) ? song.list : [];
+    if (resp.status < 200 || resp.status >= 300) {
+        throw new LxRuntimeError({ code: 'http-status', status: resp.status });
+    }
+    const song = resp.data?.data?.song;
+    if (resp.data?.code !== 0 || !Array.isArray(song?.list)) {
+        throw new LxRuntimeError({ code: 'invalid-response' });
+    }
+    const list: unknown[] = song.list;
     return {
         isEnd:
             list.length < LX_SEARCH_PAGE_SIZE || page * LX_SEARCH_PAGE_SIZE >= (song.totalnum ?? 0),
-        data: list.map((item: any) => mapTencentSongInfo(item, platform)),
+        data: list
+            .filter((item) => item && typeof item === 'object')
+            .map((item) => mapTencentSongInfo(item, platform))
+            .filter((item) => item.id),
     };
 }
 
@@ -2403,7 +2455,10 @@ export async function executeLxPluginCode(
     const meta = readPluginHeader(code);
     const requestHandlers: ILxRequestHandler[] = [];
     let initedPayload: ILxInitedPayload | null = null;
-    let updateUrl = meta.update_url;
+    let updateUrl = readLxUpdateUrl(meta.update_url);
+    let updateAlertSent = false;
+    let consoleWindow = 0;
+    let consoleCount = 0;
 
     type CallbackOwner = (error: Error) => void;
     let activeOwner: CallbackOwner | undefined;
@@ -2418,7 +2473,10 @@ export async function executeLxPluginCode(
         }
     }
 
-    async function runRequest(run: () => unknown): Promise<unknown> {
+    async function runRequest(
+        call: LxCallContext | undefined,
+        run: () => unknown,
+    ): Promise<unknown> {
         let rejectCallback: CallbackOwner | undefined;
         const failed = new Promise<never>((_, reject) => {
             rejectCallback = reject;
@@ -2427,7 +2485,7 @@ export async function executeLxPluginCode(
         try {
             return await Promise.race([
                 failed,
-                Promise.resolve().then(() => withOwner(owner, run)),
+                Promise.resolve().then(() => withLxCall(call, () => withOwner(owner, run))),
             ]);
         } finally {
             rejectCallback = undefined;
@@ -2436,17 +2494,23 @@ export async function executeLxPluginCode(
 
     function runCallback(
         owner: CallbackOwner | undefined,
+        call: LxCallContext | undefined,
         stage: 'http' | 'timer',
         run: () => unknown,
         stop?: () => void,
     ): void {
+        if (call?.cancelled && stage !== 'http') {
+            stop?.();
+            return;
+        }
         const onError = () => {
             stop?.();
-            if (owner) owner(new Error('洛雪音源回调失败'));
-            else console.warn(`[LxWorker] 无归属的音源回调失败 (${stage})`);
+            if (owner && !call?.cancelled) owner(new LxRuntimeError({ code: 'script-callback' }));
+            else if (!call?.cancelled)
+                workerScope.postMessage({ type: 'callback_diagnostic', stage });
         };
         try {
-            void Promise.resolve(withOwner(owner, run)).catch(onError);
+            void Promise.resolve(withLxCall(call, () => withOwner(owner, run))).catch(onError);
         } catch {
             onError();
         }
@@ -2457,10 +2521,12 @@ export async function executeLxPluginCode(
         (callback: TimerHandler, delay?: number, ...args: any[]) => {
             if (typeof callback !== 'function') return schedule(callback, delay, ...args);
             const owner = activeOwner;
+            const call = activeCall;
             const id = schedule(
                 function (this: unknown, ...params: any[]) {
                     runCallback(
                         owner,
+                        call,
                         'timer',
                         () => callback.apply(this, params),
                         stop && (() => stop(id)),
@@ -2471,6 +2537,22 @@ export async function executeLxPluginCode(
             );
             return id;
         };
+
+    function reportConsole(level: 'debug' | 'info' | 'warn' | 'error', args: unknown[]) {
+        const now = performance.now();
+        if (now - consoleWindow >= 60_000) {
+            consoleWindow = now;
+            consoleCount = 0;
+        }
+        if (consoleCount >= 24) return;
+        consoleCount++;
+        const failure = args
+            .slice(0, 4)
+            .map((arg) => describeLxFailure(arg))
+            .find((issue) => issue.code !== 'script-error');
+        // 脚本可以打印密钥、请求/响应、曲目；只落盘级别和可识别的故障分类。
+        workerScope.postMessage({ type: 'script_console', level, failure, id: activeCall?.id });
+    }
 
     const lx = {
         EVENT_NAMES: LX_EVENT_NAMES,
@@ -2495,59 +2577,83 @@ export async function executeLxPluginCode(
         send(eventName: string, payload: any) {
             if (eventName === LX_EVENT_NAMES.inited) {
                 initedPayload = payload;
-            } else if (eventName === LX_EVENT_NAMES.updateAlert && payload?.updateUrl) {
-                updateUrl = payload.updateUrl;
+            } else if (eventName === LX_EVENT_NAMES.updateAlert) {
+                if (updateAlertSent) return;
+                const notice = readLxUpdateAlert(payload);
+                if (notice) {
+                    updateAlertSent = true;
+                    if (notice.updateUrl) updateUrl = notice.updateUrl;
+                    workerScope.postMessage({ type: 'update_alert', notice });
+                } else if (!updateUrl) {
+                    // 兼容仅用这个事件声明更新地址的旧脚本。
+                    updateUrl = readLxUpdateUrl(payload?.updateUrl);
+                }
             }
         },
         request(
             url: string,
-            _options: Record<string, any>,
-            callback: (err: any, resp: any) => unknown,
+            options: Record<string, any> | undefined,
+            callback: (err: any, resp: any, body: any) => unknown,
         ) {
             const owner = activeOwner;
-            const deliver = (error: unknown, response: unknown) =>
-                runCallback(owner, 'http', () => callback(error, response));
+            const call = activeCall;
+            const deliver = (error: unknown, response: unknown, body: unknown) =>
+                runCallback(owner, call, 'http', () => callback(error, response, body));
             if (url === updateUrl) {
-                deliver(new Error('Update checks are handled by the app'), {
-                    statusCode: 500,
-                    body: null,
-                });
-                return;
+                queueMicrotask(() =>
+                    deliver(new Error('Update checks are handled by the app'), null, null),
+                );
+                return () => {};
             }
 
-            void hostHttp(_options?.method ?? 'GET', url, {
-                timeout: _options?.timeout ?? 15000,
-                responseType: 'json',
-                body: _options?.body,
-                headers: _options?.headers,
-            }).then(
+            const body = options?.body;
+            const isBytes = (value: unknown) =>
+                value instanceof ArrayBuffer || ArrayBuffer.isView(value);
+            const request = startHostHttp(options?.method, url, {
+                timeout: options?.timeout,
+                responseType: options?.responseType,
+                body: options?.binary || isBytes(body) ? undefined : body,
+                binary:
+                    options?.binary || isBytes(body)
+                        ? Array.from(toLxBytes(body, 'binary'))
+                        : undefined,
+                form: options?.form,
+                formData:
+                    options?.formData &&
+                    Object.fromEntries(
+                        Object.entries(options.formData).map(([key, value]) => [
+                            key,
+                            isBytes(value) ? Array.from(toLxBytes(value)) : value,
+                        ]),
+                    ),
+                headers: options?.headers,
+            });
+            void request.promise.then(
                 (resp) => {
-                    deliver(null, {
-                        statusCode: resp.status,
-                        headers: resp.headers,
-                        body: resp.data,
-                    });
+                    const body =
+                        resp.data instanceof Uint8Array ? Buffer.from(resp.data) : resp.data;
+                    deliver(
+                        null,
+                        { statusCode: resp.status, statusMessage: '', headers: resp.headers, body },
+                        body,
+                    );
                 },
-                (err) => {
-                    deliver(err, {
-                        statusCode: 500,
-                        headers: {},
-                        body: null,
-                    });
-                },
+                // 取消仍回调一次，让脚本释放合并请求、票据等状态；不会再启动关联的原生请求。
+                (err) => deliver(err, null, null),
             );
+            return request.cancel;
         },
     };
 
     const sandboxBaseGlobals: Record<string, any> = {
         lx,
         console: {
-            log: console.log.bind(console),
-            warn: console.warn.bind(console),
-            error: console.error.bind(console),
-            info: console.info.bind(console),
-            debug: console.debug.bind(console),
-            trace: console.trace.bind(console),
+            log: (...args: unknown[]) => reportConsole('info', args),
+            warn: (...args: unknown[]) => reportConsole('warn', args),
+            error: (...args: unknown[]) => reportConsole('error', args),
+            info: (...args: unknown[]) => reportConsole('info', args),
+            debug: (...args: unknown[]) => reportConsole('debug', args),
+            trace: (...args: unknown[]) => reportConsole('debug', args),
         },
         setTimeout: guardTimer(setTimeout),
         clearTimeout,
@@ -2556,7 +2662,7 @@ export async function executeLxPluginCode(
         Promise,
         URL,
         URLSearchParams,
-        Buffer: BufferShim,
+        Buffer,
         TextEncoder,
         TextDecoder,
         encodeURIComponent,
@@ -2601,11 +2707,20 @@ export async function executeLxPluginCode(
     try {
         // 裸定时器和 globalThis 定时器共用兜底，脚本内部仍可声明同名变量。
         const createRunner = new Function(
+            'lx',
             'setTimeout',
             'setInterval',
-            `return function (globalThis) { var lx = globalThis.lx;\n${code}\n};`,
+            'console',
+            'Buffer',
+            `return function (globalThis) {\n${code}\n};`,
         );
-        const runner = createRunner(sandboxGlobals.setTimeout, sandboxGlobals.setInterval);
+        const runner = createRunner(
+            sandboxGlobals.lx,
+            sandboxGlobals.setTimeout,
+            sandboxGlobals.setInterval,
+            sandboxGlobals.console,
+            sandboxGlobals.Buffer,
+        );
         runner(sandboxGlobals);
 
         // 洛雪插件可能在 Promise.then 或异步请求后才发送 inited，轮询等待（最多 3 秒）
@@ -2627,11 +2742,13 @@ export async function executeLxPluginCode(
             if (sourceKey === 'local') continue;
 
             const platform = source.name ?? `${meta.name ?? '洛雪音源'}-${sourceKey}`;
+            const lxQualities = readLxQualities(source.qualitys);
             const sourceSearchers = LX_MEDIA_SEARCHERS[sourceKey] ?? {};
             const supportedSearchType = Object.keys(sourceSearchers) as IMedia.SupportMediaType[];
             const instance: IPlugin.IPluginInstance = {
                 platform,
                 lxSourceKey: sourceKey,
+                lxQualities,
                 sourceName: resolvedSourceName,
                 version: meta.version,
                 author: meta.author,
@@ -2640,7 +2757,9 @@ export async function executeLxPluginCode(
                 defaultSearchType: 'music',
                 supportedSearchType,
                 async getMediaSource(musicItem, quality) {
-                    const lxQuality = getLxQuality(sourceKey, quality);
+                    const call = activeCall;
+                    const lxQuality = LX_QUALITY_MAP[quality] ?? '320k';
+                    if (lxQualities && !lxQualities.includes(lxQuality)) return null;
                     const musicInfo = buildLxMusicInfo(musicItem, sourceKey);
 
                     const officialSource = await getOfficialLxMediaSource(
@@ -2662,14 +2781,12 @@ export async function executeLxPluginCode(
                     };
 
                     for (const handler of requestHandlers) {
-                        const result = await runRequest(() => handler(payload));
+                        const result = await runRequest(call, () => handler(payload));
                         const normalized = normalizeLxMusicUrlResult(result);
                         if (normalized?.url) {
-                            return {
-                                ...normalized,
-                                url: normalizeLxMusicUrl(normalized.url, sourceKey),
-                                quality,
-                            };
+                            const url = applyLegacyLxUrlCompatibility(normalized.url, sourceKey);
+                            if (!url) throw new LxRuntimeError({ code: 'invalid-url' });
+                            return { ...normalized, url, quality };
                         }
                     }
                     return null;
@@ -2750,8 +2867,7 @@ export async function executeLxPluginCode(
 
         return instances.length > 0 ? instances : null;
     } catch (err) {
-        console.error(`[PluginSandbox] Failed to execute lx plugin at ${pluginPath}:`, err);
-        return null;
+        throw new LxRuntimeError(describeLxFailure(err));
     }
 }
 

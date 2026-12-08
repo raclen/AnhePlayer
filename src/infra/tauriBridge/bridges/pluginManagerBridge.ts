@@ -24,12 +24,19 @@ import { CONTEXT_BRIDGE_KEY as META_KEY } from '@infra/mediaMeta/common/constant
 import { CONTEXT_BRIDGE_KEY as SHEET_KEY } from '@infra/musicSheet/common/constant';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
 import { methodNormalizers } from '@infra/pluginManager/main/normalizer';
-import { matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
+import { canReuseMusicId, matchesPluginPlatform } from '@infra/pluginManager/common/mediaUtil';
 import {
     getMediaSourceAdapter,
     type IGetMediaSourceAdapterParams,
 } from '@infra/pluginManager/main/getMediaSourceAdapter';
-import { LxPluginHost } from '@infra/pluginManager/worker/lxPluginHost';
+import { LxPluginHost, type LxWorkerDiagnostic } from '@infra/pluginManager/worker/lxPluginHost';
+import {
+    boundedTimeout,
+    LX_MEDIA_BUDGET_MS,
+    LxRuntimeError,
+    type LxPluginUpdateNotice,
+} from '@infra/pluginManager/common/lxRuntime';
+import { CONTEXT_BRIDGE_KEY as LOGGER_KEY } from '@infra/logger/common/constant';
 import type {
     ICallPluginMethodParams,
     IGetMediaSourceResult,
@@ -38,11 +45,23 @@ import type {
 import { tauriInvoke } from '../ipc';
 import { joinPath } from './data/pathUtils';
 import { getLyricAdapterWeb } from './pluginManager/lyricAdapter';
+import { findMatchingMusicOnPlugin } from './pluginManager/trackMatcher';
 import localPluginDefine, { configureLocalPluginDeps } from './pluginManager/localPlugin';
 import { resolveLxSourceName } from '@infra/pluginManager/common/lxSourceNameResolver';
 
 /** localStorage 首帧缓存键 */
 const PLUGIN_CACHE_STORAGE_KEY = 'anhe-player-plugin-cache';
+
+type UpdateAlertListener = (notice: LxPluginUpdateNotice) => void;
+
+function logLxDiagnostic(sourceHash: string, entry: LxWorkerDiagnostic): void {
+    (window as any)[LOGGER_KEY]?.log({
+        source: 'renderer',
+        level: entry.level,
+        timestamp: new Date().toISOString(),
+        messages: ['[lx-plugin]', JSON.stringify({ sourceHash, ...entry })],
+    });
+}
 
 // ─── fs / 哈希工具 ───
 
@@ -159,6 +178,7 @@ class TauriPluginManagerService {
 
     /** 插件列表变更监听器 */
     private changeListeners = new Set<(plugins: IPlugin.IPluginDelegate[]) => void>();
+    private updateAlertListeners = new Set<UpdateAlertListener>();
 
     /** 插件目录路径 */
     private pluginBasePath = '';
@@ -356,8 +376,13 @@ class TauriPluginManagerService {
         sourceHash: string,
         filePath: string,
     ): Promise<ILoadedPlugin[]> {
-        const host = new LxPluginHost();
+        let candidate: LxPluginHost | undefined;
         try {
+            const host = new LxPluginHost({
+                onDiagnostic: (entry) => logLxDiagnostic(sourceHash, entry),
+                onUpdateAlert: () => this.flushUpdateAlerts(),
+            });
+            candidate = host;
             const rawDelegates = await host.initialize(code);
             if (!rawDelegates.length) {
                 host.terminate();
@@ -385,9 +410,16 @@ class TauriPluginManagerService {
                     filePath,
                 };
             });
-        } catch (err) {
-            console.error(`[PluginManager] Failed to execute lx plugin at ${filePath}:`, err);
-            host.terminate();
+        } catch (error) {
+            candidate?.terminate();
+            logLxDiagnostic(sourceHash, {
+                event: 'worker-error',
+                level: 'warn',
+                failure:
+                    error instanceof LxRuntimeError
+                        ? error.failure
+                        : { code: 'worker-unavailable' },
+            });
             return [];
         }
     }
@@ -404,7 +436,7 @@ class TauriPluginManagerService {
     public async callPluginMethod(params: ICallPluginMethodParams): Promise<any> {
         await this.pluginsReadyPromise;
 
-        const { hash, platform, method, args } = params;
+        const { hash, platform, method, args, timeoutMs } = params;
 
         // 支持通过 hash 或 platform 查找
         let loaded: ILoadedPlugin | undefined;
@@ -415,7 +447,7 @@ class TauriPluginManagerService {
         }
 
         if (!loaded) {
-            throw new Error(`[PluginManager] Plugin not found: ${hash ?? platform}`);
+            throw new LxRuntimeError({ code: 'plugin-not-found' });
         }
 
         const pluginPlatform = loaded.delegate.platform;
@@ -444,7 +476,7 @@ class TauriPluginManagerService {
         // 调用插件方法
         let result: any;
         if (loaded.host) {
-            result = await loaded.host.callMethod(pluginPlatform, method, processedArgs);
+            result = await loaded.host.callMethod(pluginPlatform, method, processedArgs, timeoutMs);
         } else {
             result = await (loaded.instance as any)[method].apply(loaded.instance, processedArgs);
         }
@@ -530,48 +562,49 @@ class TauriPluginManagerService {
             return { success: false, message: 'Failed to parse plugin' };
         }
 
-        // 尝试通过代码和提示解析音源显示名称
-        const resolvedSourceName =
-            loadedPlugins[0]?.delegate.sourceName ||
-            resolveLxSourceName(code, originalUrlOrPath || '');
+        let registered = false;
+        try {
+            const resolvedSourceName =
+                loadedPlugins[0].delegate.sourceName ||
+                resolveLxSourceName(code, originalUrlOrPath || '');
+            const skipVersionCheck = await this.getConfigByKey('plugin.notCheckPluginVersion');
+            const sameNamedEntries = Array.from(this.plugins.values()).filter(
+                (p) => !this.isBuiltinPlugin(p) && p.delegate.sourceName === resolvedSourceName,
+            );
 
-        // 检查是否有同名音源（即同一个音源的更新，而非不同音源的互斥）
-        const sameNamedEntries = Array.from(this.plugins.values()).filter(
-            (p) =>
-                !this.isBuiltinPlugin(p) &&
-                p.delegate.sourceName &&
-                p.delegate.sourceName === resolvedSourceName,
-        );
-
-        if (sameNamedEntries.length > 0) {
-            // 版本比较：仅在新版本更高时安装（可通过配置跳过）
-            const skipVersionCheck =
-                (await this.getConfigByKey('plugin.notCheckPluginVersion')) ?? false;
-            if (!skipVersionCheck) {
+            if (sameNamedEntries.length > 0) {
+                // 同版可重新导入修正版脚本；默认禁止降级。
                 const existingVersion = sameNamedEntries[0].delegate.version;
-                const nextVersion = loadedPlugins[0]?.delegate.version;
-                if (existingVersion && nextVersion && compare(existingVersion, nextVersion, '>')) {
-                    // 回滚：删除刚写入的文件
-                    loadedPlugins[0].host?.terminate();
-                    await fsRemove(filePath);
+                const nextVersion = loadedPlugins[0].delegate.version;
+                if (
+                    !skipVersionCheck &&
+                    existingVersion &&
+                    nextVersion &&
+                    compare(existingVersion, nextVersion, '>')
+                ) {
                     return {
                         success: false,
-                        message: `Existing version ${existingVersion} >= ${nextVersion}`,
+                        message: `Existing version ${existingVersion} > ${nextVersion}`,
                     };
                 }
             }
 
-            // 删除该同名音源的旧文件及实例
+            // 先摘除旧实例并终止 Worker，再异步删文件；同名替换之间不留并发注册的间隙。
             for (const group of this.groupPluginsBySource(sameNamedEntries)) {
-                await this.removePluginFile(group[0]);
+                void this.removePluginFile(group[0]);
                 for (const loaded of group) {
                     this.plugins.delete(loaded.hash);
                 }
             }
-        }
-
-        for (const loaded of loadedPlugins) {
-            this.plugins.set(loaded.hash, loaded);
+            for (const loaded of loadedPlugins) {
+                this.plugins.set(loaded.hash, loaded);
+            }
+            registered = true;
+        } finally {
+            if (!registered) {
+                loadedPlugins[0].host?.terminate();
+                await fsRemove(filePath);
+            }
         }
 
         // 新安装的音源默认设为当前激活音源
@@ -652,6 +685,8 @@ class TauriPluginManagerService {
             return { success: false, message: 'Plugin has no srcUrl for update' };
         }
 
+        let candidateHost: LxPluginHost | null = null;
+        let candidatePath: string | undefined;
         try {
             // 先下载并验证新版本
             const newCode = await this.downloadText(this.addRandomHash(srcUrl));
@@ -667,6 +702,7 @@ class TauriPluginManagerService {
             if (!testPlugins.length) {
                 return { success: false, message: 'Failed to parse new plugin version' };
             }
+            candidateHost = testPlugins[0].host;
 
             // 版本比较（如有版本号，可通过配置跳过）
             const skipVersionCheck =
@@ -681,7 +717,6 @@ class TauriPluginManagerService {
                         next?.delegate.version &&
                         compare(current.delegate.version, next.delegate.version, '>=')
                     ) {
-                        testPlugins[0].host?.terminate();
                         return {
                             success: false,
                             message: `Current ${current.delegate.version} >= new ${next.delegate.version}`,
@@ -691,10 +726,17 @@ class TauriPluginManagerService {
             }
 
             // 新版本验证通过，写入文件
+            candidatePath = filePath;
             await fsWriteText(filePath, newCode);
+            if (
+                this.plugins.get(hash) !== loaded ||
+                this.getPluginsBySourceHash(newSourceHash).length
+            ) {
+                return { success: false, message: 'Plugin changed while updating' };
+            }
 
             // 删除旧插件文件（不清除存储和 meta）
-            await this.removePluginFile(sourceGroup[0]);
+            void this.removePluginFile(sourceGroup[0]);
             for (const current of sourceGroup) {
                 this.plugins.delete(current.hash);
             }
@@ -710,6 +752,12 @@ class TauriPluginManagerService {
                 }
                 this.plugins.set(next.hash, next);
             }
+            candidateHost = null;
+            candidatePath = undefined;
+            if ((globalThis as any).__anheActiveSourceHash === loaded.sourceHash) {
+                (globalThis as any).__anheActiveSourceHash = newSourceHash;
+                await this.setConfigByKey('plugin.activeSourceHash', newSourceHash);
+            }
             await this.saveMeta();
 
             this.onPluginListChanged();
@@ -717,6 +765,9 @@ class TauriPluginManagerService {
         } catch (err: any) {
             console.error('[PluginManager] Update failed:', err);
             return { success: false, message: err?.message ?? 'Unknown error' };
+        } finally {
+            candidateHost?.terminate();
+            if (candidatePath) await fsRemove(candidatePath);
         }
     }
 
@@ -761,10 +812,45 @@ class TauriPluginManagerService {
     ): Promise<IGetMediaSourceResult | null> {
         await this.pluginsReadyPromise;
 
-        const resolvedHash = this.resolveSourceRedirectHash(params.hash);
-        return getMediaSourceAdapter({ ...params, hash: resolvedHash }, (p) =>
-            this.callPluginMethod(p),
+        const deadline =
+            performance.now() +
+            boundedTimeout(params.budgetMs, LX_MEDIA_BUDGET_MS, LX_MEDIA_BUDGET_MS);
+        let resolvedHash = params.exactSource
+            ? params.hash
+            : this.resolveSourceRedirectHash(params.hash);
+        let musicItem = params.musicItem;
+        const target = this.plugins.get(resolvedHash)?.delegate;
+        const original = this.plugins.get(params.hash)?.delegate;
+        if (
+            resolvedHash !== params.hash &&
+            target &&
+            !canReuseMusicId(musicItem.platform, target, original)
+        ) {
+            // 未匹配到目标平台曲目时保留原平台解析，不能只改 platform 后提交原曲 ID。
+            const matched = await findMatchingMusicOnPlugin(
+                musicItem,
+                target,
+                Math.min(6_000, Math.floor(deadline - performance.now())),
+                (p) => this.callPluginMethod(p),
+            ).catch((): null => null);
+            if (matched) musicItem = matched;
+            else resolvedHash = params.hash;
+        }
+        const lxQualities = this.plugins.get(resolvedHash)?.delegate.lxQualities;
+        const result = await getMediaSourceAdapter(
+            {
+                ...params,
+                hash: resolvedHash,
+                musicItem,
+                lxQualities,
+                budgetMs: Math.max(1, Math.floor(deadline - performance.now())),
+            },
+            (p) => this.callPluginMethod(p),
         );
+        if (result && resolvedHash !== params.hash && target && musicItem !== params.musicItem) {
+            return { ...result, sourcePlatform: target.platform };
+        }
+        return result;
     }
 
     /** getLyric 适配器（含本地文件、插件、lrcUrl、自动匹配多步回退） */
@@ -815,7 +901,7 @@ class TauriPluginManagerService {
         if (!redirectPlatform) return hash;
 
         const target = this.findPluginByPlatform(redirectPlatform);
-        if (!target) return hash;
+        if (!target || this.pluginMeta[target.hash]?.enabled === false) return hash;
 
         // 目标插件必须支持 getMediaSource
         const targetSupports = target.host
@@ -855,6 +941,28 @@ class TauriPluginManagerService {
         return () => {
             this.changeListeners.delete(cb);
         };
+    }
+
+    public addUpdateAlertListener(cb: UpdateAlertListener): () => void {
+        this.updateAlertListeners.add(cb);
+        this.flushUpdateAlerts();
+        return () => this.updateAlertListeners.delete(cb);
+    }
+
+    private flushUpdateAlerts(): void {
+        if (!this.updateAlertListeners.size) return;
+        for (const { host, delegate } of this.plugins.values()) {
+            const notice = host?.takeUpdateAlert();
+            if (!notice) continue;
+            const sourceName = (delegate.sourceName || '').slice(0, 100);
+            for (const cb of this.updateAlertListeners) {
+                try {
+                    cb({ sourceName, log: notice.log });
+                } catch {
+                    // 更新提示不影响音源安装或播放。
+                }
+            }
+        }
     }
 
     /** 通过 platform 查找插件，优先当前激活音源 */
@@ -1053,6 +1161,7 @@ class TauriPluginManagerService {
     /** 插件列表变更时的统一处理 */
     private onPluginListChanged(): void {
         this.updateCache();
+        this.flushUpdateAlerts();
 
         // 通知渲染层监听器
         const delegates = this.getAllPluginDelegates();
@@ -1087,23 +1196,22 @@ class TauriPluginManagerService {
         }
     }
 
-    /** 下载文本（优先 Tauri http_request，回退原生 fetch） */
+    /** 音源下载也沿用原生网络策略，不在失败后换代理路径。 */
     private async downloadText(url: string): Promise<string> {
-        try {
-            const res = await tauriInvoke<{ statusCode: number; body: string } | null>(
-                'http_request',
-                { url, options: { method: 'GET' } },
-            );
-            if (res && typeof res.body === 'string' && res.statusCode < 400) {
-                return res.body;
-            }
-        } catch {
-            /* 回退 fetch */
+        const res = await tauriInvoke<{ statusCode: number; body: string } | null>('http_request', {
+            url,
+            options: { method: 'GET', timeout: 20_000 },
+        });
+        if (!res || typeof res.body !== 'string') {
+            throw new LxRuntimeError({ code: 'invalid-response' });
         }
-
-        const resp = await fetch(url);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        return await resp.text();
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+            throw new LxRuntimeError(
+                { code: 'http-status', status: res.statusCode },
+                `HTTP ${res.statusCode}`,
+            );
+        }
+        return res.body;
     }
 
     /** 在 URL 后添加随机参数，防止 CDN/浏览器缓存 */
@@ -1182,6 +1290,7 @@ export function registerTauriPluginManagerBridge(): void {
         getMediaSource: (params: IGetMediaSourceAdapterParams) => service.getMediaSource(params),
         onPluginListChanged: (cb: (plugins: IPlugin.IPluginDelegate[]) => void) =>
             service.addChangeListener(cb),
+        onPluginUpdateAlert: (cb: UpdateAlertListener) => service.addUpdateAlertListener(cb),
     };
 
     (window as any)[CONTEXT_BRIDGE_KEY] = mod;

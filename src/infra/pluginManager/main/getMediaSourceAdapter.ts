@@ -3,8 +3,8 @@
  *
  * 在 Tauri bridge runtime 中实现音质回退和重试逻辑：
  * 1. 按音质偏好顺序依次尝试
- * 2. 每个音质尝试 2 次（初次 + 150ms 延迟重试）
- * 3. normalizer 返回 null 表示该音质不可用，跳过重试直接下一个音质
+ * 2. 仅临时网络或服务端错误同档重试一次
+ * 3. 跳过脚本未声明的音质，所有尝试共享一个预算
  *
  * 此适配器直接调用 callPluginMethod（无额外 bridge 调用开销）。
  */
@@ -16,6 +16,16 @@ import type {
 } from '@appTypes/infra/pluginManager';
 import { QUALITY_KEYS } from '@common/constant';
 import delay from '@common/delay';
+import { LX_QUALITY_MAP } from '../common/lxMediaQuality';
+import {
+    boundedTimeout,
+    describeLxFailure,
+    isLxRetryable,
+    LX_MEDIA_ATTEMPT_MS,
+    LX_MEDIA_BUDGET_MS,
+    withLxTimeout,
+    type LxFailure,
+} from '../common/lxRuntime';
 
 /** 调用插件方法的函数类型（由 PluginManager 注入） */
 type CallPluginMethodFn = (params: ICallPluginMethodParams) => Promise<any>;
@@ -64,67 +74,87 @@ function buildQualityOrder(
 export interface IGetMediaSourceAdapterParams extends IGetMediaSourceParams {
     /** 插件 hash */
     hash: string;
+    lxQualities?: string[];
 }
 
-/**
- * getMediaSource 适配器。
- * 直接调用 callPluginMethod，无额外 bridge 调用开销。
- *
- * 流程：
- * - 按音质优先级顺序依次尝试
- * - 每个音质最多 2 次尝试（首次 + 150ms 延迟重试）
- * - normalizer afterCall 返回 null 表示该音质不可用，跳过重试直接下一个音质
- * - 网络/临时错误触发重试
- *
- * @param params 请求参数（含 hash）
- * @param callPluginMethod 调用插件方法的函数
- * @returns 媒体源结果（含实际音质），或 null
- */
+/** 保持 null 返回协议；只在失败时额外回传脱敏原因。 */
 export async function getMediaSourceAdapter(
     params: IGetMediaSourceAdapterParams,
     callPluginMethod: CallPluginMethodFn,
 ): Promise<IGetMediaSourceResult | null> {
-    const { musicItem, quality, qualityOrder, qualityFallbackOrder, hash } = params;
+    const { musicItem, quality, qualityOrder, qualityFallbackOrder, hash, lxQualities } = params;
+    const budgetMs = boundedTimeout(params.budgetMs, LX_MEDIA_BUDGET_MS, LX_MEDIA_BUDGET_MS);
+    const deadline = performance.now() + budgetMs;
+    const remaining = () => Math.floor(deadline - performance.now());
+    const orderedQualities = buildQualityOrder(quality, qualityOrder, qualityFallbackOrder).filter(
+        (candidate) => !lxQualities || lxQualities.includes(LX_QUALITY_MAP[candidate]),
+    );
+    let attempts = 0;
+    let failureQuality: IMusic.IQualityKey | undefined;
+    let failure: LxFailure = { code: orderedQualities.length ? 'no-url' : 'unsupported-quality' };
 
-    const orderedQualities = buildQualityOrder(quality, qualityOrder, qualityFallbackOrder);
-
-    for (const currentQuality of orderedQualities) {
-        // 每个音质最多尝试 2 次
+    qualities: for (const currentQuality of orderedQualities) {
         for (let attempt = 0; attempt < 2; attempt++) {
             if (attempt > 0) {
+                if (remaining() <= RETRY_DELAY_MS) break;
                 await delay(RETRY_DELAY_MS);
             }
+            const left = remaining();
+            if (left <= 0) break qualities;
+            const timeoutMs = Math.min(left, LX_MEDIA_ATTEMPT_MS);
+            attempts++;
 
             try {
-                const result = await callPluginMethod({
-                    hash,
-                    method: 'getMediaSource',
-                    args: [musicItem, currentQuality],
-                });
-
-                // null/undefined 表示该音质不可用（normalizer 返回），跳到下一音质
-                if (result === null || result === undefined) {
-                    break;
-                }
-
-                if (result.url) {
+                const result = await withLxTimeout(
+                    callPluginMethod({
+                        hash,
+                        method: 'getMediaSource',
+                        args: [musicItem, currentQuality],
+                        timeoutMs,
+                    }),
+                    timeoutMs,
+                );
+                if (result?.url && performance.now() <= deadline) {
                     return {
                         ...result,
                         quality: result.quality ?? currentQuality,
                     };
                 }
-
-                // 有返回值但无 url，也视为不可用
+                if (failure.code === 'no-url') failureQuality = currentQuality;
                 break;
-            } catch (err: any) {
-                // 网络/临时错误，继续重试
-                console.warn(
-                    `[getMediaSource] Attempt ${attempt + 1} failed for quality ${currentQuality}:`,
-                    err?.message ?? '',
-                );
+            } catch (error) {
+                const issue = describeLxFailure(error);
+                // 后续的无 URL 或超时不覆盖已知的上游 HTTP 状态。
+                if (!failure.status || issue.status) {
+                    failure = issue;
+                    failureQuality = currentQuality;
+                }
+                if (
+                    [
+                        'worker-unavailable',
+                        'worker-stopped',
+                        'plugin-not-found',
+                        'cancelled',
+                    ].includes(issue.code)
+                ) {
+                    break qualities;
+                }
+                if (!isLxRetryable(issue)) break;
             }
         }
     }
 
+    const budgetExceeded = remaining() <= 0;
+    if (budgetExceeded && failure.code === 'no-url') failure = { code: 'timeout' };
+    try {
+        params.onFailure?.({
+            ...failure,
+            attempts,
+            failureQuality,
+            ...(budgetExceeded ? { budgetExceeded } : {}),
+        });
+    } catch {
+        // 日志不能改变取流结果。
+    }
     return null;
 }

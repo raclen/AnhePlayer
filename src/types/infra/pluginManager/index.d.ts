@@ -4,6 +4,8 @@
  * 管理插件的安装、卸载、加载、调用等全生命周期。
  */
 
+import type { LxMediaFailure } from '@infra/pluginManager/common/lxRuntime';
+
 /** 插件状态码 */
 export const enum PluginStateCode {
     /** 未加载 */
@@ -28,6 +30,8 @@ export interface ICallPluginMethodParams<
     method: T;
     /** 传递给方法的参数列表 */
     args: Parameters<IPlugin.IPluginInstanceMethods[T]>;
+    /** 调用方可缩短 Worker 的单次等待时间。 */
+    timeoutMs?: number;
 }
 
 /** getMediaSource adapter 所需的参数 */
@@ -40,12 +44,20 @@ export interface IGetMediaSourceParams {
     qualityOrder: IMusic.IQualityKey[];
     /** 回退策略：higher=向高音质回退, lower=向低音质回退 */
     qualityFallbackOrder: 'higher' | 'lower';
+    /** 调用方可将取流纳入更短的总预算（例如可用性检测还要拉流探活）。 */
+    budgetMs?: number;
+    /** 检测或已完成换源匹配时，只请求指定音源。 */
+    exactSource?: boolean;
+    /** 只在最终无可用音源时回传脱敏失败详情；保持原有 null 返回协议。 */
+    onFailure?: (failure: LxMediaFailure) => void;
 }
 
 /** getMediaSource adapter 的返回值 */
 export interface IGetMediaSourceResult extends IPlugin.IMediaSourceResult {
     /** 实际获取到的音质 */
     quality: IMusic.IQualityKey;
+    /** 跨平台重定向时的实际播放平台。 */
+    sourcePlatform?: string;
 }
 
 /** 插件缓存数据（供首帧渲染使用） */

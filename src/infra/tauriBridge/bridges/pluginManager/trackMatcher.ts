@@ -7,6 +7,8 @@
  * - 自动匹配跳过不可信候选，避免无关搜索结果污染本地缓存。
  */
 import { LOCAL_PLUGIN_NAME } from '@common/constant';
+import { withLxTimeout } from '@infra/pluginManager/common/lxRuntime';
+import type { ICallPluginMethodParams } from '@appTypes/infra/pluginManager';
 
 export interface IMatchQuery {
     title: string;
@@ -297,6 +299,59 @@ export function rankTrackCandidates<
 
     scored.sort((a, b) => b.score - a.score || a.index - b.index);
     return scored.map((entry) => entry.item);
+}
+
+/** 跨平台播放只使用目标目录搜索到的歌曲，不复用原平台 ID。 */
+export async function findMatchingMusicOnPlugin(
+    musicItem: IMusic.IMusicItem,
+    plugin: IPlugin.IPluginDelegate,
+    timeoutMs: number,
+    callPluginMethod: (params: ICallPluginMethodParams<'search'>) => Promise<any>,
+): Promise<IMusic.IMusicItem | null> {
+    if (
+        timeoutMs <= 0 ||
+        !plugin.supportedMethod.includes('search') ||
+        (plugin.supportedSearchType && !plugin.supportedSearchType.includes('music'))
+    ) {
+        return null;
+    }
+    const [query] = buildTrackMatchQueries(musicItem);
+    if (!query) return null;
+
+    const result = await withLxTimeout(
+        callPluginMethod({
+            hash: plugin.hash,
+            method: 'search',
+            args: [query.keyword, 1, 'music'],
+            timeoutMs,
+        }),
+        timeoutMs,
+    );
+    const items: IMusic.IMusicItem[] = Array.isArray(result?.data) ? result.data : [];
+    const targetArtists = splitArtists(query.artist);
+    const title = normalizeText(query.title);
+    const duration = toDurationSeconds(musicItem.duration);
+    const eligible = items.filter((item) => {
+        if (!item?.id) return false;
+        const candidateTitle = normalizeText(item.title);
+        if (VARIANT_KEYWORDS.some((key) => title.includes(key) !== candidateTitle.includes(key))) {
+            return false;
+        }
+        const artists = splitArtists(item.artist);
+        if (
+            targetArtists.length &&
+            !targetArtists.some((artist) =>
+                artists.some((candidate) => containsMeaningfully(artist, candidate)),
+            )
+        )
+            return false;
+        const candidateDuration = toDurationSeconds(item.duration);
+        return (
+            duration <= 0 || candidateDuration <= 0 || Math.abs(duration - candidateDuration) <= 20
+        );
+    });
+    const [best] = rankTrackCandidates(eligible, query.title, query.artist, duration);
+    return best ? { ...best, id: String(best.id), platform: plugin.platform } : null;
 }
 
 /** 跨插件精确搜索并提取结果（用于歌词自动匹配与本地歌曲封面自动匹配） */

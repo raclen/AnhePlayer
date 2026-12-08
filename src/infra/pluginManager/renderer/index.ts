@@ -16,10 +16,19 @@ import type {
     IPluginMetaAll,
 } from '@appTypes/infra/pluginManager';
 import { QUALITY_KEYS, LOCAL_PLUGIN_HASH } from '@common/constant';
+import i18n from '@infra/i18n/renderer';
+import logger from '@infra/logger/renderer';
 import { tauriInvoke } from '@infra/tauriBridge/ipc';
 import { CONTEXT_BRIDGE_KEY } from '../common/constant';
 import { matchesPluginPlatform } from '../common/mediaUtil';
 import { sortByPluginOrder } from '../common/sortByOrder';
+import {
+    describeLxFailure,
+    withLxTimeout,
+    type LxFailure,
+    type LxMediaFailure,
+    type LxPluginUpdateNotice,
+} from '../common/lxRuntime';
 import {
     store,
     pluginsAtom,
@@ -52,6 +61,7 @@ interface IMod {
         params: IGetMediaSourceParams & { hash: string },
     ): Promise<IGetMediaSourceResult | null>;
     onPluginListChanged(callback: (plugins: IPlugin.IPluginDelegate[]) => void): () => void;
+    onPluginUpdateAlert(callback: (notice: LxPluginUpdateNotice) => void): () => void;
 }
 
 const mod = window[CONTEXT_BRIDGE_KEY as any] as unknown as IMod;
@@ -379,8 +389,10 @@ const adapters = {
 
 /** 单次探测超时（毫秒）：搜索 + 取播放地址 + 拉流校验 */
 const CHECK_TIMEOUT = 30_000;
+const CHECK_SEARCH_TIMEOUT = 5_000;
+const CHECK_PROBE_RESERVE = 4_000;
 /** 并发探测数，避免同时打满多个音源接口 */
-const CHECK_CONCURRENCY = 2;
+const CHECK_CONCURRENCY = 4;
 /** 搜索探测关键词：热门歌手，正常音源必有结果 */
 const CHECK_SEARCH_QUERY = '周杰伦';
 
@@ -388,23 +400,6 @@ export interface IPluginCheckSummary {
     available: number;
     unavailable: number;
     unsupported: number;
-}
-
-/** 给 Promise 加超时，避免远端接口挂起导致检测一直转圈 */
-function withTimeout<T>(promise: Promise<T>, timeout = CHECK_TIMEOUT): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('检测超时')), timeout);
-        promise.then(
-            (value) => {
-                clearTimeout(timer);
-                resolve(value);
-            },
-            (err) => {
-                clearTimeout(timer);
-                reject(err);
-            },
-        );
-    });
 }
 
 /**
@@ -469,33 +464,68 @@ function isNonAudioContentType(contentType: string): boolean {
     );
 }
 
-/**
- * 拉流探活：只读取响应头和前 2KB，不下载完整音频。
- * @returns 失败原因；可播放时返回 null
- */
-async function probeMediaSource(media: IPlugin.IMediaSourceResult): Promise<string | null> {
+/** Range 请求只检查响应头，不下载媒体。 */
+async function probeMediaSource(
+    media: IPlugin.IMediaSourceResult,
+    timeout: number,
+): Promise<LxFailure | undefined> {
     const headers: Record<string, string> = { ...(media.headers || {}) };
     if (media.userAgent) headers['user-agent'] = media.userAgent;
 
-    try {
-        const result = await tauriInvoke<{
+    const result = await withLxTimeout(
+        tauriInvoke<{
             statusCode: number;
             contentType: string;
-            finalUrl: string;
-        }>('probe_media_url', { url: media.url, headers });
+        } | null>('probe_media_url', { url: media.url, headers, timeout }),
+        timeout,
+    );
+    if (!result) return { code: 'invalid-response' };
+    const status = result.statusCode;
+    if (status !== 200 && status !== 206) return { code: 'http-status', status };
+    if (isNonAudioContentType(result.contentType)) {
+        const contentType = result.contentType.toLowerCase();
+        return {
+            code: 'invalid-response',
+            status,
+            content: contentType.includes('html')
+                ? 'html'
+                : contentType.includes('json')
+                  ? 'json'
+                  : 'text',
+        };
+    }
+}
 
-        if (!result) return '播放地址探测未返回结果';
-
-        if (result.statusCode !== 200 && result.statusCode !== 206) {
-            return `播放地址返回 HTTP ${result.statusCode}`;
-        }
-        if (isNonAudioContentType(result.contentType)) {
-            return `播放地址返回的不是音频（${result.contentType.split(';')[0]}）`;
-        }
-        return null;
-    } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return `播放地址无法访问：${message}`;
+function formatCheckFailure(stage: 'search' | 'resolve' | 'probe', failure: LxFailure): string {
+    switch (failure.code) {
+        case 'http-status':
+            return failure.status
+                ? i18n.t('plugin.source_check_http_status', { status: failure.status })
+                : i18n.t('plugin.source_check_failed');
+        case 'timeout':
+            return i18n.t('plugin.source_check_timeout');
+        case 'tls':
+            return i18n.t('plugin.source_check_certificate');
+        case 'network':
+            return i18n.t('plugin.source_check_network');
+        case 'no-url':
+            return i18n.t('plugin.source_check_no_url');
+        case 'unsupported-quality':
+            return i18n.t('plugin.source_check_no_quality');
+        case 'response-too-large':
+            return i18n.t('plugin.source_check_response_too_large');
+        case 'empty-response':
+        case 'invalid-response':
+            return i18n.t(
+                stage === 'probe'
+                    ? 'plugin.source_check_not_audio'
+                    : 'plugin.source_check_invalid_response',
+            );
+        case 'script-callback':
+        case 'script-error':
+            return i18n.t('plugin.source_check_script_error');
+        default:
+            return i18n.t('plugin.source_check_failed');
     }
 }
 
@@ -514,17 +544,41 @@ async function checkSinglePlugin(hash: string): Promise<IPluginAvailabilityResul
         return { state: 'unsupported', checkedAt: Date.now() };
     }
 
+    const startedAt = performance.now();
+    const remaining = () => Math.floor(CHECK_TIMEOUT - (performance.now() - startedAt));
+    let stage: 'search' | 'resolve' | 'probe' = 'search';
+    const failed = (failure: LxFailure | LxMediaFailure): IPluginAvailabilityResult => {
+        logger.warn('[lx-plugin]', {
+            event: 'source-check-failed',
+            stage,
+            hash,
+            failure,
+            elapsedMs: Math.round(performance.now() - startedAt),
+        });
+        return {
+            state: 'unavailable',
+            message: formatCheckFailure(stage, failure),
+            checkedAt: Date.now(),
+        };
+    };
+
     try {
-        // 1. 优先用插件自己的搜索结果，得到字段完整的音乐项
+        // 给搜索单独限时，留够取流和探测的预算。
         let musicItem: IMusic.IMusicItem | null = null;
-        if (plugin.supportedMethod.includes('search')) {
+        let searchFailure: LxFailure | undefined;
+        if (
+            plugin.supportedMethod.includes('search') &&
+            (!plugin.supportedSearchType || plugin.supportedSearchType.includes('music'))
+        ) {
             try {
-                const searched = await withTimeout(
+                const searched = await withLxTimeout(
                     callPluginMethod({
                         hash,
                         method: 'search',
                         args: [CHECK_SEARCH_QUERY, 1, 'music'],
-                    } as ICallPluginMethodParams),
+                        timeoutMs: CHECK_SEARCH_TIMEOUT,
+                    }),
+                    CHECK_SEARCH_TIMEOUT,
                 );
                 const list = Array.isArray(searched?.data)
                     ? searched.data
@@ -532,38 +586,45 @@ async function checkSinglePlugin(hash: string): Promise<IPluginAvailabilityResul
                       ? searched
                       : [];
                 musicItem = list.find((item: any) => item?.id) ?? null;
-            } catch {
-                // 搜索失败时回退固定测试歌曲
+            } catch (error) {
+                searchFailure = describeLxFailure(error);
             }
         }
-        musicItem = musicItem ?? TEST_MUSIC[plugin.platform] ?? null;
+        musicItem ??= TEST_MUSIC[plugin.lxSourceKey ?? plugin.platform] ?? null;
         if (!musicItem) {
+            if (searchFailure) return failed(searchFailure);
             return { state: 'unsupported', checkedAt: Date.now() };
         }
 
-        // 2. 走与播放一致的取源链路（含官方源兜底），拿到真实播放地址
-        const media = await withTimeout(
+        stage = 'resolve';
+        let failure: LxMediaFailure | undefined;
+        const budgetMs = remaining() - CHECK_PROBE_RESERVE;
+        if (budgetMs <= 0) return failed({ code: 'timeout' });
+        const media = await withLxTimeout(
             adapters.getMediaSource({
                 hash,
                 musicItem,
                 quality: 'standard',
                 qualityOrder: QUALITY_KEYS,
                 qualityFallbackOrder: 'lower',
+                budgetMs,
+                exactSource: true,
+                onFailure: (detail) => {
+                    failure = detail;
+                },
             }),
+            remaining(),
         );
-        if (!media?.url) {
-            return { state: 'unavailable', message: '未返回播放地址', checkedAt: Date.now() };
-        }
+        if (!media?.url) return failed(failure ?? { code: 'no-url' });
 
-        // 3. 拉流探活：HTTP 可访问且不是错误页 / JSON 才算可用
-        const failReason = await probeMediaSource(media);
-        if (failReason) {
-            return { state: 'unavailable', message: failReason, checkedAt: Date.now() };
-        }
+        stage = 'probe';
+        const probeTimeout = Math.min(12_000, remaining());
+        if (probeTimeout <= 0) return failed({ code: 'timeout' });
+        const probeFailure = await probeMediaSource(media, probeTimeout);
+        if (probeFailure) return failed(probeFailure);
         return { state: 'available', checkedAt: Date.now() };
     } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return { state: 'unavailable', message, checkedAt: Date.now() };
+        return failed(describeLxFailure(err, stage === 'probe' ? 'network' : 'script-error'));
     }
 }
 
@@ -573,16 +634,16 @@ async function checkSinglePlugin(hash: string): Promise<IPluginAvailabilityResul
  */
 async function checkPluginsAvailability(hashes: string[]): Promise<IPluginCheckSummary> {
     const summary: IPluginCheckSummary = { available: 0, unavailable: 0, unsupported: 0 };
+    const queue = [...new Set(hashes)];
 
     // 先整体置为检测中
     const initial = { ...store.get(pluginAvailabilityAtom) };
-    for (const hash of hashes) {
+    for (const hash of queue) {
         initial[hash] = { state: 'checking' };
     }
     store.set(pluginAvailabilityAtom, initial);
 
     // 简单的并发池，避免一次性发起过多网络请求
-    const queue = [...hashes];
     const workers = Array.from({ length: Math.min(CHECK_CONCURRENCY, queue.length) }, async () => {
         while (queue.length > 0) {
             const hash = queue.shift()!;
@@ -610,6 +671,8 @@ const pluginManager = {
     setup,
     whenReady,
     callPluginMethod,
+    onPluginUpdateAlert: (callback: (notice: LxPluginUpdateNotice) => void) =>
+        mod.onPluginUpdateAlert(callback),
     checkPluginsAvailability,
     installPlugin,
     installPluginFromCode,

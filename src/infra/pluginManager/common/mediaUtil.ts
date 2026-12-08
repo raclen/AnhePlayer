@@ -10,6 +10,18 @@ export function matchesPluginPlatform(plugin: IPlugin.IPluginDelegate, platform:
     return plugin.platform === platform || plugin.lxSourceKey === platform;
 }
 
+/** 只有同一目录可共用歌曲 ID；显示名相似不代表平台标识相同。 */
+export function canReuseMusicId(
+    platform: string,
+    target: IPlugin.IPluginDelegate,
+    original?: IPlugin.IPluginDelegate,
+): boolean {
+    if (original?.lxSourceKey && target.lxSourceKey) {
+        return original.lxSourceKey === target.lxSourceKey;
+    }
+    return matchesPluginPlatform(target, platform);
+}
+
 /**
  * 重置单个媒体项：设置 platform，删除所有 $-前缀内部字段。
  * 用于插件方法返回值的标准化处理。

@@ -15,6 +15,13 @@ import { isRadioMedia, type IRadioStation } from '@common/radioBrowser';
 import { resolveStationStreams } from '@infra/radio/streams';
 import musicSheet from '@infra/musicSheet/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
+import { canReuseMusicId } from '@infra/pluginManager/common/mediaUtil';
+import {
+    describeLxFailure,
+    withLxTimeout,
+    type LxMediaFailure,
+} from '@infra/pluginManager/common/lxRuntime';
+import { findMatchingMusicOnPlugin } from '@infra/tauriBridge/bridges/pluginManager/trackMatcher';
 import appConfig from '@infra/appConfig/renderer';
 import downloadManager from '@infra/downloadManager/renderer';
 import fsUtil from '@infra/fsUtil/renderer';
@@ -49,6 +56,10 @@ import {
     currentLyricAtom,
     playbackSourceAtom,
 } from './store';
+
+const SOURCE_RECOVERY_BUDGET_MS = 35_000;
+const SOURCE_MATCH_TIMEOUT_MS = 6_000;
+const SOURCE_RECOVERY_ATTEMPT_MS = 20_000;
 
 // ─── AppSync 桥接 ───
 
@@ -332,7 +343,10 @@ class TrackPlayer {
                 syncKV.set('player.currentQuality', result.quality);
             }
             this.audioController.setTrackSource(result, musicItem);
-            this.markPlaybackSource(musicItem.platform);
+            this.markPlaybackSource(
+                result.sourcePlatform ?? musicItem.platform,
+                musicItem.platform,
+            );
             this.audioController.play();
             this.consecutiveErrors = 0;
             this.resetSourceRetryState();
@@ -522,7 +536,10 @@ class TrackPlayer {
 
             if (result?.url) {
                 this.audioController.setTrackSource(result, musicItem);
-                this.markPlaybackSource(musicItem.platform);
+                this.markPlaybackSource(
+                    result.sourcePlatform ?? musicItem.platform,
+                    musicItem.platform,
+                );
                 this.audioController.seekTo(currentTime);
                 if (wasPlaying) this.audioController.play();
                 store.set(qualityAtom, result.quality!);
@@ -847,12 +864,16 @@ class TrackPlayer {
         const isActive = () => this.playbackActionId === actionId && this.isCurrentMusic(musicItem);
         if (!isActive()) return false;
 
-        const sourceMusic = await this.getPlayableMusicItem(musicItem);
+        this.ensureSourceRetryState(musicItem);
+        const deadline = performance.now() + SOURCE_RECOVERY_BUDGET_MS;
+        const remaining = () => Math.floor(deadline - performance.now());
+        const sourceMusic = await withLxTimeout(this.getPlayableMusicItem(musicItem), 1500).catch(
+            () => musicItem as IMusic.IMusicItem,
+        );
         if (!isActive()) return false;
 
-        this.ensureSourceRetryState(musicItem);
-
-        const currentHash = pluginManager.getPluginByPlatform(sourceMusic.platform)?.hash;
+        const currentPlugin = pluginManager.getPluginByPlatform(sourceMusic.platform);
+        const currentHash = currentPlugin?.hash;
         if (currentHash) {
             this.sourceRetryTriedHashes.add(currentHash);
         }
@@ -877,22 +898,53 @@ class TrackPlayer {
 
         for (const plugin of candidates) {
             if (!isActive()) return false;
+            if (remaining() <= 0) break;
             this.sourceRetryTriedHashes.add(plugin.hash);
             const retryStartedAt = performance.now();
             logPlayback('retry-start', { actionId, hash: plugin.hash, platform: plugin.platform });
 
-            const candidateMusic = await this.resolveAlternativeMusicItem(sourceMusic, plugin);
+            const samePlatform = canReuseMusicId(sourceMusic.platform, plugin, currentPlugin);
+            const candidateMusic = samePlatform
+                ? sourceMusic
+                : await findMatchingMusicOnPlugin(
+                      sourceMusic,
+                      plugin,
+                      Math.min(SOURCE_MATCH_TIMEOUT_MS, remaining()),
+                      (params) => pluginManager.callPluginMethod(params),
+                  ).catch((error: unknown): null => {
+                      logPlayback(
+                          'retry-search-failed',
+                          {
+                              actionId,
+                              hash: plugin.hash,
+                              failure: describeLxFailure(error),
+                          },
+                          LogLevel.Warn,
+                      );
+                      return null;
+                  });
             if (!isActive()) return false;
-            if (!candidateMusic) continue;
+            if (!candidateMusic) {
+                logPlayback('retry-no-match', { actionId, hash: plugin.hash });
+                continue;
+            }
+            const budgetMs = Math.min(SOURCE_RECOVERY_ATTEMPT_MS, remaining());
+            if (budgetMs <= 0) break;
 
             try {
                 const quality: IMusic.IQualityKey = 'standard';
+                let failure: LxMediaFailure | undefined;
                 const result = await pluginManager.adapters.getMediaSource({
                     hash: plugin.hash,
                     musicItem: candidateMusic,
                     quality,
                     qualityOrder: QUALITY_KEYS,
                     qualityFallbackOrder: this.getQualityFallbackOrder(),
+                    budgetMs,
+                    exactSource: true,
+                    onFailure: (detail) => {
+                        failure = detail;
+                    },
                 });
 
                 if (!isActive()) {
@@ -900,14 +952,18 @@ class TrackPlayer {
                     return false;
                 }
                 if (!result?.url) {
-                    logPlayback('retry-empty', { actionId, hash: plugin.hash }, LogLevel.Warn);
+                    logPlayback(
+                        'retry-empty',
+                        { actionId, hash: plugin.hash, failure },
+                        LogLevel.Warn,
+                    );
                     continue;
                 }
+                if (remaining() <= 0) break;
                 // 地址解析成功不等于续播成功；后续 media-playing/heartbeat 才能证明恢复。
                 logPlayback('retry-source-ready', {
                     actionId,
                     hash: plugin.hash,
-                    music: summarizeMusic(candidateMusic),
                     elapsedMs: Math.round(performance.now() - retryStartedAt),
                     resumeAt,
                 });
@@ -927,7 +983,7 @@ class TrackPlayer {
                     {
                         actionId,
                         hash: plugin.hash,
-                        error: summarizePlaybackError(error),
+                        failure: describeLxFailure(error),
                         elapsedMs: Math.round(performance.now() - retryStartedAt),
                     },
                     LogLevel.Warn,
@@ -936,7 +992,11 @@ class TrackPlayer {
             }
         }
 
-        logPlayback('retry-exhausted', { actionId }, LogLevel.Warn);
+        logPlayback(
+            'retry-exhausted',
+            { actionId, budgetExceeded: remaining() <= 0 },
+            LogLevel.Warn,
+        );
         return false;
     }
 
@@ -946,146 +1006,6 @@ class TrackPlayer {
             this.playQueue.getRawItem(musicItem);
 
         return fullItem ?? (musicItem as IMusic.IMusicItem);
-    }
-
-    private async resolveAlternativeMusicItem(
-        sourceMusic: IMusic.IMusicItem,
-        plugin: IPlugin.IPluginDelegate,
-    ): Promise<IMusic.IMusicItem | null> {
-        const searched = await this.searchAlternativeMusicItem(sourceMusic, plugin);
-        if (searched) return searched;
-
-        return {
-            ...sourceMusic,
-            platform: plugin.platform,
-        };
-    }
-
-    private async searchAlternativeMusicItem(
-        sourceMusic: IMusic.IMusicItem,
-        plugin: IPlugin.IPluginDelegate,
-    ): Promise<IMusic.IMusicItem | null> {
-        if (!sourceMusic.title?.trim()) return null;
-        if (!plugin.supportedMethod.includes('search')) return null;
-        if (plugin.supportedSearchType && !plugin.supportedSearchType.includes('music'))
-            return null;
-
-        try {
-            const result = await pluginManager.callPluginMethod({
-                hash: plugin.hash,
-                method: 'search',
-                args: [this.buildAlternativeSearchQuery(sourceMusic), 1, 'music'],
-            });
-            const candidates = (result?.data ?? []) as IMusic.IMusicItem[];
-            const best = this.pickBestAlternativeMusicItem(sourceMusic, candidates);
-            logPlayback('retry-search-result', {
-                hash: plugin.hash,
-                candidateCount: candidates.length,
-                selected: summarizeMusic(best),
-            });
-            if (!best) return null;
-
-            return {
-                ...best,
-                id: String(best.id),
-                platform: plugin.platform,
-            };
-        } catch (error) {
-            logPlayback(
-                'retry-search-failed',
-                { hash: plugin.hash, error: summarizePlaybackError(error) },
-                LogLevel.Warn,
-            );
-            return null;
-        }
-    }
-
-    private buildAlternativeSearchQuery(musicItem: IMusic.IMusicItem): string {
-        return [musicItem.title, musicItem.artist].filter(Boolean).join(' ');
-    }
-
-    private pickBestAlternativeMusicItem(
-        sourceMusic: IMusic.IMusicItem,
-        candidates: IMusic.IMusicItem[],
-    ): IMusic.IMusicItem | null {
-        const sourceTitle = this.normalizeCompareText(sourceMusic.title);
-        if (!sourceTitle) return null;
-
-        let best: { item: IMusic.IMusicItem; score: number } | null = null;
-        for (const item of candidates) {
-            const score = this.scoreAlternativeMusicItem(sourceMusic, item);
-            if (!best || score > best.score) {
-                best = { item, score };
-            }
-        }
-
-        return best && best.score >= 6 ? best.item : null;
-    }
-
-    private scoreAlternativeMusicItem(
-        sourceMusic: IMusic.IMusicItem,
-        candidate: IMusic.IMusicItem,
-    ): number {
-        const sourceTitle = this.normalizeCompareText(sourceMusic.title);
-        const candidateTitle = this.normalizeCompareText(candidate.title);
-        if (!sourceTitle || !candidateTitle) return 0;
-
-        let score = 0;
-        if (sourceTitle === candidateTitle) {
-            score += 6;
-        } else if (sourceTitle.includes(candidateTitle) || candidateTitle.includes(sourceTitle)) {
-            score += 4;
-        }
-
-        if (this.hasArtistOverlap(sourceMusic.artist, candidate.artist)) {
-            score += 3;
-        }
-
-        const sourceAlbum = this.normalizeCompareText(sourceMusic.album);
-        const candidateAlbum = this.normalizeCompareText(candidate.album);
-        if (sourceAlbum && candidateAlbum && sourceAlbum === candidateAlbum) {
-            score += 1;
-        }
-
-        if (sourceMusic.duration && candidate.duration) {
-            const diff = Math.abs(sourceMusic.duration - candidate.duration);
-            if (diff <= 3) {
-                score += 2;
-            } else if (diff <= 10) {
-                score += 1;
-            }
-        }
-
-        return score;
-    }
-
-    private hasArtistOverlap(sourceArtist?: string, candidateArtist?: string): boolean {
-        const sourceArtists = this.splitArtists(sourceArtist);
-        const candidateArtists = this.splitArtists(candidateArtist);
-        if (sourceArtists.length === 0 || candidateArtists.length === 0) return false;
-
-        return sourceArtists.some((source) =>
-            candidateArtists.some(
-                (candidate) =>
-                    source === candidate ||
-                    source.includes(candidate) ||
-                    candidate.includes(source),
-            ),
-        );
-    }
-
-    private splitArtists(artist?: string): string[] {
-        return String(artist ?? '')
-            .split(/\/|、|,|，|;|；|&|＆|\s+feat\.?\s+|\s+ft\.?\s+/i)
-            .map((item) => this.normalizeCompareText(item))
-            .filter(Boolean);
-    }
-
-    private normalizeCompareText(value?: string | null): string {
-        return String(value ?? '')
-            .toLowerCase()
-            .replace(/（[^）]*）|\([^)]*\)|【[^】]*】|\[[^\]]*\]/g, '')
-            .replace(/[\s"'`~!@#$%^*_+=|\\:;,.，。！？?、/<>《》“”‘’{}【】()[\]-]/g, '');
     }
 
     private ensureSourceRetryState(musicItem: IMedia.IMediaBase): void {
@@ -1195,7 +1115,10 @@ class TrackPlayer {
                 // 倍速使用用户当前值，而非启动时的快照
                 this.audioController.setSpeed(store.get(speedAtom));
                 this.audioController.setTrackSource(result, musicItem);
-                this.markPlaybackSource(musicItem.platform);
+                this.markPlaybackSource(
+                    result.sourcePlatform ?? musicItem.platform,
+                    musicItem.platform,
+                );
                 this.audioController.seekTo(savedProgress);
                 if (result.quality) {
                     store.set(qualityAtom, result.quality);
@@ -1219,7 +1142,7 @@ class TrackPlayer {
     private async tryLocalSource(
         musicItem: { platform: string; id: string },
         targetQuality?: IMusic.IQualityKey,
-    ): Promise<IPlugin.IMediaSourceResult | null> {
+    ): Promise<IResolvedMediaSource | null> {
         const downloaded = downloadManager.isDownloaded(musicItem);
         if (!downloaded) return null;
 
@@ -1287,19 +1210,23 @@ class TrackPlayer {
 
         const hash = pluginManager.getPluginByPlatform(musicItem.platform)?.hash ?? '';
         try {
+            let failure: LxMediaFailure | undefined;
             const result = await pluginManager.adapters.getMediaSource({
                 hash,
                 musicItem,
                 quality,
                 qualityOrder: QUALITY_KEYS,
                 qualityFallbackOrder: this.getQualityFallbackOrder(),
+                onFailure: (detail) => {
+                    failure = detail;
+                },
             });
             logPlayback('resolve-result', {
                 hash,
-                music: summarizeMusic(musicItem),
                 requestedQuality: quality,
                 resolvedQuality: result?.quality,
                 hasSource: !!result?.url,
+                failure,
                 elapsedMs: Math.round(performance.now() - startedAt),
             });
             return result;
@@ -1308,8 +1235,7 @@ class TrackPlayer {
                 'resolve-failed',
                 {
                     hash,
-                    music: summarizeMusic(musicItem),
-                    error: summarizePlaybackError(error),
+                    failure: describeLxFailure(error),
                     elapsedMs: Math.round(performance.now() - startedAt),
                 },
                 LogLevel.Warn,

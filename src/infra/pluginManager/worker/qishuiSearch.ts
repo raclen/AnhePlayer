@@ -1,3 +1,5 @@
+import { describeLxFailure } from '../common/lxRuntime';
+
 interface IQishuiHttpResult {
     status: number;
     data: any;
@@ -142,7 +144,7 @@ export function createQishuiSearchClient(request: QishuiRequest) {
                 responseType: 'json',
             });
         } catch (error) {
-            if (error instanceof Error && error.message === 'Host request timed out') {
+            if (describeLxFailure(error).code === 'timeout') {
                 throw new QishuiResponseError('汽水搜索请求超时，请重试或检查网络设置');
             }
             throw new QishuiResponseError('汽水搜索服务连接失败，请检查网络或稍后重试');

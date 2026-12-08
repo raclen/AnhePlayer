@@ -154,6 +154,7 @@ pub fn run() {
             fs_rename,
             // HTTP Request / Forwarder
             http_request,
+            cancel_http_request,
             radio_request,
             probe_media_url,
             forwarder_get_port,

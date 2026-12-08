@@ -1,16 +1,28 @@
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Manager;
+use tokio::sync::oneshot;
 
 use super::network;
 
-#[derive(Debug, Deserialize)]
+const HTTP_TIMEOUT_MS: u64 = 15_000;
+const MAX_HTTP_TIMEOUT_MS: u64 = 30_000;
+const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HttpOptions {
     pub method: Option<String>,
     pub headers: Option<HashMap<String, String>>,
     pub body: Option<serde_json::Value>,
+    pub timeout: Option<u64>,
+    pub form: Option<BTreeMap<String, serde_json::Value>>,
+    pub form_data: Option<BTreeMap<String, serde_json::Value>>,
+    pub binary: Option<Vec<u8>>,
+    pub response_type: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -19,54 +31,232 @@ pub struct HttpResponsePayload {
     pub status_code: u16,
     pub headers: HashMap<String, String>,
     pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<Vec<u8>>,
+}
+
+struct HttpClients {
+    settings: network::ProxySettings,
+    request: reqwest::Client,
+    probe: reqwest::Client,
+}
+
+static HTTP_CLIENTS: Mutex<Option<HttpClients>> = Mutex::new(None);
+
+fn cached_http_client(probe: bool) -> Result<reqwest::Client, &'static str> {
+    // 每次读取当前应用策略，只保留一套代理配置的连接池。证书使用系统信任链校验。
+    let mut cache = HTTP_CLIENTS.lock().map_err(|_| "client-unavailable")?;
+    let settings = network::read_settings();
+    if cache
+        .as_ref()
+        .map_or(true, |entry| entry.settings != settings)
+    {
+        let build = |redirects| {
+            network::apply(
+                reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(redirects)),
+                &settings,
+            )
+            .build()
+            .map_err(|_| "client-unavailable")
+        };
+        let request = build(10)?;
+        let probe = build(5)?;
+        *cache = Some(HttpClients {
+            settings,
+            request,
+            probe,
+        });
+    }
+    let entry = cache.as_ref().ok_or("client-unavailable")?;
+    Ok(if probe { &entry.probe } else { &entry.request }.clone())
+}
+
+fn request_timeout(timeout: Option<u64>, default: u64, max: u64) -> Duration {
+    Duration::from_millis(timeout.filter(|ms| *ms > 0).unwrap_or(default).min(max))
+}
+
+fn parse_http_method(value: Option<&str>) -> Result<reqwest::Method, &'static str> {
+    let value = value.unwrap_or("GET");
+    let upper = value.to_ascii_uppercase();
+    // 标准方法兼容大小写，扩展方法保留原样；无效 HTTP token 不进入网络层。
+    let normalized = match upper.as_str() {
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "CONNECT" | "TRACE"
+        | "QUERY" => upper.as_str(),
+        _ => value,
+    };
+    reqwest::Method::from_bytes(normalized.as_bytes()).map_err(|_| "invalid-method")
+}
+
+fn parse_http_url(url: &str) -> Result<reqwest::Url, &'static str> {
+    let url = reqwest::Url::parse(url).map_err(|_| "invalid-url")?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err("invalid-url");
+    }
+    Ok(url)
+}
+
+fn classify_http_error(error: reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return "timeout";
+    }
+    if error.is_redirect() {
+        return "redirect";
+    }
+    if error.is_builder() {
+        return "invalid-request";
+    }
+    // 原始错误链可能带请求地址或凭据；仅在内存判断类别，不返回错误正文。
+    let mut cause = std::error::Error::source(&error);
+    while let Some(error) = cause {
+        let message = error.to_string().to_ascii_lowercase();
+        if message.contains("certificate") || message.contains("cert_e_") {
+            return "tls";
+        }
+        cause = error.source();
+    }
+    "network"
+}
+
+fn request_headers(headers: Option<HashMap<String, String>>) -> HeaderMap {
+    let mut result = HeaderMap::new();
+    for (key, value) in headers.into_iter().flatten() {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(key.as_bytes()),
+            HeaderValue::from_str(&value),
+        ) {
+            result.insert(name, value);
+        }
+    }
+    result
+}
+
+fn form_value(value: serde_json::Value) -> Result<Option<String>, &'static str> {
+    match value {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(text) => Ok(Some(text)),
+        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => Ok(Some(value.to_string())),
+        _ => Err("invalid-body"),
+    }
+}
+
+type RequestKey = (String, String);
+type RequestSenders = HashMap<RequestKey, Option<oneshot::Sender<()>>>;
+static ACTIVE_HTTP: OnceLock<Mutex<RequestSenders>> = OnceLock::new();
+
+struct ActiveHttpRequest(RequestKey);
+
+impl ActiveHttpRequest {
+    fn register(key: RequestKey) -> Result<(Self, oneshot::Receiver<()>), &'static str> {
+        if !(1..=100).contains(&key.1.len())
+            || !key
+                .1
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        {
+            return Err("invalid-request");
+        }
+        let (tx, rx) = oneshot::channel();
+        let mut requests = ACTIVE_HTTP
+            .get_or_init(Mutex::default)
+            .lock()
+            .map_err(|_| "client-unavailable")?;
+        if requests.len() >= 128 || requests.contains_key(&key) {
+            return Err("request-limit");
+        }
+        requests.insert(key.clone(), Some(tx));
+        Ok((Self(key), rx))
+    }
+}
+
+impl Drop for ActiveHttpRequest {
+    fn drop(&mut self) {
+        if let Some(mut requests) = ACTIVE_HTTP.get().and_then(|requests| requests.lock().ok()) {
+            requests.remove(&self.0);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn cancel_http_request(window: tauri::WebviewWindow, request_id: String) {
+    if let Some(mut requests) = ACTIVE_HTTP.get().and_then(|requests| requests.lock().ok()) {
+        if let Some(sender) = requests
+            .get_mut(&(window.label().to_owned(), request_id))
+            .and_then(Option::take)
+        {
+            let _ = sender.send(());
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn http_request(
+    window: tauri::WebviewWindow,
     url: String,
     options: Option<HttpOptions>,
-) -> Result<HttpResponsePayload, String> {
-    let settings = network::read_settings();
-    let client = network::apply(
-        reqwest::Client::builder().danger_accept_invalid_certs(true),
-        &settings,
-    )
-    .build()
-    .map_err(|e| e.to_string())?;
-
-    let method_str = options
-        .as_ref()
-        .and_then(|o| o.method.clone())
-        .unwrap_or_else(|| "GET".to_string());
-
-    let method = reqwest::Method::from_bytes(method_str.as_bytes()).map_err(|e| e.to_string())?;
-
-    let mut req_builder = client.request(method, &url);
-
-    if let Some(opt) = options {
-        if let Some(headers_map) = opt.headers {
-            let mut header_map = HeaderMap::new();
-            for (k, v) in headers_map {
-                if let (Ok(name), Ok(val)) = (
-                    HeaderName::from_bytes(k.as_bytes()),
-                    HeaderValue::from_str(&v),
-                ) {
-                    header_map.insert(name, val);
-                }
-            }
-            req_builder = req_builder.headers(header_map);
+    request_id: Option<String>,
+) -> Result<HttpResponsePayload, &'static str> {
+    let request = perform_http_request(url, options.unwrap_or_default());
+    if let Some(id) = request_id {
+        let (_active, mut cancelled) =
+            ActiveHttpRequest::register((window.label().to_owned(), id))?;
+        tokio::select! {
+            biased;
+            _ = &mut cancelled => Err("cancelled"),
+            result = request => result,
         }
+    } else {
+        request.await
+    }
+}
 
-        if let Some(body_val) = opt.body {
-            if let Some(s) = body_val.as_str() {
-                req_builder = req_builder.body(s.to_string());
-            } else {
-                req_builder = req_builder.json(&body_val);
+async fn perform_http_request(
+    url: String,
+    options: HttpOptions,
+) -> Result<HttpResponsePayload, &'static str> {
+    let method = parse_http_method(options.method.as_deref())?;
+    let url = parse_http_url(&url)?;
+    let client = cached_http_client(false)?;
+    let mut headers = request_headers(options.headers);
+    if options.form_data.is_some() {
+        // 由 reqwest 生成与实际分隔符一致的 multipart Content-Type。
+        headers.remove(CONTENT_TYPE);
+    }
+    let timeout = request_timeout(options.timeout, HTTP_TIMEOUT_MS, MAX_HTTP_TIMEOUT_MS);
+    let mut request = client
+        .request(method, url)
+        .headers(headers)
+        .timeout(timeout);
+
+    if let Some(form_data) = options.form_data {
+        use reqwest::multipart::{Form, Part};
+        let mut form = Form::new();
+        for (key, value) in form_data {
+            if value.is_array() {
+                let bytes: Vec<u8> = serde_json::from_value(value).map_err(|_| "invalid-body")?;
+                form = form.part(key, Part::bytes(bytes));
+            } else if let Some(value) = form_value(value)? {
+                form = form.text(key, value);
             }
         }
+        request = request.multipart(form);
+    } else if let Some(form) = options.form {
+        let mut fields = Vec::with_capacity(form.len());
+        for (key, value) in form {
+            if let Some(value) = form_value(value)? {
+                fields.push((key, value));
+            }
+        }
+        request = request.form(&fields);
+    } else if let Some(bytes) = options.binary {
+        request = request.body(bytes);
+    } else if let Some(value) = options.body {
+        request = match value {
+            serde_json::Value::String(text) => request.body(text),
+            value => request.json(&value),
+        };
     }
 
-    let resp = req_builder.send().await.map_err(|e| e.to_string())?;
+    let mut resp = request.send().await.map_err(classify_http_error)?;
     let status_code = resp.status().as_u16();
 
     let mut res_headers: HashMap<String, String> = HashMap::new();
@@ -84,13 +274,52 @@ pub async fn http_request(
         }
     }
 
-    let body = resp.text().await.map_err(|e| e.to_string())?;
+    let bytes = read_http_body(&mut resp, MAX_HTTP_RESPONSE_BYTES).await?;
+    let (body, bytes) = if matches!(
+        options.response_type.as_deref(),
+        Some("arraybuffer" | "binary")
+    ) {
+        (String::new(), Some(bytes))
+    } else {
+        (
+            decode_http_text(&bytes, res_headers.get("content-type").map(String::as_str)),
+            None,
+        )
+    };
 
     Ok(HttpResponsePayload {
         status_code,
         headers: res_headers,
         body,
+        bytes,
     })
+}
+
+async fn read_http_body(
+    resp: &mut reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, &'static str> {
+    if resp.content_length().is_some_and(|len| len > limit as u64) {
+        return Err("response-too-large");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(classify_http_error)? {
+        if chunk.len() > limit - bytes.len() {
+            return Err("response-too-large");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn decode_http_text(bytes: &[u8], content_type: Option<&str>) -> String {
+    let mime = content_type.and_then(|value| value.parse::<mime::Mime>().ok());
+    let encoding = mime
+        .as_ref()
+        .and_then(|value| value.get_param(mime::CHARSET))
+        .and_then(|charset| encoding_rs::Encoding::for_label(charset.as_str().as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode(bytes).0.into_owned()
 }
 
 const MAX_RADIO_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -202,6 +431,7 @@ pub async fn radio_request(
         status_code,
         headers,
         body,
+        bytes: None,
     })
 }
 
@@ -211,8 +441,6 @@ pub struct MediaProbePayload {
     pub status_code: u16,
     #[serde(rename = "contentType")]
     pub content_type: String,
-    #[serde(rename = "finalUrl")]
-    pub final_url: String,
 }
 
 /// 探测媒体地址是否可拉流：只读取响应头，不下载音频内容。
@@ -221,36 +449,21 @@ pub struct MediaProbePayload {
 pub async fn probe_media_url(
     url: String,
     headers: Option<HashMap<String, String>>,
-) -> Result<MediaProbePayload, String> {
-    let settings = network::read_settings();
-    let client = network::apply(
-        reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .timeout(std::time::Duration::from_secs(12)),
-        &settings,
-    )
-    .build()
-    .map_err(|e| e.to_string())?;
-
-    let mut req_builder = client
-        .get(&url)
-        .header(reqwest::header::RANGE, "bytes=0-2047");
-
-    if let Some(headers_map) = headers {
-        let mut header_map = HeaderMap::new();
-        for (k, v) in headers_map {
-            if let (Ok(name), Ok(val)) = (
-                HeaderName::from_bytes(k.as_bytes()),
-                HeaderValue::from_str(&v),
-            ) {
-                header_map.insert(name, val);
-            }
-        }
-        req_builder = req_builder.headers(header_map);
-    }
-
-    let resp = req_builder.send().await.map_err(|e| e.to_string())?;
+    timeout: Option<u64>,
+) -> Result<MediaProbePayload, &'static str> {
+    let url = parse_http_url(&url)?;
+    let mut headers = request_headers(headers);
+    headers.insert(
+        reqwest::header::RANGE,
+        HeaderValue::from_static("bytes=0-2047"),
+    );
+    let resp = cached_http_client(true)?
+        .get(url)
+        .headers(headers)
+        .timeout(request_timeout(timeout, 12_000, 12_000))
+        .send()
+        .await
+        .map_err(classify_http_error)?;
     let status_code = resp.status().as_u16();
     let content_type = resp
         .headers()
@@ -258,14 +471,11 @@ pub async fn probe_media_url(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let final_url = resp.url().to_string();
-
     // 只探测响应头：丢弃响应体，避免下载整段音频
     drop(resp);
 
     Ok(MediaProbePayload {
         status_code,
         content_type,
-        final_url,
     })
 }

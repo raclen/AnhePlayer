@@ -19,7 +19,7 @@ const WEBVIEW_BYPASS: &str = "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.1
 /// 仅支持 HTTP 代理（含 HTTPS 站点经 CONNECT 隧道）
 const PROXY_SCHEME: &str = "http";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxySettings {
     pub enabled: bool,
     pub host: String,

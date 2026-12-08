@@ -71,6 +71,8 @@ declare namespace IPlugin {
         platform: string;
         /** 洛雪平台代码（如 kg）；脚本自定义的 platform 显示名不一定等于此值。 */
         lxSourceKey?: string;
+        /** 脚本为这个平台声明的洛雪音质；未声明时兼容旧脚本。 */
+        lxQualities?: string[];
         /** 匹配的版本号 */
         appVersion?: string;
         /** 插件版本 */

@@ -3,7 +3,7 @@
         "jsx": "react-jsx",
         "target": "ES2021",
         "allowJs": true,
-        "module": "commonjs",
+        "module": "ESNext",
         "skipLibCheck": true,
         "esModuleInterop": true,
         "noImplicitAny": true,

@@ -1,7 +1,7 @@
 {
     "name": "anhe-player",
     "productName": "AnhePlayer",
-    "version": "1.0.67",
+    "version": "1.0.68",
     "description": "一个插件化的音乐播放器",
     "private": true,
     "scripts": {
@@ -65,6 +65,7 @@
         "@dnd-kit/sortable": "^10.0.0",
         "@dnd-kit/utilities": "^3.2.2",
         "blurhash": "^2.0.5",
+        "buffer": "^6.0.3",
         "compare-versions": "^6.1.1",
         "crypto-js": "^4.2.0",
         "dompurify": "^3.3.1",

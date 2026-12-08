@@ -1,12 +1,54 @@
 // 验证真实 Worker 模块的消息协议；用内存数据模拟 HTTP，不启动应用或修改曲库。
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { createRequire } = require('node:module');
+const path = require('node:path');
 const test = require('node:test');
+const { pathToFileURL } = require('node:url');
+const { runInThisContext } = require('node:vm');
 const ts = require('typescript');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+const src = path.resolve(__dirname, '../src');
 
-async function bootWorker(handler, source = 'kw') {
+function createLoader(stubs = {}) {
+    const modules = new Map();
+    function load(file) {
+        if (modules.has(file)) return modules.get(file).exports;
+        const module = { exports: {} };
+        modules.set(file, module);
+        const { outputText } = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+            compilerOptions: {
+                module: ts.ModuleKind.CommonJS,
+                target: ts.ScriptTarget.ES2022,
+                esModuleInterop: true,
+            },
+        });
+        // Node 测试不打包 Worker 资源；Vite 构建另行验证 import.meta.url 转换。
+        const js = outputText.replace(
+            /\bimport\.meta\.url\b/g,
+            JSON.stringify(pathToFileURL(file).href),
+        );
+        const nativeRequire = createRequire(file);
+        const resolveDependency = (name) => {
+            if (Object.hasOwn(stubs, name)) return stubs[name];
+            if (name.startsWith('@infra/') || name.startsWith('@common/')) {
+                return load(path.join(src, `${name.slice(1)}.ts`));
+            }
+            if (name.startsWith('.')) return load(path.resolve(path.dirname(file), `${name}.ts`));
+            return nativeRequire(name);
+        };
+        runInThisContext(`(function (module, exports, require) { ${js}\n})`, { filename: file })(
+            module,
+            module.exports,
+            resolveDependency,
+        );
+        return module.exports;
+    }
+    return (file) => load(path.resolve(src, `${file}.ts`));
+}
+
+async function bootWorker(handler, source = 'kw', options = {}) {
     const messages = [];
     let onMessage;
     globalThis.self = {
@@ -17,40 +59,33 @@ async function bootWorker(handler, source = 'kw') {
             if (name === 'message') onMessage = listener;
         },
     };
-    const modulePath = require.resolve('../src/infra/pluginManager/worker/lxWorker.ts');
-    delete require.cache[modulePath];
-    const oldLoader = require.extensions['.ts'];
-    require.extensions['.ts'] = (module, filename) => {
-        const { outputText } = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-            compilerOptions: {
-                module: ts.ModuleKind.CommonJS,
-                target: ts.ScriptTarget.ES2022,
-                esModuleInterop: true,
-            },
-        });
-        module._compile(outputText, filename);
-    };
     try {
-        // Worker 与 core 在测试里一起重载，避免不同用例共享旧的 self 或 HTTP 等待表。
-        delete require.cache[require.resolve('../src/infra/pluginManager/worker/lxSandboxCore.ts')];
-        require(modulePath);
+        createLoader()('infra/pluginManager/worker/lxWorker');
     } finally {
-        if (oldLoader) require.extensions['.ts'] = oldLoader;
-        else delete require.extensions['.ts'];
         delete globalThis.self;
     }
     const send = (data) => onMessage({ data });
+    const qualities = options.qualitys ? `, qualitys: ${JSON.stringify(options.qualitys)}` : '';
     send({
         type: 'init_plugin',
         id: 'init',
-        code: `globalThis.lx.on('request', ${handler});
-            lx.send('inited', { sources: { ${source}: { name: '测试', type: 'music', actions: ['musicUrl'] } } });`,
+        code: `const { on } = globalThis.lx;
+            ${options.beforeInit ?? ''}
+            on('request', ${handler});
+            lx.send('inited', { sources: { ${source}: { name: '测试', type: 'music', actions: ['musicUrl']${qualities} } } });`,
     });
     await flush();
     const init = messages.find((message) => message.id === 'init');
     assert.equal(init.type, 'init_success');
-    const invoke = (id, method, args) =>
-        send({ type: 'call_method', id, method, platform: init.delegates[0].platform, args });
+    const invoke = (id, method, args, timeoutMs) =>
+        send({
+            type: 'call_method',
+            id,
+            method,
+            platform: init.delegates[0].platform,
+            args,
+            timeoutMs,
+        });
     const respondTo = (req, status, data, error = null) =>
         send({
             type: 'host_response',
@@ -59,8 +94,11 @@ async function bootWorker(handler, source = 'kw') {
             error,
         });
     return {
+        delegate: init.delegates[0],
         invoke,
         respondTo,
+        cancel: (id) => send({ type: 'cancel_call', id }),
+        messages,
         requests: () => messages.filter((message) => message.type === 'host_request'),
         call(id) {
             invoke(id, 'getMediaSource', [{ id, title: '测试', platform: '测试' }, 'low']);
@@ -73,7 +111,9 @@ async function bootWorker(handler, source = 'kw') {
             respondTo(req, status, data, error);
         },
         replies(id) {
-            return messages.filter((message) => message.id === id);
+            return messages.filter(
+                (message) => message.id === id && /^call_(?:success|error)$/.test(message.type),
+            );
         },
     };
 }
@@ -99,11 +139,16 @@ test('HTTP 回调异常只失败所属歌曲，正常并发响应与脚本自行
     await flush();
 
     assert.deepEqual(worker.replies('bad'), [
-        { type: 'call_error', id: 'bad', error: '洛雪音源回调失败' },
+        {
+            type: 'call_error',
+            id: 'bad',
+            error: 'http-status',
+            failure: { code: 'http-status', status: 500, content: 'text' },
+        },
     ]);
     assert.equal(worker.replies('parallel')[0].result.url, 'https://fixture.invalid/ok');
     assert.equal(worker.replies('text')[0].result.url, 'https://fixture.invalid/from-text');
-    assert.equal(worker.replies('network')[0].error, '脚本处理网络错误');
+    assert.deepEqual(worker.replies('network')[0].failure, { code: 'network' });
     worker.call('bad');
     await flush();
     worker.respond('bad', 200, { url: 'https://fixture.invalid/retry' });
@@ -124,19 +169,27 @@ test('HTTP 回调返回的 Promise 拒绝和定时器异常都不丢失请求归
     await new Promise((resolve) => setTimeout(resolve, 30));
     for (const id of ['async', 'timer']) {
         assert.deepEqual(worker.replies(id), [
-            { type: 'call_error', id, error: '洛雪音源回调失败' },
+            {
+                type: 'call_error',
+                id,
+                error: '洛雪音源回调失败',
+                failure: { code: 'script-callback' },
+            },
         ]);
     }
 });
 
 test('网易云自定义音源把歌曲 ID 和音质传给脚本，不走内置官方外链', async () => {
-    const worker = await bootWorker(`({ source, action, info }) => new Promise((resolve, reject) => {
+    const worker = await bootWorker(
+        `({ source, action, info }) => new Promise((resolve, reject) => {
         if (source !== 'wy' || action !== 'musicUrl') return reject(new Error('意外的取流请求'));
         lx.request('https://fixture.invalid/resolve', {
             method: 'POST',
             body: { id: info.musicInfo.songmid, quality: info.type },
         }, (error, response) => error ? reject(error) : resolve(response.body.url));
-    })`, 'wy');
+    })`,
+        'wy',
+    );
     worker.invoke('play', 'getMediaSource', [{ id: '123', platform: '测试' }, 'standard']);
     await flush();
     const [request] = worker.requests();
@@ -146,21 +199,37 @@ test('网易云自定义音源把歌曲 ID 和音质传给脚本，不走内置�
     assert.deepEqual(request.payload.body, { id: '123', quality: '320k' });
     worker.respondTo(request, 200, { url: 'https://fixture.invalid/audio.mp3' });
     await flush();
-    assert.deepEqual(worker.replies('play'), [{
-        type: 'call_success', id: 'play', result: { url: 'https://fixture.invalid/audio.mp3', quality: 'standard' },
-    }]);
+    assert.deepEqual(worker.replies('play'), [
+        {
+            type: 'call_success',
+            id: 'play',
+            result: { url: 'https://fixture.invalid/audio.mp3', quality: 'standard' },
+        },
+    ]);
 });
 
 test('网易云自定义音源无结果或失败时，不把官方外链当成成功结果', async () => {
-    const worker = await bootWorker(`({ info }) => {
+    const worker = await bootWorker(
+        `({ info }) => {
         if (info.musicInfo.songmid === '123') return null;
         throw new Error('音源解析失败');
-    }`, 'wy');
+    }`,
+        'wy',
+    );
     worker.invoke('empty', 'getMediaSource', [{ id: '123', platform: '测试' }, 'low']);
     worker.invoke('error', 'getMediaSource', [{ id: '456', platform: '测试' }, 'low']);
     await flush();
-    assert.deepEqual(worker.replies('empty'), [{ type: 'call_success', id: 'empty', result: null }]);
-    assert.deepEqual(worker.replies('error'), [{ type: 'call_error', id: 'error', error: '音源解析失败' }]);
+    assert.deepEqual(worker.replies('empty'), [
+        { type: 'call_success', id: 'empty', result: null },
+    ]);
+    assert.deepEqual(worker.replies('error'), [
+        {
+            type: 'call_error',
+            id: 'error',
+            error: 'script-error',
+            failure: { code: 'script-error' },
+        },
+    ]);
 });
 
 const qqSheetId = 12345678901;
@@ -212,6 +281,7 @@ test('QQ 分享链接读取所有分页，按原始条数翻页并保留洛雪�
     worker.respondTo(first, 200, qqPage([song, song], 3, 1));
     await flush();
     const [, last] = worker.requests();
+    assert.equal(last.id, 'sheet');
     assert.equal(last.payload.body.req.param.song_begin, 2);
     worker.respondTo(last, 200, qqPage([{ id: 22, mid: 'track-B', title: '歌曲 B' }], 3, 0));
     await flush();
@@ -248,7 +318,7 @@ test('QQ 导入区分有效空歌单和接口错误，不返回不完整歌单',
     worker.invoke('bad-body', 'importMusicSheet', [String(qqSheetId)]);
     worker.respondTo(worker.requests().at(-1), 200, { code: 0 });
     worker.invoke('timeout', 'importMusicSheet', [String(qqSheetId)]);
-    worker.respondTo(worker.requests().at(-1), 0, null, 'Host request timed out');
+    worker.respondTo(worker.requests().at(-1), 0, null, { code: 'timeout' });
     worker.invoke('incomplete', 'importMusicSheet', [String(qqSheetId)]);
     worker.respondTo(
         worker.requests().at(-1),
@@ -271,4 +341,418 @@ test('QQ 导入区分有效空歌单和接口错误，不返回不完整歌单',
         assert.equal(reply.type, 'call_error');
         assert.match(reply.error, message);
     }
+});
+
+test('QQ 搜索保留独立的歌曲 MID 和文件 MID，不把错误页当作空结果', async () => {
+    const worker = await bootWorker(
+        `({ info: { musicInfo } }) => {
+        if (musicInfo.songmid !== 'song-mid' || musicInfo.strMediaMid !== 'file-mid' || musicInfo.songId !== 123) {
+            throw new Error('QQ 搜索字段映射不正确');
+        }
+        return 'https://fixture.invalid/audio';
+    }`,
+        'tx',
+    );
+    worker.invoke('search', 'search', ['测试', 1, 'music']);
+    worker.respondTo(worker.requests()[0], 200, {
+        code: 0,
+        data: { song: { list: [{ mid: 'song-mid', id: 123, file: { media_mid: 'file-mid' } }] } },
+    });
+    await flush();
+    const [musicItem] = worker.replies('search')[0].result.data;
+    assert.equal(musicItem.id, 'song-mid');
+    worker.invoke('play', 'getMediaSource', [musicItem, 'standard']);
+    worker.invoke('broken', 'search', ['测试', 1, 'music']);
+    worker.respondTo(worker.requests().at(-1), 200, '<html>模拟错误页</html>');
+    await flush();
+    assert.equal(worker.replies('play')[0].result.url, 'https://fixture.invalid/audio');
+    assert.deepEqual(worker.replies('broken')[0].failure, {
+        code: 'invalid-response',
+        status: 200,
+        content: 'html',
+    });
+});
+
+test('酷我小写 GET 被标准化，错误页只保留 HTTP 状态和内容类别', async () => {
+    const worker = await bootWorker(`() => new Promise((resolve) => {
+        lx.request('https://fixture.invalid/kw', { method: 'get', timeout: 6000 }, (_err, resp) => {
+            resolve(JSON.parse(resp.body).url);
+        });
+    })`);
+    worker.call('kw');
+    await flush();
+    const [request] = worker.requests();
+    assert.equal(request.payload.method, 'GET');
+    assert.equal(request.payload.timeout, 6000);
+    worker.respondTo(request, 400, '<html>不应记录的响应正文</html>');
+    await flush();
+    assert.deepEqual(worker.replies('kw')[0].failure, {
+        code: 'http-status',
+        status: 400,
+        content: 'html',
+    });
+    assert.doesNotMatch(JSON.stringify(worker.replies('kw')), /响应正文/);
+});
+
+test('酷狗按脚本声明选择音质，桌面适配器不会强制请求 128k', async () => {
+    const worker = await bootWorker(
+        `({ info }) => {
+        if (info.type !== '320k') throw new Error('不应请求未声明的音质');
+        return 'https://fixture.invalid/cd?signature=%2f';
+    }`,
+        'kg',
+        { qualitys: ['320k', 'unknown'] },
+    );
+    assert.deepEqual(worker.delegate.lxQualities, ['320k']);
+    const { getMediaSourceAdapter } = createLoader()(
+        'infra/pluginManager/main/getMediaSourceAdapter',
+    );
+    const attempts = [];
+    const result = await getMediaSourceAdapter(
+        {
+            hash: 'test',
+            musicItem: { id: 'fixture-hash' },
+            quality: 'low',
+            qualityOrder: ['low', 'standard', 'high'],
+            qualityFallbackOrder: 'higher',
+            lxQualities: worker.delegate.lxQualities,
+        },
+        async ({ method, args, timeoutMs }) => {
+            attempts.push(args[1]);
+            assert.ok(timeoutMs > 0 && timeoutMs <= 20_000);
+            worker.invoke('kg', method, args, timeoutMs);
+            await flush();
+            return worker.replies('kg')[0].result;
+        },
+    );
+    assert.deepEqual(attempts, ['standard']);
+    assert.deepEqual(result, {
+        url: 'https://fixture.invalid/cd?signature=%2f',
+        quality: 'standard',
+    });
+});
+
+test('取流区分不可重试的错误和可重试的服务故障，并限制总等待', async () => {
+    const load = createLoader();
+    const { getMediaSourceAdapter } = load('infra/pluginManager/main/getMediaSourceAdapter');
+    const { LxRuntimeError } = load('infra/pluginManager/common/lxRuntime');
+    const details = [];
+    const params = {
+        hash: 'test',
+        musicItem: { id: 'fixture' },
+        quality: 'standard',
+        qualityOrder: ['low', 'standard'],
+        qualityFallbackOrder: 'lower',
+        onFailure: (failure) => details.push(failure),
+    };
+    const attempts = [];
+    assert.equal(
+        await getMediaSourceAdapter(params, async ({ args }) => {
+            attempts.push(args[1]);
+            if (args[1] === 'standard')
+                throw new LxRuntimeError({ code: 'http-status', status: 400 });
+            return null;
+        }),
+        null,
+    );
+    assert.deepEqual(attempts, ['standard', 'low']);
+    assert.deepEqual(details.pop(), {
+        code: 'http-status',
+        status: 400,
+        attempts: 2,
+        failureQuality: 'standard',
+    });
+
+    attempts.length = 0;
+    await getMediaSourceAdapter({ ...params, lxQualities: ['320k'] }, async ({ args }) => {
+        attempts.push(args[1]);
+        throw new LxRuntimeError({ code: 'http-status', status: 503 });
+    });
+    assert.deepEqual(attempts, ['standard', 'standard']);
+
+    attempts.length = 0;
+    assert.equal(
+        await getMediaSourceAdapter(
+            { ...params, budgetMs: 30, lxQualities: ['320k'] },
+            ({ args, timeoutMs }) => {
+                attempts.push(args[1]);
+                assert.ok(timeoutMs > 0 && timeoutMs <= 30);
+                return new Promise(() => {});
+            },
+        ),
+        null,
+    );
+    assert.deepEqual(attempts, ['standard']);
+    assert.equal(details.at(-1).code, 'timeout');
+    assert.equal(details.at(-1).attempts, 1);
+});
+
+test('取消调用时取消对应 HTTP，不消费迟到的响应，也不影响并发调用', async () => {
+    const worker = await bootWorker(`({ info }) => new Promise((resolve, reject) => {
+        lx.request('https://fixture.invalid/' + info.musicInfo.songmid, {},
+            (err, resp) => err ? reject(err) : resolve(resp.body.url));
+    })`);
+    worker.call('stop');
+    worker.call('keep');
+    await flush();
+    const [stop, keep] = worker.requests();
+    worker.cancel('stop');
+    worker.respondTo(stop, 200, { url: 'https://fixture.invalid/stale' });
+    worker.respondTo(keep, 200, { url: 'https://fixture.invalid/live' });
+    await flush();
+    assert.deepEqual(
+        worker.messages.filter((m) => m.type === 'cancel_host_request'),
+        [{ type: 'cancel_host_request', reqId: stop.reqId }],
+    );
+    assert.deepEqual(worker.replies('stop'), []);
+    assert.equal(worker.replies('keep')[0].result.url, 'https://fixture.invalid/live');
+});
+
+test('Worker 宿主不回退 WebView fetch，销毁后取消原生请求且忽略迟到回复', async (t) => {
+    const ipc = [];
+    let worker;
+    let resolveLate;
+    const originalWorker = globalThis.Worker;
+    const originalWindow = globalThis.window;
+    t.after(() => {
+        if (originalWorker) globalThis.Worker = originalWorker;
+        else delete globalThis.Worker;
+        if (originalWindow) globalThis.window = originalWindow;
+        else delete globalThis.window;
+    });
+    globalThis.window = {
+        __TAURI_INTERNALS__: {
+            invoke(command, params) {
+                ipc.push({ command, params });
+                if (command === 'cancel_http_request') return Promise.resolve();
+                if (params.url.endsWith('/fail')) return Promise.reject('tls');
+                return new Promise((resolve) => {
+                    resolveLate = resolve;
+                });
+            },
+        },
+    };
+    globalThis.Worker = class {
+        constructor() {
+            worker = this;
+        }
+        sent = [];
+        addEventListener(name, listener) {
+            if (name === 'message') this.receive = (data) => listener({ data });
+        }
+        postMessage(data) {
+            this.sent.push(data);
+        }
+        terminate() {
+            this.stopped = true;
+        }
+    };
+    const fallback = t.mock.method(globalThis, 'fetch', () => {
+        throw new Error('意外使用 WebView fetch');
+    });
+    const { LxPluginHost } = createLoader()('infra/pluginManager/worker/lxPluginHost');
+    const host = new LxPluginHost();
+    t.after(() => host.terminate());
+    const first = host.callMethod('测试', 'getMediaSource', [], 5000);
+    const [{ id }] = worker.sent;
+    worker.receive({
+        type: 'host_request',
+        id,
+        reqId: 'req_1',
+        payload: {
+            url: 'https://fixture.invalid/fail',
+            method: 'get',
+            timeout: 4700,
+        },
+    });
+    await flush();
+    assert.deepEqual(worker.sent.at(-1), {
+        type: 'host_response',
+        reqId: 'req_1',
+        error: { code: 'tls' },
+    });
+    assert.equal(ipc[0].params.options.method, 'GET');
+    assert.equal(ipc[0].params.options.timeout, 4700);
+    assert.equal(fallback.mock.callCount(), 0);
+
+    worker.receive({
+        type: 'host_request',
+        id,
+        reqId: 'req_2',
+        payload: {
+            url: 'https://fixture.invalid/slow',
+            method: 'GET',
+            timeout: 15_000,
+        },
+    });
+    assert.ok(ipc[1].params.options.timeout > 0 && ipc[1].params.options.timeout <= 5000);
+    host.terminate();
+    await assert.rejects(first, { message: 'worker-stopped' });
+    assert.equal(worker.stopped, true);
+    assert.deepEqual(ipc.at(-1), {
+        command: 'cancel_http_request',
+        params: { requestId: ipc[1].params.requestId },
+    });
+    resolveLate({ statusCode: 200, body: '{}' });
+    await flush();
+    assert.ok(!worker.sent.some((message) => message.reqId === 'req_2'));
+});
+
+test('Buffer 支持字节操作，脚本控制台只回传分类，更新说明只发送一次', async () => {
+    const worker = await bootWorker(
+        `() => {
+        const b = Buffer.concat([Buffer.alloc(1, 97), Buffer.from('62', 'hex')]);
+        const hex = globalThis.lx.utils.buffer.bufToString(b, 'hex');
+        console.warn('HTTP 503，模拟敏感正文');
+        return 'https://fixture.invalid/' + hex;
+    }`,
+        'tx',
+        {
+            beforeInit: `
+        lx.send('updateAlert', { log: '版本说明', updateUrl: 'https://fixture.invalid/update.js' });
+        lx.send('updateAlert', { log: '重复说明' });
+    `,
+        },
+    );
+    assert.equal(worker.delegate.srcUrl, 'https://fixture.invalid/update.js');
+    assert.deepEqual(
+        worker.messages.filter((m) => m.type === 'update_alert').map((m) => m.notice),
+        [{ log: '版本说明', updateUrl: 'https://fixture.invalid/update.js' }],
+    );
+    worker.call('buf');
+    await flush();
+    assert.equal(worker.replies('buf')[0].result.url, 'https://fixture.invalid/6162');
+    assert.deepEqual(
+        worker.messages.find((m) => m.type === 'script_console'),
+        {
+            type: 'script_console',
+            id: 'buf',
+            level: 'warn',
+            failure: { code: 'http-status', status: 503 },
+        },
+    );
+    assert.doesNotMatch(JSON.stringify(worker.messages), /模拟敏感正文/);
+});
+
+test('跨平台换源使用匹配到的目标 ID，拒绝同名异歌和伴奏版本', async () => {
+    const load = createLoader();
+    const { findMatchingMusicOnPlugin } = load(
+        'infra/tauriBridge/bridges/pluginManager/trackMatcher',
+    );
+    const { canReuseMusicId } = load('infra/pluginManager/common/mediaUtil');
+    const original = { platform: '企鹅', lxSourceKey: 'tx' };
+    const target = {
+        hash: 'kg-hash',
+        platform: '酷狗',
+        lxSourceKey: 'kg',
+        supportedMethod: ['search'],
+    };
+    const source = { id: 'qq-mid', platform: 'tx', title: '同名', artist: '甲乐队', duration: 200 };
+    const invalid = [
+        { id: 'wrong', title: '同名', artist: '乙乐队', duration: 200 },
+        { id: 'karaoke', title: '同名（伴奏）', artist: '甲乐队', duration: 200 },
+    ];
+    assert.equal(canReuseMusicId(source.platform, target, original), false);
+    assert.equal(
+        canReuseMusicId(source.platform, { ...original, platform: 'QQ音乐' }, original),
+        true,
+    );
+    assert.equal(
+        await findMatchingMusicOnPlugin(source, target, 200, async () => ({ data: invalid })),
+        null,
+    );
+    const match = await findMatchingMusicOnPlugin(source, target, 200, async (params) => {
+        assert.deepEqual(params, {
+            hash: 'kg-hash',
+            method: 'search',
+            args: ['同名 甲乐队', 1, 'music'],
+            timeoutMs: 200,
+        });
+        return {
+            data: [...invalid, { id: 'kg-id', title: '同名', artist: '甲乐队', duration: 201 }],
+        };
+    });
+    assert.equal(match.id, 'kg-id');
+    assert.equal(match.platform, target.platform);
+});
+
+test('同名重装关闭旧 Worker，自动更新写盘失败只关闭候选 Worker', async (t) => {
+    const scripted = [];
+    const files = new Map();
+    let rejectWrite = false;
+    const originalWindow = globalThis.window;
+    const originalActive = globalThis.__anheActiveSourceHash;
+    t.after(() => {
+        if (originalWindow) globalThis.window = originalWindow;
+        else delete globalThis.window;
+        if (originalActive === undefined) delete globalThis.__anheActiveSourceHash;
+        else globalThis.__anheActiveSourceHash = originalActive;
+    });
+    globalThis.window = {
+        __TAURI_INTERNALS__: {
+            async invoke(cmd, args) {
+                if (cmd === 'global_context_get') return { appPath: { userData: '/test-only' } };
+                if (cmd === 'fs_read_dir') return [];
+                if (cmd === 'fs_read_file') return null;
+                if (cmd === 'fs_mkdir') return;
+                if (cmd === 'fs_write_file') {
+                    if (rejectWrite && args.path.endsWith('.js')) throw new Error('模拟写盘失败');
+                    files.set(args.path, args.content);
+                    return;
+                }
+                if (cmd === 'fs_remove') {
+                    files.delete(args.path);
+                    return;
+                }
+                if (cmd === 'http_request') return { statusCode: 200, body: '2.0.0' };
+                throw new Error('未预期的原生命令');
+            },
+        },
+    };
+    class FakeHost {
+        constructor() {
+            scripted.push(this);
+        }
+        async initialize(code) {
+            return [
+                {
+                    platform: 'QQ',
+                    lxSourceKey: 'tx',
+                    supportedMethod: ['getMediaSource'],
+                    version: code.split(' ')[0],
+                    srcUrl: 'https://fixture.invalid/update.js',
+                },
+            ];
+        }
+        takeUpdateAlert() {}
+        terminate() {
+            this.terminated = true;
+        }
+    }
+    const load = createLoader({
+        '@infra/pluginManager/worker/lxPluginHost': { LxPluginHost: FakeHost },
+        '@infra/pluginManager/common/lxSourceNameResolver': {
+            resolveLxSourceName: () => '测试音源',
+        },
+        './pluginManager/localPlugin': {
+            default: { platform: 'local' },
+            __esModule: true,
+            configureLocalPluginDeps() {},
+        },
+        './pluginManager/lyricAdapter': {},
+    });
+    load('infra/tauriBridge/bridges/pluginManagerBridge').registerTauriPluginManagerBridge();
+    const bridge = window['@infra/plugin-manager'];
+    assert.equal((await bridge.installPluginFromCode('1.0.0 old')).success, true);
+    assert.equal((await bridge.installPluginFromCode('1.0.0 new')).success, true);
+    assert.equal(scripted[0].terminated, true);
+    assert.equal(scripted[1].terminated, undefined);
+    assert.equal([...files.keys()].filter((p) => p.endsWith('.js')).length, 1);
+    const [current] = (await bridge.getAllPlugins()).filter((p) => p.lxSourceKey === 'tx');
+    rejectWrite = true;
+    t.mock.method(console, 'error', () => {});
+    assert.equal((await bridge.updatePlugin(current.hash)).success, false);
+    assert.equal(scripted[2].terminated, true);
+    assert.equal(scripted[1].terminated, undefined);
+    assert.ok((await bridge.getAllPlugins()).some((p) => p.hash === current.hash));
 });

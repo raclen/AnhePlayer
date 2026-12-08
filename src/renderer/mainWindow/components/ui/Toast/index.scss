@@ -106,6 +106,8 @@
     font-size: var(--text-caption-size);
     line-height: 1.5;
     color: var(--color-text-muted);
+    overflow-wrap: anywhere;
+    white-space: pre-line;
 }
 
 // ── Action ───────────────────────────────────────────────────

@@ -1,130 +1,266 @@
-/**
- * 洛雪插件 Worker 宿主（主线程侧）
- *
- * 职责：
- * - 创建工作线程并维护消息协议
- * - 转发 Worker 的 HTTP 请求：优先 Tauri http_request（穿透 CORS），失败回退 fetch
- * - 初始化插件代码，暴露按 platform 的方法调用
- */
-// @ts-nocheck —— Vite 专属模块（Worker + import.meta.url），commonjs 模式的 tsconfig 无法正确检查；类型安全由 Vite 构建与 ESLint 保障
+/** 管理每份洛雪脚本的 Worker；所有 lx.request 只走应用原生 HTTP 策略。 */
 import { tauriInvoke } from '@infra/tauriBridge/ipc';
+import {
+    boundedTimeout,
+    describeLxFailure,
+    LX_HTTP_MAX_MS,
+    LX_HTTP_TIMEOUT_MS,
+    LX_MEDIA_ATTEMPT_MS,
+    LxRuntimeError,
+    normalizeLxMethod,
+    readLxBuiltinMessage,
+    readLxFailure,
+    readLxUpdateAlert,
+    type LxFailure,
+    type LxUpdateAlert,
+} from '../common/lxRuntime';
 
 interface IHostRequestPayload {
     method: string;
     url: string;
     headers?: Record<string, string>;
-    body?: any;
+    body?: unknown;
     responseType?: string;
+    timeout?: number;
+    form?: Record<string, unknown>;
+    formData?: Record<string, unknown>;
+    binary?: number[];
 }
 
 interface IWorkerMessage {
     type: string;
     id?: string;
     reqId?: string;
-    delegates?: any[];
+    delegates?: IPlugin.IPluginDelegate[];
     result?: any;
     error?: string;
     payload?: IHostRequestPayload;
+    failure?: unknown;
+    notice?: unknown;
+    level?: unknown;
 }
 
-export class LxPluginHost {
-    private worker: Worker;
-    private waiters = new Map<
-        string,
-        { resolve: (value: IWorkerMessage) => void; reject: (error: Error) => void }
-    >();
-    private seq = 0;
+interface IWaiter {
+    timer: ReturnType<typeof setTimeout>;
+    deadline: number;
+    allowBuiltinMessage: boolean;
+    resolve: (response: IWorkerMessage) => void;
+    reject: (error: LxRuntimeError) => void;
+}
 
+export interface LxWorkerDiagnostic {
+    event: 'http-failed' | 'script-console' | 'callback-failed' | 'worker-error';
+    level: 'debug' | 'info' | 'warn' | 'error';
+    failure?: LxFailure;
+}
+
+interface LxHostHooks {
+    onDiagnostic?: (entry: LxWorkerDiagnostic) => void;
+    onUpdateAlert?: () => void;
+}
+
+let hostSequence = 0;
+
+export class LxPluginHost {
+    private readonly worker: Worker;
+    private readonly hostId = `lx_${++hostSequence}`;
+    private readonly waiters = new Map<string, IWaiter>();
+    private readonly requests = new Map<string, { nativeId: string; callId?: string }>();
+    private seq = 0;
+    private stopped = false;
+    private diagnosticWindow = 0;
+    private diagnosticCount = 0;
+    private updateDelivered = false;
+    public updateAlert?: LxUpdateAlert;
     public delegates: IPlugin.IPluginDelegate[] = [];
 
-    constructor() {
+    constructor(private readonly hooks: LxHostHooks = {}) {
         this.worker = new Worker(new URL('./lxWorker.ts', import.meta.url), { type: 'module' });
         this.worker.addEventListener('message', (event: MessageEvent) => this.onMessage(event));
-        this.worker.addEventListener('error', (event: ErrorEvent) => {
-            console.error('[LxPluginHost] Worker error:', event.message);
+        this.worker.addEventListener('error', (event) => {
+            event.preventDefault();
+            this.diagnose({
+                event: 'worker-error',
+                level: 'error',
+                failure: { code: 'worker-unavailable' },
+            });
+            this.terminate('worker-unavailable');
         });
     }
 
-    private onMessage(event: MessageEvent): void {
-        const data = (event.data || {}) as IWorkerMessage;
+    public takeUpdateAlert(): LxUpdateAlert | undefined {
+        if (this.updateDelivered || !this.updateAlert) return;
+        this.updateDelivered = true;
+        return this.updateAlert;
+    }
 
-        if (data.type === 'host_request' && data.reqId) {
-            void this.forwardHttp(data.payload as IHostRequestPayload, data.reqId);
+    private diagnose(entry: LxWorkerDiagnostic): void {
+        const now = performance.now();
+        if (now - this.diagnosticWindow >= 60_000) {
+            this.diagnosticWindow = now;
+            this.diagnosticCount = 0;
+        }
+        if (this.diagnosticCount++ >= 48) return;
+        try {
+            this.hooks.onDiagnostic?.(entry);
+        } catch {
+            // 日志不能影响 Worker 调用与清理。
+        }
+    }
+
+    private onMessage(event: MessageEvent): void {
+        if (this.stopped) return;
+        const data = (event.data ?? {}) as IWorkerMessage;
+        if (
+            data.type === 'host_request' &&
+            typeof data.reqId === 'string' &&
+            /^req_\d{1,16}$/.test(data.reqId)
+        ) {
+            void this.forwardHttp(data.payload, data.reqId, data.id);
+            return;
+        }
+        if (data.type === 'cancel_host_request' && data.reqId) {
+            this.cancelHttp(data.reqId);
+            return;
+        }
+        if (
+            data.type === 'http_diagnostic' ||
+            data.type === 'callback_diagnostic' ||
+            data.type === 'script_console'
+        ) {
+            const failure = readLxFailure(data.failure);
+            if (data.type === 'script_console') {
+                const level =
+                    data.level === 'debug' || data.level === 'warn' || data.level === 'error'
+                        ? data.level
+                        : 'info';
+                this.diagnose({ event: 'script-console', level, failure });
+            } else if (data.type === 'callback_diagnostic') {
+                this.diagnose({
+                    event: 'callback-failed',
+                    level: 'warn',
+                    failure: { code: 'script-callback' },
+                });
+            } else if (failure) {
+                this.diagnose({ event: 'http-failed', level: 'warn', failure });
+            }
+            return;
+        }
+        if (data.type === 'update_alert') {
+            if (!this.updateAlert) {
+                this.updateAlert = readLxUpdateAlert(data.notice);
+                if (this.updateAlert) this.hooks.onUpdateAlert?.();
+            }
             return;
         }
 
-        if (!data.id) return;
+        if (
+            !data.id ||
+            !['init_error', 'init_success', 'call_error', 'call_success'].includes(data.type)
+        )
+            return;
         const waiter = this.waiters.get(data.id);
         if (!waiter) return;
         this.waiters.delete(data.id);
+        clearTimeout(waiter.timer);
+        this.cancelHttpForCall(data.id);
         if (data.type === 'init_error' || data.type === 'call_error') {
-            waiter.reject(new Error(data.error || 'Worker operation failed'));
+            // 只传播结构化故障。现有搜索/歌单提示来自应用自己的适配器。
+            const safeMessage = waiter.allowBuiltinMessage
+                ? readLxBuiltinMessage(data.error)
+                : undefined;
+            waiter.reject(
+                new LxRuntimeError(
+                    readLxFailure(data.failure) ?? { code: 'script-error' },
+                    safeMessage,
+                ),
+            );
         } else {
             waiter.resolve(data);
         }
     }
 
-    /** 转发 HTTP 请求：优先 Tauri http_request，失败回退原生 fetch */
-    private async forwardHttp(payload: IHostRequestPayload, reqId: string): Promise<void> {
+    private async forwardHttp(
+        payload: IHostRequestPayload | undefined,
+        reqId: string,
+        callId?: string,
+    ): Promise<void> {
+        if (this.requests.has(reqId)) return;
+        const waiter = callId ? this.waiters.get(callId) : undefined;
+        const remaining = waiter
+            ? Math.min(LX_HTTP_MAX_MS, Math.floor(waiter.deadline - performance.now()))
+            : LX_HTTP_MAX_MS;
+        const sendFailure = (failure: LxFailure) => {
+            if (!this.stopped)
+                this.worker.postMessage({ type: 'host_response', reqId, error: failure });
+        };
+        if (callId && !waiter) {
+            sendFailure({ code: 'cancelled' });
+            return;
+        }
+        if (remaining <= 0) {
+            sendFailure({ code: 'timeout' });
+            return;
+        }
+        if (!payload || typeof payload.url !== 'string') {
+            sendFailure({ code: 'invalid-request' });
+            return;
+        }
+        if (this.requests.size >= 32) {
+            sendFailure({ code: 'request-limit' });
+            return;
+        }
+        if (!(window as any).__TAURI_INTERNALS__) {
+            sendFailure({ code: 'worker-unavailable' });
+            return;
+        }
+
+        const nativeId = `${this.hostId}_${reqId}`;
+        this.requests.set(reqId, { nativeId, callId });
         try {
+            const { url, ...options } = payload;
             const res = await tauriInvoke<{
                 statusCode: number;
                 headers: Record<string, string>;
                 body: string;
-            }>('http_request', {
-                url: payload.url,
+                bytes?: number[];
+            } | null>('http_request', {
+                url,
+                requestId: nativeId,
                 options: {
-                    method: payload.method,
-                    headers: payload.headers,
-                    body: payload.body,
+                    ...options,
+                    method: normalizeLxMethod(options.method),
+                    timeout: boundedTimeout(
+                        options.timeout,
+                        Math.min(remaining, LX_HTTP_TIMEOUT_MS),
+                        remaining,
+                    ),
                 },
             });
-            const bodyText = typeof res?.body === 'string' ? res.body : '';
+            if (!this.requests.has(reqId) || this.stopped) return;
+            if (!res || !Number.isInteger(res.statusCode)) {
+                sendFailure({ code: 'invalid-response' });
+                return;
+            }
             this.worker.postMessage({
                 type: 'host_response',
                 reqId,
                 result: {
-                    status: res?.statusCode ?? 0,
-                    headers: res?.headers ?? {},
-                    data: this.parseBody(bodyText, payload.responseType),
+                    status: res.statusCode,
+                    headers: res.headers ?? {},
+                    data: Array.isArray(res.bytes)
+                        ? Uint8Array.from(res.bytes)
+                        : this.parseBody(res.body, payload.responseType),
                 },
-                error: null,
             });
-        } catch {
-            try {
-                const resp = await fetch(payload.url, {
-                    method: payload.method,
-                    headers: payload.headers,
-                    body:
-                        payload.body === undefined || payload.body === null
-                            ? undefined
-                            : typeof payload.body === 'string'
-                              ? payload.body
-                              : JSON.stringify(payload.body),
-                });
-                const text = await resp.text();
-                this.worker.postMessage({
-                    type: 'host_response',
-                    reqId,
-                    result: {
-                        status: resp.status,
-                        headers: Object.fromEntries(resp.headers.entries()),
-                        data: this.parseBody(text, payload.responseType),
-                    },
-                    error: null,
-                });
-            } catch (err2: any) {
-                this.worker.postMessage({
-                    type: 'host_response',
-                    reqId,
-                    result: null,
-                    error: String(err2?.message || err2),
-                });
-            }
+        } catch (error) {
+            if (this.requests.has(reqId)) sendFailure(describeLxFailure(error, 'network'));
+        } finally {
+            this.requests.delete(reqId);
         }
     }
 
-    private parseBody(text: string, responseType?: string): any {
+    private parseBody(text: string, responseType?: string): unknown {
         if (responseType === 'text') return text;
         try {
             return JSON.parse(text);
@@ -133,47 +269,89 @@ export class LxPluginHost {
         }
     }
 
-    /** 在 Worker 中初始化插件代码，返回各音源 delegate（hash 由调用方补齐） */
-    public async initialize(code: string, timeoutMs = 20000): Promise<IPlugin.IPluginDelegate[]> {
+    private cancelHttp(reqId: string): void {
+        const request = this.requests.get(reqId);
+        if (!request) return;
+        this.requests.delete(reqId);
+        void tauriInvoke('cancel_http_request', { requestId: request.nativeId }).catch(() => {});
+    }
+
+    private cancelHttpForCall(callId: string): void {
+        for (const [reqId, request] of this.requests) {
+            if (request.callId === callId) this.cancelHttp(reqId);
+        }
+    }
+
+    public async initialize(code: string): Promise<IPlugin.IPluginDelegate[]> {
         const id = `init_${++this.seq}`;
-        const response = await this.request(id, timeoutMs, () => {
-            this.worker.postMessage({ type: 'init_plugin', id, code });
-        });
-        this.delegates = (response.delegates ?? []) as IPlugin.IPluginDelegate[];
+        const response = await this.request({ type: 'init_plugin', id, code }, 20_000);
+        this.delegates = response.delegates ?? [];
         return this.delegates;
     }
 
-    /** 调用插件音源的指定方法（args 已由调用方按 normalizer 清洗） */
-    public async callMethod(platform: string, method: string, args: any[]): Promise<any> {
+    public async callMethod(
+        platform: string,
+        method: string,
+        args: any[],
+        timeoutMs?: number,
+    ): Promise<any> {
         const id = `call_${++this.seq}`;
-        const response = await this.request(id, 120000, () => {
-            this.worker.postMessage({ type: 'call_method', id, platform, method, args });
-        });
+        // 汽水搜索的鉴权和分页歌单要发多次请求；不要把取流的等待上限套到这些目录功能上。
+        const longOperation =
+            (method === 'search' &&
+                this.delegates.some((d) => d.platform === platform && d.lxSourceKey === 'qs')) ||
+            method === 'importMusicSheet' ||
+            method === 'getMusicSheetInfo';
+        const cap =
+            method === 'getMediaSource' ? LX_MEDIA_ATTEMPT_MS : longOperation ? 120_000 : 30_000;
+        const timeout = boundedTimeout(timeoutMs, cap, cap);
+        const response = await this.request(
+            { type: 'call_method', id, platform, method, args, timeoutMs: timeout },
+            timeout,
+        );
         return response.result;
     }
 
-    private request(id: string, timeoutMs: number, send: () => void): Promise<IWorkerMessage> {
+    private request(
+        message: { id: string; type: string; [key: string]: unknown },
+        timeoutMs: number,
+    ): Promise<IWorkerMessage> {
+        const { id } = message;
+        if (this.stopped) return Promise.reject(new LxRuntimeError({ code: 'worker-stopped' }));
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.waiters.delete(id);
-                reject(new Error('Plugin worker timeout'));
+                this.cancelHttpForCall(id);
+                if (!this.stopped) this.worker.postMessage({ type: 'cancel_call', id });
+                reject(new LxRuntimeError({ code: 'timeout' }));
             }, timeoutMs);
             this.waiters.set(id, {
-                resolve: (value) => {
-                    clearTimeout(timer);
-                    resolve(value);
-                },
-                reject: (error) => {
-                    clearTimeout(timer);
-                    reject(error);
-                },
+                resolve,
+                reject,
+                timer,
+                deadline: performance.now() + timeoutMs,
+                allowBuiltinMessage:
+                    message.type === 'call_method' && message.method !== 'getMediaSource',
             });
-            send();
+            try {
+                this.worker.postMessage(message);
+            } catch {
+                clearTimeout(timer);
+                this.waiters.delete(id);
+                reject(new LxRuntimeError({ code: 'invalid-request' }));
+            }
         });
     }
 
-    public terminate(): void {
+    public terminate(cause: 'worker-stopped' | 'worker-unavailable' = 'worker-stopped'): void {
+        if (this.stopped) return;
+        this.stopped = true;
+        for (const waiter of this.waiters.values()) {
+            clearTimeout(waiter.timer);
+            waiter.reject(new LxRuntimeError({ code: cause }));
+        }
         this.waiters.clear();
+        for (const reqId of this.requests.keys()) this.cancelHttp(reqId);
         this.worker.terminate();
     }
 }
