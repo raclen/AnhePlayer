@@ -222,6 +222,7 @@ Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*anhe*' } | ForEac
 3. 开启 `createUpdaterArtifacts`，先创建草稿 Release，上传并验证安装包、`.sig` 与 `latest.json` 后再公开。Windows 默认选择 NSIS，同时保留 MSI 的安装器类型映射；dispatch 只生成 artifact，不发版。
 4. `check_app_update` / `download_app_update` / `install_app_update` 仅接受主窗口调用。更新地址由 Rust 固定，镜像只作为传输回退；禁止开放任意 URL/文件安装、跳过签名或将下载完成事件当作验签成功。
 5. 首个包含 updater 的版本仍需用户按旧流程安装一次；之后的签名发布才支持应用内更新。真实安装验证需要新旧两个签名版本，不得把前端构建或模拟下载当作安装闭环。
+6. macOS 签名构建必须显式指定 `app,dmg` 两种目标：`.dmg` 供手动安装，`app` 才生成 `.app.tar.gz` 更新包。收集产物时缺更新包或 `.sig` 立即失败，不能只依赖打包命令的退出码。
 
 **验证方式**：标签与各版本配置一致；正式 Release 含 `latest.json`、匹配平台安装包和签名；从旧安装版实测下载、验签、安装重启及用户数据保留。
 
