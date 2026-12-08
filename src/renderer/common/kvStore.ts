@@ -35,13 +35,14 @@ export interface ISyncKVSchema {
 export interface IAsyncKVSchema {
     /** 最近播放列表（完整 IMusicItem，按时间倒序） */
     recentlyPlayed: IMusic.IMusicItem[];
-    /** 电台收听历史（仅频道标识和展示字段，按时间倒序） */
-    radioHistory: IRadioStation[];
     /** 国内电台收藏独立保存，不进入旧版跨端电台歌单。 */
     domesticRadioFavorites: IRadioStation[];
     /** 电台目录快照，不属于用户备份数据 */
     'radio.directory.v1': string;
 }
+
+// 已退役的键只允许删除，不再读写旧功能的数据。
+type LegacyAsyncKVKey = 'radioHistory';
 
 // ═══════════════════════════════════════════════════════
 // syncKV
@@ -111,7 +112,7 @@ export const asyncKV = {
         });
     },
 
-    async remove<K extends keyof IAsyncKVSchema>(key: K): Promise<void> {
+    async remove(key: keyof IAsyncKVSchema | LegacyAsyncKVKey): Promise<void> {
         const db = await openDB();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_NAME, 'readwrite');

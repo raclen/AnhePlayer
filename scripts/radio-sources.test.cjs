@@ -39,11 +39,15 @@ const {
     getDomesticDirectoryCategoryId,
     getDomesticPresetStreams,
     getDomesticSeedStations,
+    isLegacyDomesticRadioFavorite,
+    matchLegacyDomesticRadioFavorite,
     mergeDomesticStations,
     parseDomesticDirectory,
-    parseDomesticStream,
+    parseDomesticStreams,
     usesDomesticOnlineDirectory,
 } = load('infra/radio/domesticCatalog');
+const { createQingtingHlsLoader } = load('infra/radio/hlsForwarder');
+const { RadioPlaybackError, tryRadioLines } = load('infra/radio/playbackAttempts');
 const { normalizeRadioBrowserMirror, raceRadioBrowserMirrors } = load('infra/radioBrowser/mirrors');
 
 test('国内模式默认启用，内置网络台可离线浏览并按来源 ID 直接生成线路', () => {
@@ -131,9 +135,13 @@ test('国内分类使用上游分类参数并完整翻页，不按台名猜分�
             },
         },
     });
-    assert.deepEqual(await loadDomesticDirectory('bilingual', controller.signal), []);
+    assert.deepEqual(await loadDomesticDirectory('bilingual', controller.signal), { stations: [] });
     assert.equal(calls.length, 0);
-    const stations = await loadDomesticDirectory('traffic', controller.signal);
+    const { stations, favoriteCandidates } = await loadDomesticDirectory(
+        'traffic',
+        controller.signal,
+    );
+    assert.equal(favoriteCandidates, undefined);
     assert.deepEqual(calls, [
         ['3', '0', '-1'],
         ['3', '31', '81'],
@@ -142,6 +150,91 @@ test('国内分类使用上游分类参数并完整翻页，不按台名猜分�
         stations.map(({ id }) => id),
         ['wyfm:31', 'wyfm:32'],
     );
+});
+
+test('旧国内收藏只接受唯一规范化同名候选，保留候选的国内来源 ID', async () => {
+    const domestic = DOMESTIC_RADIO_SEED.find(({ id }) => id === 'wyfm:7');
+    const legacy = {
+        ...domestic,
+        platform: 'radio-browser',
+        id: '00000000-0000-0000-0000-000000000001',
+        title: ' 上海 动感１０１ ',
+        radioBrowser: { ...domestic.radioBrowser, country: 'China', countryCode: 'CN' },
+    };
+    const overseas = { ...legacy, radioBrowser: { ...legacy.radioBrowser, countryCode: 'US' } };
+    const unknown = {
+        ...legacy,
+        radioBrowser: { ...legacy.radioBrowser, countryCode: '', country: '' },
+    };
+    assert.equal(isLegacyDomesticRadioFavorite(legacy), true);
+    assert.equal(isLegacyDomesticRadioFavorite(overseas), false);
+    assert.equal(isLegacyDomesticRadioFavorite(unknown), false);
+    assert.deepEqual(matchLegacyDomesticRadioFavorite(overseas, [domestic]), { status: 'missing' });
+    assert.deepEqual(
+        matchLegacyDomesticRadioFavorite(legacy, [
+            legacy,
+            { ...domestic, title: '上海动感101二台' },
+        ]),
+        { status: 'missing' },
+    );
+    assert.deepEqual(
+        matchLegacyDomesticRadioFavorite(legacy, [domestic, { ...domestic, id: 'wyfm:81' }]),
+        { status: 'ambiguous' },
+    );
+    const match = matchLegacyDomesticRadioFavorite(legacy, [overseas, domestic, { ...domestic }]);
+    assert.deepEqual(match, { status: 'matched', station: domestic });
+
+    const { resolveStationStreams } = load('infra/radio/streams', {
+        './request': {
+            async requestRadioJson(url) {
+                const request = new URL(url);
+                assert.equal(request.hostname, 'music.163.com');
+                assert.equal(request.pathname, '/api/voice/broadcast/channel/currentinfo');
+                assert.equal(request.searchParams.get('channelId'), '7');
+                return {
+                    data: {
+                        code: 200,
+                        data: { id: 7, playUrl: 'https://lhttp.qtfm.cn/live/274/64k.mp3' },
+                    },
+                };
+            },
+        },
+        '@infra/radioBrowser/renderer': {
+            resolveRadioStreams() {
+                assert.fail('国内收藏不能回退到国际取流');
+            },
+        },
+    });
+    assert.deepEqual(await resolveStationStreams(match.station), [
+        { url: 'https://lhttp.qtfm.cn/live/274/64k.mp3', isHls: false },
+    ]);
+});
+
+test('全国目录收藏匹配保留展示列表省略的同名频道', async () => {
+    const { loadDomesticDirectory } = load('infra/radio/domestic', {
+        './request': {
+            async requestRadioJson(url) {
+                assert.equal(new URL(url).searchParams.get('categoryId'), '0');
+                return {
+                    data: {
+                        code: 200,
+                        data: {
+                            hasMore: false,
+                            list: [91, 92].map((id) => ({
+                                id,
+                                name: '示例音乐台',
+                                regionName: '广东',
+                                source: 'QT',
+                            })),
+                        },
+                    },
+                };
+            },
+        },
+    });
+    const result = await loadDomesticDirectory('all', new AbortController().signal);
+    assert.equal(result.stations.filter(({ title }) => title === '示例音乐台').length, 1);
+    assert.equal(result.favoriteCandidates.filter(({ title }) => title === '示例音乐台').length, 2);
 });
 
 test('国内目录按原始末条推进，丢弃非广播、无效及非内置网络台，不写入上游资源', () => {
@@ -179,7 +272,7 @@ test('国内目录按原始末条推进，丢弃非广播、无效及非内置�
 
 test('网易解析只接受请求对应频道的 HTTPS 播放域；快照不携带播放参数', () => {
     const envelope = (playUrl) => ({ code: 200, data: { id: 7, playUrl } });
-    const { url } = parseDomesticStream(
+    const [{ url }] = parseDomesticStreams(
         envelope('https://lhttp.qtfm.cn/live/274/64k.mp3?example=ephemeral'),
         '7',
     );
@@ -190,9 +283,9 @@ test('网易解析只接受请求对应频道的 HTTPS 播放域；快照不携�
         'https://lhttp.qtfm.cn:8443/',
         'https://user@lhttp.qtfm.cn/',
     ]) {
-        assert.throws(() => parseDomesticStream(envelope(address), '7'));
+        assert.throws(() => parseDomesticStreams(envelope(address), '7'));
     }
-    assert.throws(() => parseDomesticStream(envelope(url), '8'));
+    assert.throws(() => parseDomesticStreams(envelope(url), '8'));
     const station = DOMESTIC_RADIO_SEED[0];
     const snapshot = snapshotRadioStation({
         ...station,
@@ -201,6 +294,170 @@ test('网易解析只接受请求对应频道的 HTTPS 播放域；快照不携�
     });
     assert.equal(isRadioStation(snapshot), true);
     assert.equal(JSON.stringify(snapshot).includes('ephemeral'), false);
+});
+
+test('备用地址只属于接口确认的蜻蜓频道，保留原线路且不带签名参数', () => {
+    const playUrl = 'https://ls-open.qingting.fm/live/1303/64k.m3u8?example=ephemeral';
+    const envelope = (thirdChannelId, url = playUrl) => ({
+        code: 200,
+        data: { id: 7, thirdChannelId, playUrl: url },
+    });
+    assert.deepEqual(parseDomesticStreams(envelope('1303'), '7'), [
+        { url: playUrl, isHls: true },
+        { url: 'https://lhttp.qtfm.cn/live/1303/64k.mp3', isHls: false },
+        { url: 'https://lhttp.qingting.fm/live/1303/64k.mp3', isHls: false },
+    ]);
+    assert.deepEqual(
+        parseDomesticStreams(
+            envelope(1303, 'https://lhttp.qtfm.cn/live/1303/64k.mp3?sig=example'),
+            '7',
+        ).map((line) => new URL(line.url).hostname),
+        ['lhttp.qtfm.cn', 'lhttp.qingting.fm'],
+    );
+    for (const id of ['130', '../1303', null, '0']) {
+        assert.deepEqual(parseDomesticStreams(envelope(id), '7'), [{ url: playUrl, isHls: true }]);
+    }
+});
+
+test('HLS 转发保留相对地址的源站基址，下级资源也执行域名白名单', () => {
+    const requested = [];
+    const errors = [];
+    const seen = [];
+    class DefaultLoader {
+        stats = {};
+        constructor(config) {
+            this.config = config;
+        }
+        load(context, config, callbacks) {
+            this.config.xhrSetup({ open: (_method, url) => requested.push(url) });
+            callbacks.onSuccess(
+                { url: requested.at(-1), data: 'media' },
+                this.stats,
+                context,
+                null,
+            );
+        }
+    }
+    const ProxyLoader = createQingtingHlsLoader(
+        DefaultLoader,
+        (url) => `http://127.0.0.1:9000/?${new URLSearchParams({ url, publicOnly: '1' })}`,
+    );
+    const callbacks = {
+        onSuccess: (response, _stats, context) => seen.push([response.url, context]),
+        onError: (error) => errors.push(error.code),
+    };
+    const manifest = new ProxyLoader({});
+    const context = { url: 'https://ls-open.qingting.fm/live/1303/index.m3u8?sig=example' };
+    manifest.load(context, {}, callbacks);
+    assert.deepEqual(seen[0], [context.url, context]);
+    const relative = new URL('./child/first.ts', seen[0][0]).href;
+    const targets = [relative, 'https://ls-hw-ot.qtfm.cn/live/1303/seg.ts'];
+    for (const url of targets) new ProxyLoader({}).load({ url }, {}, callbacks);
+    for (const url of [
+        'http://ls-open.qingting.fm/live/1303/seg.ts',
+        'http://127.0.0.1/seg.ts',
+        'https://ls-open.qingting.fm.example.invalid/seg.ts',
+    ]) {
+        new ProxyLoader({}).load({ url }, {}, callbacks);
+    }
+    assert.deepEqual(
+        requested.map((url) => new URL(url).searchParams.get('url')),
+        [context.url, ...targets],
+    );
+    assert.ok(requested.every((url) => new URL(url).searchParams.get('publicOnly') === '1'));
+    assert.deepEqual(errors, [0, 0, 0]);
+});
+
+test('起播只保留胜出的线路，快速失败才换线且并发最多两路', async () => {
+    const started = [];
+    const disposed = [];
+    const controls = new Map();
+    const start = (line) => {
+        started.push(line);
+        return {
+            line,
+            ready: new Promise((resolve, reject) => controls.set(line, { resolve, reject })),
+            dispose: () => disposed.push(line),
+        };
+    };
+    const result = tryRadioLines(['primary', 'slow', 'backup'], start, {
+        signal: new AbortController().signal,
+        deadline: performance.now() + 5000,
+        hedgeMs: 0,
+        lineTimeoutMs: () => 5000,
+    });
+    assert.deepEqual(started, ['primary']);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(started, ['primary', 'slow']);
+    controls.get('primary').reject(new RadioPlaybackError('unavailable'));
+    await Promise.resolve();
+    assert.deepEqual(started, ['primary', 'slow', 'backup']);
+    controls.get('backup').resolve();
+    const { attempt, alternates } = await result;
+    assert.equal(attempt.line, 'backup');
+    assert.deepEqual(alternates, ['slow']);
+    assert.deepEqual(disposed, ['primary', 'slow']);
+});
+
+test('快线路不会请求备用，切台或离开时忽略晚到的起播', async () => {
+    const controller = new AbortController();
+    const options = {
+        signal: controller.signal,
+        deadline: performance.now() + 5000,
+        hedgeMs: 50,
+        lineTimeoutMs: () => 5000,
+    };
+    const fast = await tryRadioLines(
+        ['fast', 'unused'],
+        (line) => {
+            assert.equal(line, 'fast');
+            return { ready: Promise.resolve(), dispose: () => assert.fail('不应销毁胜出线路') };
+        },
+        options,
+    );
+    assert.deepEqual(fast.alternates, ['unused']);
+    let finish;
+    let disposed = false;
+    const old = tryRadioLines(
+        ['old', 'unused'],
+        (line) => {
+            assert.equal(line, 'old');
+            return {
+                ready: new Promise((resolve) => {
+                    finish = resolve;
+                }),
+                dispose: () => {
+                    disposed = true;
+                },
+            };
+        },
+        options,
+    );
+    controller.abort();
+    finish();
+    await assert.rejects(old, { name: 'AbortError' });
+    assert.equal(disposed, true);
+});
+
+test('备用只有通用媒体错误时保留主线路的失效原因', async () => {
+    const reasons = ['unavailable', 'unreadable'];
+    const disposed = [];
+    await assert.rejects(
+        tryRadioLines(
+            reasons,
+            (reason) => ({
+                ready: Promise.reject(new RadioPlaybackError(reason)),
+                dispose: () => disposed.push(reason),
+            }),
+            {
+                signal: new AbortController().signal,
+                deadline: performance.now() + 5000,
+                lineTimeoutMs: () => 5000,
+            },
+        ),
+        { reason: 'unavailable' },
+    );
+    assert.deepEqual(disposed, reasons);
 });
 
 test('节点发现只接受 Radio Browser 官方 HTTPS 主机，快响应不请求备用', async () => {

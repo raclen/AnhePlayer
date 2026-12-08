@@ -441,6 +441,7 @@ export class RadioSceneEngine {
         this.graticule.visible = layout === 'globe';
         this.genreLabels.visible = layout === 'genres';
         this.controls.enablePan = layout === 'genres';
+        this.rebuildGenreLabels();
         const attribute = this.pointGeometry.getAttribute('position') as
             | THREE.BufferAttribute
             | undefined;
@@ -610,7 +611,7 @@ export class RadioSceneEngine {
         const family = this.highlightedFamily;
 
         this.nodes.forEach((node, index) => {
-            const isMatched = family == null || node.genreFamily === family;
+            const isMatched = family == null || !node.genreFamily || node.genreFamily === family;
             let c: THREE.Color;
             if (isMatched) {
                 c = brand
@@ -662,10 +663,11 @@ export class RadioSceneEngine {
                 child.material.dispose();
             }
         }
-        const counts = new Map<string, number>();
-        this.nodes.forEach((node) =>
-            counts.set(node.genreFamily, (counts.get(node.genreFamily) ?? 0) + 1),
-        );
+        if (this.layout !== 'genres') return;
+        const counts = new Map<RadioGenreFamily, number>();
+        for (const { genreFamily } of this.nodes) {
+            if (genreFamily) counts.set(genreFamily, (counts.get(genreFamily) ?? 0) + 1);
+        }
         const textColor = cssColor('--color-text-primary', '#ffffff');
         const bgSrgb = this.theme.bg.clone().convertLinearToSRGB();
         const shadowColor = `rgba(${Math.round(bgSrgb.r * 255)}, ${Math.round(bgSrgb.g * 255)}, ${Math.round(bgSrgb.b * 255)}, 0.92)`;

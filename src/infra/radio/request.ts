@@ -79,7 +79,10 @@ export async function requestRadioJson<T>(
     const controller = new AbortController();
     const abort = () => controller.abort(signal?.reason);
     signal?.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(() => controller.abort(new Error('电台请求超时')), timeoutMs);
+    const timer = setTimeout(
+        () => controller.abort(new DOMException('电台请求超时', 'TimeoutError')),
+        timeoutMs,
+    );
     try {
         const native = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
         if (!native && !browser) throw new Error('国内电台需要桌面网络服务');

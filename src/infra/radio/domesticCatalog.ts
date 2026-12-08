@@ -1,5 +1,6 @@
 import {
     DOMESTIC_RADIO_PLATFORM,
+    RADIO_BROWSER_PLATFORM,
     isDomesticRadioId,
     type IRadioStation,
     type IRadioStream,
@@ -195,6 +196,46 @@ function normalizeSearch(value: string) {
     return value.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 }
 
+const LEGACY_MAINLAND_NAMES = new Set(['china', 'mainlandchina', '中国', '中国大陆', '中国内地']);
+
+/** 只尝试迁移明确标记为国内的旧收藏，不凭台名猜测所属地区。 */
+export function isLegacyDomesticRadioFavorite(station: IRadioStation): boolean {
+    if (station.platform !== RADIO_BROWSER_PLATFORM) return false;
+    const { countryCode, country } = station.radioBrowser;
+    const code = countryCode.trim().toUpperCase();
+    if (code) return code === 'CN';
+    return (
+        LEGACY_MAINLAND_NAMES.has(normalizeSearch(country)) || !!normalizeDomesticRegion(country)
+    );
+}
+
+export type DomesticFavoriteMatch =
+    | { status: 'matched'; station: IRadioStation }
+    | { status: 'missing' | 'ambiguous' };
+
+export function matchLegacyDomesticRadioFavorite(
+    favorite: IRadioStation,
+    catalog: readonly IRadioStation[],
+): DomesticFavoriteMatch {
+    if (!isLegacyDomesticRadioFavorite(favorite)) return { status: 'missing' };
+    const name = normalizeSearch(favorite.title);
+    if (!name) return { status: 'missing' };
+
+    let match: IRadioStation | undefined;
+    for (const station of catalog) {
+        if (
+            station.platform !== DOMESTIC_RADIO_PLATFORM ||
+            !isDomesticRadioId(station.id) ||
+            normalizeSearch(station.title) !== name
+        ) {
+            continue;
+        }
+        if (match && match.id !== station.id) return { status: 'ambiguous' };
+        match ??= station;
+    }
+    return match ? { status: 'matched', station: match } : { status: 'missing' };
+}
+
 export function mergeDomesticStations(
     online: IRadioStation[],
     category: DomesticRadioFilter = 'all',
@@ -312,29 +353,53 @@ function radioStream(url: string): IRadioStream {
     return { url, isHls: target.pathname.toLowerCase().endsWith('.m3u8') };
 }
 
+/** 与取流接口共用规则，HLS 的下级清单、分片和密钥也逐条校验。 */
+export function isQingtingStreamUrl(value: string): boolean {
+    try {
+        const url = new URL(value);
+        return (
+            url.protocol === 'https:' &&
+            !url.port &&
+            !url.username &&
+            !url.password &&
+            !url.hash &&
+            (url.hostname.endsWith('.qtfm.cn') || url.hostname.endsWith('.qingting.fm'))
+        );
+    } catch {
+        return false;
+    }
+}
+
+function getQingtingStreams(id: string): IRadioStream[] {
+    return [qingtingUrl(id), qingtingUrl(id, 'lhttp.qingting.fm')].map(radioStream);
+}
+
 export function getDomesticPresetStreams(id: string): IRadioStream[] {
     const preset = presets.find((entry) => entry.station.id === id);
     if (preset) return preset.urls.map(radioStream);
     if (!isDomesticRadioId(id) || !id.startsWith('qtfm:')) return [];
-    const channel = id.slice('qtfm:'.length);
-    return [qingtingUrl(channel), qingtingUrl(channel, 'lhttp.qingting.fm')].map(radioStream);
+    return getQingtingStreams(id.slice('qtfm:'.length));
 }
 
-export function parseDomesticStream(result: unknown, expectedId: string): IRadioStream {
+export function parseDomesticStreams(result: unknown, expectedId: string): IRadioStream[] {
     const data = resultData(result);
     if (channelId(data.id) !== expectedId || typeof data.playUrl !== 'string') {
         throw new Error('国内电台地址无效');
     }
-    const url = new URL(data.playUrl.trim());
-    if (
-        url.protocol !== 'https:' ||
-        url.port ||
-        url.username ||
-        url.password ||
-        url.hash ||
-        !(url.hostname.endsWith('.qtfm.cn') || url.hostname.endsWith('.qingting.fm'))
-    ) {
-        throw new Error('国内电台地址无效');
+    const address = data.playUrl.trim();
+    if (!isQingtingStreamUrl(address)) throw new Error('国内电台地址无效');
+    const url = new URL(address);
+    const streams = [radioStream(url.href)];
+    const providerId = channelId(data.thirdChannelId);
+    // 只在来源 ID 和实际地址一致时尝试同台公开线路，不猜测 ID，也不转抄短效参数。
+    if (!providerId || !url.pathname.startsWith(`/live/${providerId}/`)) return streams;
+    const alternate = getQingtingStreams(providerId);
+    // 原地址是蜻蜓 MP3 时优先换域名，签名不同但路径相同不算备用线路。
+    if (url.hostname === 'lhttp.qtfm.cn') alternate.reverse();
+    for (const line of alternate) {
+        const target = new URL(line.url);
+        if (target.hostname !== url.hostname || target.pathname !== url.pathname)
+            streams.push(line);
     }
-    return radioStream(url.href);
+    return streams;
 }

@@ -1,19 +1,33 @@
 import Hls from 'hls.js';
 import { atom, getDefaultStore, useAtomValue } from 'jotai';
-import { PlayerState } from '@common/constant';
+import { LogLevel, PlayerState } from '@common/constant';
 import { chooseHlsPlayback } from '@common/hlsPlayback';
-import type { IRadioStation, IRadioStream } from '@common/radioBrowser';
+import {
+    DOMESTIC_RADIO_PLATFORM,
+    type IRadioStation,
+    type IRadioStream,
+} from '@common/radioBrowser';
+import { isQingtingStreamUrl } from '@infra/radio/domesticCatalog';
+import { createQingtingHlsLoader } from '@infra/radio/hlsForwarder';
+import {
+    RadioPlaybackError,
+    tryRadioLines,
+    type RadioPlaybackFailure,
+} from '@infra/radio/playbackAttempts';
 import { forgetStationStreams, resolveStationStreams } from '@infra/radio/streams';
 import requestForwarder from '@infra/requestForwarder/renderer';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
+import { logPlayback, summarizeSource } from '@renderer/mainWindow/core/trackPlayer/diagnostics';
 import { playerStateAtom, store as musicStore } from '@renderer/mainWindow/core/trackPlayer/store';
-import { addToRadioHistory } from './radioHistory';
 
 export type RadioPlaybackState = 'idle' | 'buffering' | 'playing' | 'paused' | 'error';
 
 const store = getDefaultStore();
 const STARTUP_BUDGET_MS = 14_000;
+const DOMESTIC_STARTUP_BUDGET_MS = 22_000;
 const LINE_TIMEOUT_MS = 6500;
+const QINGTING_MP3_TIMEOUT_MS = 18_000;
+const DOMESTIC_HEDGE_MS = 2200;
 const STALL_TIMEOUT_MS = 7500;
 
 function readVolume(): number {
@@ -27,15 +41,17 @@ function readVolume(): number {
 }
 
 const radioCurrentStationAtom = atom(null as IRadioStation | null);
-const radioPlaybackStateAtom = atom<RadioPlaybackState>('idle');
+const radioPlaybackAtom = atom<{ state: RadioPlaybackState; failure?: RadioPlaybackFailure }>({
+    state: 'idle',
+});
 const radioVolumeAtom = atom(readVolume());
 
 export function useRadioCurrentStation() {
     return useAtomValue(radioCurrentStationAtom);
 }
 
-export function useRadioPlaybackState() {
-    return useAtomValue(radioPlaybackStateAtom);
+export function useRadioPlayback() {
+    return useAtomValue(radioPlaybackAtom);
 }
 
 export function useRadioVolume() {
@@ -45,49 +61,71 @@ export function useRadioVolume() {
 interface IRadioSession {
     station: IRadioStation;
     controller: AbortController;
-    streams: IRadioStream[];
-    nextStream: number;
-    hasPlayed: boolean;
+    serial: number;
+    alternates: IRadioStream[];
     paused: boolean;
     recoveryUsed: boolean;
+}
+
+interface IAudioAttempt {
+    audio: HTMLAudioElement;
+    ready: Promise<void>;
+    dispose(): void;
+    clearStall(): void;
+}
+
+function publishState(state: RadioPlaybackState, failure?: RadioPlaybackFailure) {
+    const previous = store.get(radioPlaybackAtom);
+    if (previous.state !== state || previous.failure !== failure) {
+        store.set(radioPlaybackAtom, { state, failure });
+    }
+}
+
+function startupDeadline(station: IRadioStation) {
+    return (
+        performance.now() +
+        (station.platform === DOMESTIC_RADIO_PLATFORM
+            ? DOMESTIC_STARTUP_BUDGET_MS
+            : STARTUP_BUDGET_MS)
+    );
+}
+
+function failureOf(error: unknown): RadioPlaybackFailure {
+    if (error instanceof RadioPlaybackError) return error.reason;
+    return error instanceof DOMException && error.name === 'TimeoutError' ? 'timeout' : 'lookup';
 }
 
 /** 电台有独立的媒体实例，不改变音乐队列；换台与退出均使旧回调失效。 */
 class RadioAudioPlayer {
     private session?: IRadioSession;
-    private attempt?: { audio: HTMLAudioElement; dispose: () => void; clearStall: () => void };
+    private attempt?: IAudioAttempt;
+    private serial = 0;
 
-    async play(station: IRadioStation): Promise<void> {
+    async play(station: IRadioStation): Promise<boolean> {
         this.cancelSession();
         const session: IRadioSession = {
             station,
             controller: new AbortController(),
-            streams: [],
-            nextStream: 0,
-            hasPlayed: false,
+            serial: ++this.serial,
+            alternates: [],
             paused: false,
             recoveryUsed: false,
         };
         this.session = session;
+        publishState('buffering');
         store.set(radioCurrentStationAtom, station);
-        store.set(radioPlaybackStateAtom, 'buffering');
 
-        const deadline = performance.now() + STARTUP_BUDGET_MS;
+        const deadline = startupDeadline(station);
         try {
-            const { signal } = session.controller;
-            session.streams = await resolveStationStreams(station, signal);
-            signal.throwIfAborted();
-            this.pauseMusic();
-            await this.tryStreams(session, deadline);
-        } catch {
-            if (this.session !== session) return;
-            this.failSession(session);
-            throw new Error('电台连接失败');
+            return await this.startStreams(session, await this.resolveStreams(session), deadline);
+        } catch (error) {
+            if (this.session === session) this.failSession(session, failureOf(error));
+            return false;
         }
     }
 
     togglePlayPause(): void {
-        const state = store.get(radioPlaybackStateAtom);
+        const { state } = store.get(radioPlaybackAtom);
         const session = this.session;
         const attempt = this.attempt;
         const audio = attempt?.audio;
@@ -95,28 +133,28 @@ class RadioAudioPlayer {
             session.paused = true;
             attempt.clearStall();
             attempt.audio.pause();
-            store.set(radioPlaybackStateAtom, 'paused');
+            publishState('paused');
         } else if (state === 'paused' && session && audio) {
             session.paused = false;
             this.pauseMusic();
             if (audio.ended || audio.error) {
-                void this.recoverSession(session);
+                void this.recoverSession(session, 'network');
             } else {
                 audio.play().catch(() => {
                     if (this.session === session && this.attempt === attempt && !session.paused) {
-                        void this.recoverSession(session);
+                        void this.recoverSession(session, 'unreadable');
                     }
                 });
             }
         } else if (state !== 'buffering') {
             const station = store.get(radioCurrentStationAtom);
-            if (station) void this.play(station).catch(() => {});
+            if (station) void this.play(station);
         }
     }
 
     stop(): void {
         this.cancelSession();
-        store.set(radioPlaybackStateAtom, 'idle');
+        publishState('idle');
         store.set(radioCurrentStationAtom, null);
     }
 
@@ -131,119 +169,201 @@ class RadioAudioPlayer {
         }
     }
 
-    private async tryStreams(session: IRadioSession, deadline: number): Promise<void> {
+    private async resolveStreams(session: IRadioSession): Promise<IRadioStream[]> {
+        const began = performance.now();
         const { signal } = session.controller;
-        while (session.nextStream < session.streams.length) {
+        try {
+            const streams = await resolveStationStreams(session.station, signal);
             signal.throwIfAborted();
-            const timeout = Math.min(LINE_TIMEOUT_MS, deadline - performance.now());
-            if (timeout < 750) break;
-            const stream = session.streams[session.nextStream++];
-            try {
-                await this.playStream(session, stream, timeout);
-                return;
-            } catch {
-                // 旧回调不可销毁新会话的音频实例。
-                signal.throwIfAborted();
-                this.releaseAttempt();
+            if (!streams.length) throw new RadioPlaybackError('unavailable');
+            logPlayback('radio-resolved', {
+                radioSession: session.serial,
+                platform: session.station.platform,
+                elapsedMs: Math.round(performance.now() - began),
+                lineCount: streams.length,
+            });
+            return streams;
+        } catch (error) {
+            if (!signal.aborted) {
+                logPlayback(
+                    'radio-resolve-failed',
+                    {
+                        radioSession: session.serial,
+                        platform: session.station.platform,
+                        elapsedMs: Math.round(performance.now() - began),
+                        reason: failureOf(error),
+                    },
+                    LogLevel.Warn,
+                );
             }
+            throw error;
         }
-        throw new Error('没有可用的电台线路');
     }
 
-    private playStream(
+    private async startStreams(session: IRadioSession, streams: IRadioStream[], deadline: number) {
+        const { signal } = session.controller;
+        const domestic = session.station.platform === DOMESTIC_RADIO_PLATFORM;
+        const { attempt, alternates } = await tryRadioLines(
+            streams,
+            (stream, timeout) => this.startLine(session, stream, timeout),
+            {
+                signal,
+                deadline,
+                hedgeMs: domestic ? DOMESTIC_HEDGE_MS : undefined,
+                lineTimeoutMs: (stream) =>
+                    domestic && !stream.isHls && isQingtingStreamUrl(stream.url)
+                        ? QINGTING_MP3_TIMEOUT_MS
+                        : LINE_TIMEOUT_MS,
+            },
+        );
+        if (this.session !== session || signal.aborted) {
+            attempt.dispose();
+            return false;
+        }
+        session.alternates = alternates;
+        this.attempt = attempt;
+        // 备用线路准备期间静音，只在真正起播后接管音乐输出。
+        this.pauseMusic();
+        attempt.audio.volume = store.get(radioVolumeAtom);
+        attempt.audio.muted = false;
+        publishState('playing');
+        return true;
+    }
+
+    private startLine(
         session: IRadioSession,
         stream: IRadioStream,
         timeout: number,
-    ): Promise<void> {
-        return new Promise((resolve, reject) => {
-            const audio = new Audio();
-            audio.preload = 'none';
-            audio.volume = store.get(radioVolumeAtom);
-            const { signal } = session.controller;
-            let hls: Hls | undefined;
-            let didPlay = false;
-            let failed = false;
-            let stallTimer: ReturnType<typeof setTimeout> | undefined;
-            const isCurrent = () =>
-                this.session === session && this.attempt?.audio === audio && !signal.aborted;
-            const onAbort = () => reject(signal.reason);
-            const clearStall = () => {
-                clearTimeout(stallTimer);
-                stallTimer = undefined;
-            };
-            const failedLine = () => {
-                if (!isCurrent() || session.paused || failed) return;
-                failed = true;
-                if (didPlay) void this.recoverSession(session);
-                else reject(new Error('电台线路未能起播'));
-            };
-            const startTimer = setTimeout(failedLine, timeout);
-            this.attempt = {
-                audio,
-                clearStall,
-                dispose: () => {
-                    clearTimeout(startTimer);
-                    clearStall();
-                    signal.removeEventListener('abort', onAbort);
-                    audio.onplaying =
-                        audio.onwaiting =
-                        audio.onpause =
-                        audio.onerror =
-                        audio.onended =
-                            null;
-                    hls?.destroy();
-                    audio.pause();
-                    audio.removeAttribute('src');
-                    audio.load();
-                },
-            };
-            signal.addEventListener('abort', onAbort, { once: true });
-
-            audio.onplaying = () => {
-                if (!isCurrent() || session.paused || failed) return;
-                didPlay = true;
+    ): IAudioAttempt {
+        const audio = new Audio();
+        audio.preload = 'none';
+        audio.muted = true;
+        let hls: Hls | undefined;
+        let started = false;
+        let disposed = false;
+        let failed = false;
+        let stallTimer: ReturnType<typeof setTimeout> | undefined;
+        let resolveReady: () => void;
+        let rejectReady: (error: RadioPlaybackError) => void;
+        const ready = new Promise<void>((resolve, reject) => {
+            resolveReady = resolve;
+            rejectReady = reject;
+        });
+        const began = performance.now();
+        const proxiedHls =
+            stream.isHls &&
+            session.station.platform === DOMESTIC_RADIO_PLATFORM &&
+            isQingtingStreamUrl(stream.url);
+        const logFields = {
+            radioSession: session.serial,
+            source: summarizeSource(stream.url),
+            isHls: stream.isHls,
+        };
+        const isCurrent = () => this.session === session && !disposed && !failed;
+        const isActive = () => this.attempt === attempt;
+        const clearStall = () => {
+            clearTimeout(stallTimer);
+            stallTimer = undefined;
+        };
+        const failedLine = (reason: RadioPlaybackFailure, status?: number) => {
+            if (!isCurrent() || session.paused) return;
+            failed = true;
+            logPlayback(
+                'radio-line-failed',
+                { ...logFields, reason, status, elapsedMs: Math.round(performance.now() - began) },
+                LogLevel.Warn,
+            );
+            if (isActive()) void this.recoverSession(session, reason);
+            else rejectReady(new RadioPlaybackError(reason));
+        };
+        const startTimer = setTimeout(() => failedLine('timeout'), timeout);
+        const attempt: IAudioAttempt = {
+            audio,
+            ready,
+            clearStall,
+            dispose: () => {
+                if (disposed) return;
+                disposed = true;
                 clearTimeout(startTimer);
                 clearStall();
-                store.set(radioPlaybackStateAtom, 'playing');
-                if (!session.hasPlayed) {
-                    session.hasPlayed = true;
-                    void addToRadioHistory(session.station).catch(() => {});
-                }
-                resolve();
-            };
-            audio.onwaiting = () => {
-                if (!didPlay || !isCurrent() || session.paused || failed) return;
-                store.set(radioPlaybackStateAtom, 'buffering');
-                stallTimer ??= setTimeout(failedLine, STALL_TIMEOUT_MS);
-            };
-            audio.onpause = () => {
-                if (
-                    !didPlay ||
-                    !isCurrent() ||
-                    failed ||
-                    audio.ended ||
-                    audio.error ||
-                    !audio.paused
-                )
-                    return;
-                session.paused = true;
-                clearStall();
-                store.set(radioPlaybackStateAtom, 'paused');
-            };
-            audio.onerror = failedLine;
-            audio.onended = failedLine;
+                rejectReady(new RadioPlaybackError('network'));
+                audio.onplaying =
+                    audio.onwaiting =
+                    audio.onpause =
+                    audio.onerror =
+                    audio.onended =
+                        null;
+                hls?.destroy();
+                audio.pause();
+                audio.removeAttribute('src');
+                audio.load();
+            },
+        };
 
-            const startAudio = () => {
-                if (isCurrent() && !failed) void audio.play().catch(failedLine);
-            };
+        audio.onplaying = () => {
+            if (!isCurrent() || session.paused) return;
+            clearStall();
+            if (!started) {
+                started = true;
+                clearTimeout(startTimer);
+                logPlayback('radio-line-playing', {
+                    ...logFields,
+                    elapsedMs: Math.round(performance.now() - began),
+                });
+                resolveReady();
+            } else if (isActive()) {
+                publishState('playing');
+            }
+        };
+        audio.onwaiting = () => {
+            if (!isCurrent() || !isActive() || session.paused) return;
+            publishState('buffering');
+            stallTimer ??= setTimeout(() => failedLine('timeout'), STALL_TIMEOUT_MS);
+        };
+        audio.onpause = () => {
+            if (!isCurrent() || !isActive() || audio.ended || audio.error || !audio.paused) return;
+            session.paused = true;
+            clearStall();
+            publishState('paused');
+        };
+        audio.onerror = () => failedLine(audio.error?.code === 2 ? 'network' : 'unreadable');
+        audio.onended = () => failedLine('network');
+
+        const startAudio = () => {
+            if (isCurrent()) void audio.play().catch(() => failedLine('unreadable'));
+        };
+        try {
             const hlsRoute = stream.isHls ? chooseHlsPlayback(audio, Hls.isSupported()) : null;
             if (hlsRoute === 'unsupported') {
-                failedLine();
+                failedLine('unreadable');
             } else if (hlsRoute === 'mse') {
-                hls = new Hls({ enableWorker: true });
+                if (proxiedHls && !requestForwarder.isReady()) {
+                    failedLine('unreadable');
+                    return attempt;
+                }
+                hls = new Hls({
+                    enableWorker: true,
+                    ...(proxiedHls && {
+                        loader: createQingtingHlsLoader(Hls.DefaultConfig.loader, (url) =>
+                            requestForwarder.isReady()
+                                ? requestForwarder.buildProxyUrl(url, undefined, true)
+                                : null,
+                        ),
+                    }),
+                });
                 hls.once(Hls.Events.MANIFEST_PARSED, startAudio);
                 hls.on(Hls.Events.ERROR, (_event, data) => {
-                    if (data.fatal) failedLine();
+                    if (!data.fatal) return;
+                    const status = data.response?.code;
+                    const reason =
+                        status === 404 || status === 410
+                            ? 'unavailable'
+                            : data.details.toLowerCase().endsWith('timeout') || status === 504
+                              ? 'timeout'
+                              : data.type === Hls.ErrorTypes.NETWORK_ERROR && status
+                                ? 'network'
+                                : 'unreadable';
+                    failedLine(reason, status);
                 });
                 hls.attachMedia(audio);
                 hls.loadSource(stream.url);
@@ -255,33 +375,36 @@ class RadioAudioPlayer {
                 startAudio();
             } else {
                 // 转发服务不可用时不改用绕过 publicOnly 校验的直连。
-                failedLine();
+                failedLine('unreadable');
             }
-        });
+        } catch {
+            failedLine('unreadable');
+        }
+        return attempt;
     }
 
-    private async recoverSession(session: IRadioSession): Promise<void> {
+    private async recoverSession(
+        session: IRadioSession,
+        reason: RadioPlaybackFailure,
+    ): Promise<void> {
         if (this.session !== session) return;
         if (session.recoveryUsed) {
-            this.failSession(session);
+            this.failSession(session, reason);
             return;
         }
         session.recoveryUsed = true;
         this.releaseAttempt();
-        store.set(radioPlaybackStateAtom, 'buffering');
-        const deadline = performance.now() + STARTUP_BUDGET_MS;
+        publishState('buffering');
+        const deadline = startupDeadline(session.station);
         try {
-            if (session.nextStream >= session.streams.length) {
+            let streams = session.alternates;
+            if (!streams.length) {
                 await forgetStationStreams(session.station);
-                session.streams = await resolveStationStreams(
-                    session.station,
-                    session.controller.signal,
-                );
-                session.nextStream = 0;
+                streams = await this.resolveStreams(session);
             }
-            await this.tryStreams(session, deadline);
-        } catch {
-            if (this.session === session) this.failSession(session);
+            await this.startStreams(session, streams, deadline);
+        } catch (error) {
+            if (this.session === session) this.failSession(session, failureOf(error));
         }
     }
 
@@ -301,10 +424,10 @@ class RadioAudioPlayer {
         this.releaseAttempt();
     }
 
-    private failSession(session: IRadioSession): void {
+    private failSession(session: IRadioSession, reason: RadioPlaybackFailure): void {
         void forgetStationStreams(session.station).catch(() => {});
         this.cancelSession();
-        store.set(radioPlaybackStateAtom, 'error');
+        publishState('error', reason);
     }
 }
 

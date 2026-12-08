@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RequestStatus } from '@common/constant';
 import type { IRadioStation, RadioMode } from '@common/radioBrowser';
+import type { IDomesticRadioDirectory } from '@infra/radio/domestic';
 import {
     filterDomesticStations,
     getDomesticSeedStations,
@@ -21,6 +22,7 @@ interface IExploreState {
 
 interface IRadioExplorer {
     stations: IRadioStation[];
+    domesticFavoriteCandidates?: IRadioStation[];
     status: RequestStatus;
     cachedAt?: number;
     hasDirectory: boolean;
@@ -97,7 +99,7 @@ function useDomesticExplorer(
     const onlineEnabled = enabled && usesDomesticOnlineDirectory(region, category);
     const [directory, setDirectory] = useState<{
         category: DomesticRadioFilter;
-        stations?: IRadioStation[];
+        result?: IDomesticRadioDirectory;
         status: RequestStatus;
     }>();
     const requestRef = useRef<AbortController | null>(null);
@@ -109,18 +111,18 @@ function useDomesticExplorer(
         requestRef.current = controller;
         setDirectory((current) => ({
             category,
-            stations: current?.category === category ? current.stations : undefined,
+            result: current?.category === category ? current.result : undefined,
             status: RequestStatus.Pending,
         }));
         try {
             const { loadDomesticDirectory } = await import('@infra/radio/domestic');
-            const stations = await loadDomesticDirectory(category, signal);
-            if (!signal.aborted) setDirectory({ category, stations, status: RequestStatus.Done });
+            const result = await loadDomesticDirectory(category, signal);
+            if (!signal.aborted) setDirectory({ category, result, status: RequestStatus.Done });
         } catch {
             if (!signal.aborted) {
                 setDirectory((current) => ({
                     category,
-                    stations: current?.category === category ? current.stations : undefined,
+                    result: current?.category === category ? current.result : undefined,
                     status: RequestStatus.Error,
                 }));
             }
@@ -139,7 +141,7 @@ function useDomesticExplorer(
     }, [onlineEnabled, retry]);
 
     const current = onlineEnabled && directory?.category === category ? directory : undefined;
-    const onlineStations = current?.stations;
+    const onlineStations = current?.result?.stations;
     const stations = useMemo(
         () =>
             enabled
@@ -152,6 +154,7 @@ function useDomesticExplorer(
     );
     return {
         stations,
+        domesticFavoriteCandidates: current?.result?.favoriteCandidates,
         hasDirectory: !onlineEnabled || !!onlineStations || stations.length > 0,
         status: onlineEnabled ? (current?.status ?? RequestStatus.Pending) : RequestStatus.Done,
         retry,
@@ -181,12 +184,14 @@ interface IRadioSearchState {
     status: RequestStatus;
 }
 
-export function useInternationalRadioSearch(
+function useInternationalRadioSearch(
     query: string,
     enabled: boolean,
     filters: IRadioStationFilters,
+    browse: boolean,
 ) {
     const keyword = enabled ? query.trim().slice(0, 120) : '';
+    const shouldLoad = enabled && (browse || !!keyword);
     const [search, setSearch] = useState<IRadioSearchState | null>(null);
     const requestRef = useRef<symbol | null>(null);
 
@@ -246,15 +251,16 @@ export function useInternationalRadioSearch(
 
     useEffect(() => {
         setSearch(null);
-        if (!keyword) return;
-        const timer = setTimeout(() => void loadPage(keyword, 0), 260);
+        if (!shouldLoad) return;
+        const timer = setTimeout(() => void loadPage(keyword, 0), keyword ? 260 : 0);
         return () => {
             clearTimeout(timer);
             requestRef.current = null;
         };
-    }, [keyword, loadPage]);
+    }, [keyword, loadPage, shouldLoad]);
 
-    const current = search?.query === keyword && search.filters === filters ? search : null;
+    const current =
+        shouldLoad && search?.query === keyword && search.filters === filters ? search : null;
     const pages = current?.pages;
     const results = useMemo(() => {
         if (!pages?.length) return EMPTY_STATIONS;
@@ -270,12 +276,13 @@ export function useInternationalRadioSearch(
         if (cachedAt === undefined) return oldest;
         return oldest === undefined ? cachedAt : Math.min(oldest, cachedAt);
     }, undefined);
-    const status = current?.status ?? (keyword ? RequestStatus.Pending : RequestStatus.Idle);
+    const status = current?.status ?? (shouldLoad ? RequestStatus.Pending : RequestStatus.Idle);
     const nextOffset = pages?.[pages.length - 1]?.nextOffset;
     const canLoadMore = nextOffset != null && !!current && nextOffset > current.offset;
 
     return {
         results,
+        navigationStations: results,
         status,
         loadingMore: !!current?.offset && status === RequestStatus.Pending,
         cachedAt,
@@ -290,7 +297,7 @@ export function useInternationalRadioSearch(
     };
 }
 
-export function useDomesticRadioSearch(
+function useDomesticRadioSearch(
     query: string,
     enabled: boolean,
     region: string,
@@ -314,6 +321,7 @@ export function useDomesticRadioSearch(
         page.term === term && page.scope === scope ? page.limit : DOMESTIC_SEARCH_PAGE_SIZE;
     return {
         results: useMemo(() => matches.slice(0, limit), [matches, limit]),
+        navigationStations: matches,
         status: enabled ? status : RequestStatus.Idle,
         loadingMore: false,
         cachedAt: directory.cachedAt,
@@ -322,4 +330,29 @@ export function useDomesticRadioSearch(
         retry,
         loadMore: () => setPage({ term, scope, limit: limit + DOMESTIC_SEARCH_PAGE_SIZE }),
     };
+}
+
+export function useRadioStationList(
+    query: string | null,
+    mode: RadioMode,
+    directory: IRadioExplorer,
+    region: string,
+    category: DomesticRadioFilter,
+    filters: IRadioStationFilters,
+    browse = false,
+) {
+    const domestic = useDomesticRadioSearch(
+        query ?? '',
+        query !== null && mode === 'domestic',
+        region,
+        category,
+        directory,
+    );
+    const international = useInternationalRadioSearch(
+        query ?? '',
+        query !== null && mode === 'international',
+        filters,
+        browse,
+    );
+    return mode === 'domestic' ? domestic : international;
 }

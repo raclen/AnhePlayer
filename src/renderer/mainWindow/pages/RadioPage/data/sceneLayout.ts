@@ -1,6 +1,6 @@
 import { Vector3 } from 'three';
 import { compositeKey } from '@common/mediaKey';
-import type { IRadioStation } from '@common/radioBrowser';
+import { RADIO_BROWSER_PLATFORM, type IRadioStation } from '@common/radioBrowser';
 
 export type RadioSceneLayout = 'globe' | 'genres';
 export type RadioGeoSource = 'exact' | 'country' | 'estimated';
@@ -24,8 +24,7 @@ export interface IRadioSceneNode {
     globePosition: Vector3;
     genrePosition: Vector3;
     geoSource: RadioGeoSource;
-    genreFamily: RadioGenreFamily;
-    primaryTag: string;
+    genreFamily?: RadioGenreFamily;
     popularity: number;
 }
 
@@ -193,15 +192,18 @@ function createGenrePosition(station: IRadioStation, family: RadioGenreFamily): 
 export function buildRadioSceneNodes(stations: IRadioStation[]): IRadioSceneNode[] {
     return stations.map((station) => {
         const coordinates = resolveCoordinates(station);
-        const genreFamily = classifyRadioGenre(station.radioBrowser.tags);
+        const globePosition = toSpherePosition(coordinates.latitude, coordinates.longitude);
+        const genreFamily =
+            station.platform === RADIO_BROWSER_PLATFORM
+                ? classifyRadioGenre(station.radioBrowser.tags)
+                : undefined;
         return {
             key: compositeKey(station.platform, station.id),
             station,
-            globePosition: toSpherePosition(coordinates.latitude, coordinates.longitude),
-            genrePosition: createGenrePosition(station, genreFamily),
+            globePosition,
+            genrePosition: genreFamily ? createGenrePosition(station, genreFamily) : globePosition,
             geoSource: coordinates.source,
             genreFamily,
-            primaryTag: station.radioBrowser.tags[0] || genreFamily,
             popularity: Math.min(
                 1,
                 Math.log1p(station.radioBrowser.clickCount) / Math.log(100_001),

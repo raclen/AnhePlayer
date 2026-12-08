@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type KeyboardEvent,
+} from 'react';
 import { useNavigate } from 'react-router';
 import {
     AlertTriangle,
@@ -7,7 +15,6 @@ import {
     ChevronLeft,
     ChevronRight,
     Globe2,
-    History,
     Lock,
     Maximize2,
     Minimize2,
@@ -19,7 +26,6 @@ import {
     SkipForward,
     Sparkles,
     Square,
-    Trash2,
     Unlock,
     Volume1,
     Volume2,
@@ -38,9 +44,12 @@ import {
 } from '@common/radioBrowser';
 import {
     DOMESTIC_RADIO_CATEGORIES,
+    isLegacyDomesticRadioFavorite,
+    matchLegacyDomesticRadioFavorite,
     normalizeDomesticRegion,
     type DomesticRadioFilter,
 } from '@infra/radio/domesticCatalog';
+import type { RadioPlaybackFailure } from '@infra/radio/playbackAttempts';
 import type { IRadioStationFilters } from '@infra/radioBrowser/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
 import appConfig from '@infra/appConfig/renderer';
@@ -52,25 +61,16 @@ import RadioScene, { type IRadioSceneHandle } from './components/RadioScene';
 import {
     radioAudioPlayer,
     useRadioCurrentStation,
-    useRadioPlaybackState,
+    useRadioPlayback,
     useRadioVolume,
 } from './services/radioAudioPlayer';
-import {
-    useRadioHistory,
-    removeFromRadioHistory,
-    clearRadioHistory,
-} from './services/radioHistory';
 import {
     buildRadioSceneNodes,
     RADIO_GENRE_FAMILIES,
     type RadioGenreFamily,
     type RadioSceneLayout,
 } from './data/sceneLayout';
-import {
-    useDomesticRadioSearch,
-    useInternationalRadioSearch,
-    useRadioExplorer,
-} from './useRadioExplorer';
+import { useRadioExplorer, useRadioStationList } from './useRadioExplorer';
 import { formatCountryName, formatLanguageName } from './utils/geoLanguageMap';
 import './index.scss';
 
@@ -95,7 +95,22 @@ const INTERNATIONAL_GENRE_TAGS: Record<RadioGenreFamily, string> = {
     嘻哈: 'hip hop',
 };
 
-type TuningState = 'idle' | 'interacting' | 'settling' | 'locked' | 'buffering' | 'error';
+type TuningState = 'idle' | 'interacting' | 'settling' | 'locked';
+type StationPanel = 'search' | 'category';
+const STATION_PANEL_ID = 'radio-station-list';
+const PLAYBACK_FAILURE_LABELS: Record<RadioPlaybackFailure, string> = {
+    lookup: 'radio.stream_lookup_failed',
+    unavailable: 'radio.stream_unavailable',
+    timeout: 'radio.stream_timeout',
+    unreadable: 'radio.stream_unreadable',
+    network: 'radio.play_failed',
+};
+const FAVORITE_LOOKUP_LABELS = {
+    pending: 'radio.favorite_lookup_pending',
+    missing: 'radio.favorite_lookup_missing',
+    ambiguous: 'radio.favorite_lookup_ambiguous',
+    error: 'radio.favorite_lookup_error',
+} as const;
 
 const cacheTimeFormat = new Intl.DateTimeFormat('zh-CN', {
     month: 'numeric',
@@ -120,19 +135,33 @@ export default function RadioPage() {
     const { t } = useTranslation();
     const navigate = useNavigate();
     const radioStation = useRadioCurrentStation();
-    const radioState = useRadioPlaybackState();
+    const { state: radioState, failure: radioFailure } = useRadioPlayback();
     const currentTheme = useCurrentThemePack();
-    const favorites = useRadioFavorites();
+    const savedFavorites = useRadioFavorites();
     const volume = useRadioVolume();
     const prevVolumeRef = useRef(1);
     const sceneRef = useRef<IRadioSceneHandle>(null);
+    const searchButtonRef = useRef<HTMLButtonElement>(null);
+    const panelTriggerRef = useRef<HTMLButtonElement | null>(null);
     const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const tuneGenerationRef = useRef(0);
     const lastTuneAtRef = useRef(0);
 
-    const [layout, setLayout] = useState<RadioSceneLayout>('globe');
+    const [internationalLayout, setInternationalLayout] = useState<RadioSceneLayout>('globe');
     const [modeConfig] = useConfigValue('radio.mode');
     const mode = normalizeRadioMode(modeConfig);
+    const isDomestic = mode === 'domestic';
+    const layout = isDomestic ? 'globe' : internationalLayout;
+    const directoryPlatform = isDomestic ? DOMESTIC_RADIO_PLATFORM : RADIO_BROWSER_PLATFORM;
+    const favorites = useMemo(
+        () =>
+            savedFavorites.filter(
+                (station) =>
+                    station.platform === directoryPlatform ||
+                    (isDomestic && isLegacyDomesticRadioFavorite(station)),
+            ),
+        [directoryPlatform, isDomestic, savedFavorites],
+    );
     const [domesticRegionConfig] = useConfigValue('radio.domesticRegion');
     const domesticRegion = normalizeDomesticRegion(domesticRegionConfig);
     const [configBitrate] = useConfigValue('radio.bitrate');
@@ -165,32 +194,33 @@ export default function RadioPage() {
     const [selectedKey, setSelectedKey] = useState<string | null>(null);
     const [hoveredKey, setHoveredKey] = useState<string | null>(null);
     const [injectedStation, setInjectedStation] = useState<IRadioStation | null>(null);
-    const [searchOpen, setSearchOpen] = useState(false);
+    const [stationPanel, setStationPanel] = useState<StationPanel | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
+    const [categoryNavigation, setCategoryNavigation] = useState<IRadioStation[] | null>(null);
+    const panelOpen = stationPanel !== null;
+    const categoryListOpen = stationPanel === 'category';
     const [favoritesOpen, setFavoritesOpen] = useState(false);
-    const [historyOpen, setHistoryOpen] = useState(false);
-    const historyList = useRadioHistory();
+    const favoriteLookupRef = useRef<AbortController | null>(null);
+    const [favoriteLookup, setFavoriteLookup] = useState<{
+        key: string;
+        status: keyof typeof FAVORITE_LOOKUP_LABELS;
+    } | null>(null);
     const [locked, setLocked] = useState(false);
     const [tuningState, setTuningState] = useState<TuningState>('idle');
     const [webglLost, setWebglLost] = useState(false);
     const [isFullscreen, setIsFullscreen] = useState(() => !!document.fullscreenElement);
 
     const directory = useRadioExplorer(mode, exploreFilters, domesticRegion, domesticCategory);
-    const { stations, status, hasDirectory, retry: retryDirectory } = directory;
-    const domesticSearch = useDomesticRadioSearch(
-        searchQuery,
-        searchOpen && mode === 'domestic',
-        domesticRegion,
-        domesticCategory,
-        directory,
-    );
-    const internationalSearch = useInternationalRadioSearch(
-        searchQuery,
-        searchOpen && mode === 'international',
-        filters,
-    );
+    const {
+        stations,
+        domesticFavoriteCandidates,
+        status,
+        hasDirectory,
+        retry: retryDirectory,
+    } = directory;
     const {
         results: searchResults,
+        navigationStations,
         status: searchStatus,
         loadingMore: loadingMoreSearch,
         cachedAt: searchCachedAt,
@@ -198,7 +228,27 @@ export default function RadioPage() {
         canLoadMore: canLoadMoreSearch,
         retry: retrySearch,
         loadMore: loadMoreSearch,
-    } = mode === 'domestic' ? domesticSearch : internationalSearch;
+    } = useRadioStationList(
+        panelOpen ? searchQuery : null,
+        mode,
+        directory,
+        domesticRegion,
+        domesticCategory,
+        categoryListOpen ? exploreFilters : filters,
+        categoryListOpen,
+    );
+    const categoryName = isDomestic
+        ? domesticCategory === 'all'
+            ? ALL_STATIONS
+            : t(`radio.category_${domesticCategory}`)
+        : activeGenre;
+    const categoryRegion = isDomestic
+        ? domesticRegion || t('radio.all_domestic_regions')
+        : filters.countryCode
+          ? formatCountryName(filters.countryCode, filters.countryCode)
+          : t('radio.worldwide');
+    const categoryLabel = `${categoryName} · ${categoryRegion}`;
+    const stationQueue = categoryListOpen ? navigationStations : (categoryNavigation ?? stations);
     const searchCacheHint =
         searchCachedAt !== undefined
             ? t('radio.cached_channels_at', { time: cacheTimeFormat.format(searchCachedAt) })
@@ -217,8 +267,11 @@ export default function RadioPage() {
         [stations],
     );
     const injectedNode = useMemo(
-        () => injectedStation && buildRadioSceneNodes([injectedStation])[0],
-        [injectedStation],
+        () =>
+            injectedStation?.platform === directoryPlatform
+                ? buildRadioSceneNodes([injectedStation])[0]
+                : null,
+        [directoryPlatform, injectedStation],
     );
     const nodes = useMemo(() => {
         if (!injectedNode || listedNodes.some((node) => node.key === injectedNode.key))
@@ -272,22 +325,66 @@ export default function RadioPage() {
             el.removeEventListener('wheel', handleWheel);
         };
     }, [checkScrollBounds, mode]);
-    const playingKey = radioStation
-        ? compositeKey(radioStation.platform, String(radioStation.id))
-        : null;
+    const playingStation = radioStation?.platform === directoryPlatform ? radioStation : null;
+    const playingKey = playingStation ? stationKey(playingStation) : null;
+    const selectedNode = selectedKey ? nodeByKey.get(selectedKey) : undefined;
     const selectedStation = selectedKey
-        ? (nodeByKey.get(selectedKey)?.station ??
-          (selectedKey === playingKey ? radioStation : null))
+        ? (selectedNode?.station ?? (selectedKey === playingKey ? playingStation : null))
         : null;
     const hoveredStation = hoveredKey ? (nodeByKey.get(hoveredKey)?.station ?? null) : null;
     const selectedFavorite = useRadioIsFavorite(
-        selectedStation ?? { platform: RADIO_BROWSER_PLATFORM, id: '' },
+        selectedStation ?? { platform: directoryPlatform, id: '' },
     );
-    const isPlaying = radioState === 'playing';
+    const isPlaying = !!playingStation && radioState === 'playing';
+    const playFailureLabel = t(PLAYBACK_FAILURE_LABELS[radioFailure ?? 'network']);
+
+    const cancelAutoTune = useCallback(() => {
+        if (settleTimerRef.current !== null) clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+    }, []);
+
+    const closeStationPanel = useCallback(
+        (restoreFocus = false) => {
+            if (categoryListOpen) {
+                setCategoryNavigation(navigationStations.length ? navigationStations : null);
+            }
+            setStationPanel(null);
+            setSearchQuery('');
+            if (restoreFocus && panelOpen) panelTriggerRef.current?.focus({ preventScroll: true });
+        },
+        [categoryListOpen, navigationStations, panelOpen],
+    );
+
+    const openSearch = useCallback(() => {
+        closeStationPanel();
+        cancelAutoTune();
+        setFavoritesOpen(false);
+        panelTriggerRef.current = searchButtonRef.current;
+        setStationPanel('search');
+    }, [cancelAutoTune, closeStationPanel]);
+
+    const cancelFavoriteLookup = useCallback(() => {
+        favoriteLookupRef.current?.abort();
+        favoriteLookupRef.current = null;
+        setFavoriteLookup(null);
+    }, []);
+
+    useLayoutEffect(() => {
+        setFavoriteLookup(null);
+        return () => {
+            favoriteLookupRef.current?.abort();
+            favoriteLookupRef.current = null;
+        };
+    }, [directoryPlatform, favoritesOpen]);
+
+    useLayoutEffect(() => {
+        if (radioStation && radioStation.platform !== directoryPlatform) radioAudioPlayer.stop();
+    }, [directoryPlatform, radioStation]);
 
     const VolumeIcon = volume === 0 ? VolumeX : volume < 0.4 ? Volume1 : Volume2;
 
     const handleExit = useCallback(() => {
+        cancelFavoriteLookup();
         radioAudioPlayer.stop();
         if (typeof navigation !== 'undefined' && (navigation as any).canGoBack) {
             window.history.back();
@@ -296,7 +393,7 @@ export default function RadioPage() {
         } else {
             navigate(`/${RoutePaths.RecommendSheets}`);
         }
-    }, [navigate]);
+    }, [cancelFavoriteLookup, navigate]);
 
     // 退出电台页面时停止播放并释放音频资源
     useEffect(() => {
@@ -367,65 +464,61 @@ export default function RadioPage() {
 
     useEffect(() => {
         return () => {
-            if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+            cancelAutoTune();
             tuneGenerationRef.current++;
         };
-    }, []);
+    }, [cancelAutoTune]);
 
     useEffect(() => {
-        if (!locked && !searchOpen && !favoritesOpen && !historyOpen) return;
-        if (settleTimerRef.current) {
-            clearTimeout(settleTimerRef.current);
-            settleTimerRef.current = null;
-        }
+        if (!locked && !panelOpen && !favoritesOpen) return;
+        cancelAutoTune();
         setTuningState(locked ? 'locked' : 'idle');
-    }, [favoritesOpen, historyOpen, locked, searchOpen]);
+    }, [cancelAutoTune, favoritesOpen, locked, panelOpen]);
 
     useEffect(() => {
-        if (settleTimerRef.current) {
-            clearTimeout(settleTimerRef.current);
-            settleTimerRef.current = null;
-        }
+        cancelAutoTune();
         setTuningState(locked ? 'locked' : 'idle');
-    }, [filters, locked]);
+    }, [cancelAutoTune, filters, locked]);
 
-    useEffect(() => {
-        if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+    useLayoutEffect(() => {
+        cancelAutoTune();
+        cancelFavoriteLookup();
         tuneGenerationRef.current++;
         setActiveGenre(ALL_STATIONS);
         setDomesticCategory('all');
         setSelectedKey(null);
         setHoveredKey(null);
         setInjectedStation(null);
+        setStationPanel(null);
+        setSearchQuery('');
+        setCategoryNavigation(null);
         setTuningState((state) => (state === 'locked' ? 'locked' : 'idle'));
         sceneRef.current?.highlightGenreFamily(null);
-    }, [mode, domesticRegion]);
+    }, [cancelAutoTune, cancelFavoriteLookup, mode, domesticRegion, filters]);
 
     const tuneStation = useCallback(
         async (station: IRadioStation, automatic = false) => {
+            if (station.platform !== directoryPlatform) return;
+            cancelAutoTune();
+            cancelFavoriteLookup();
             const key = stationKey(station);
             if (
-                automatic &&
                 playingKey === key &&
-                radioState !== 'idle' &&
-                radioState !== 'error'
+                (radioState === 'buffering' ||
+                    radioState === 'playing' ||
+                    (automatic && radioState === 'paused'))
             ) {
                 setTuningState(locked ? 'locked' : 'idle');
                 return;
             }
-            if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
             const generation = ++tuneGenerationRef.current;
-            setTuningState('buffering');
-            try {
-                await radioAudioPlayer.play(station);
+            setTuningState(locked ? 'locked' : 'idle');
+            if (await radioAudioPlayer.play(station)) {
                 if (generation !== tuneGenerationRef.current) return;
                 lastTuneAtRef.current = Date.now();
-                setTuningState(locked ? 'locked' : 'idle');
-            } catch {
-                if (generation === tuneGenerationRef.current) setTuningState('error');
             }
         },
-        [locked, playingKey, radioState],
+        [cancelAutoTune, cancelFavoriteLookup, directoryPlatform, locked, playingKey, radioState],
     );
 
     const focusStation = useCallback(
@@ -439,14 +532,14 @@ export default function RadioPage() {
     );
 
     const handleInteractionStart = useCallback(() => {
-        if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+        cancelAutoTune();
         setTuningState(locked ? 'locked' : 'interacting');
-    }, [locked]);
+    }, [cancelAutoTune, locked]);
 
     const handleInteractionEnd = useCallback(
         (centerKey: string | null) => {
-            if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
-            if (!centerKey || locked || searchOpen || favoritesOpen || historyOpen) {
+            cancelAutoTune();
+            if (!centerKey || locked || panelOpen || favoritesOpen) {
                 setTuningState(locked ? 'locked' : 'idle');
                 return;
             }
@@ -469,32 +562,45 @@ export default function RadioPage() {
                 }
             }, 700);
         },
-        [favoritesOpen, historyOpen, locked, nodeByKey, searchOpen, tuneStation],
+        [cancelAutoTune, favoritesOpen, locked, nodeByKey, panelOpen, tuneStation],
     );
 
     const handlePlayClick = useCallback(() => {
         if (!selectedStation) return;
         const key = stationKey(selectedStation);
         if (key === playingKey && radioState !== 'error') {
+            cancelAutoTune();
+            cancelFavoriteLookup();
             radioAudioPlayer.togglePlayPause();
         } else {
             void tuneStation(selectedStation);
         }
-    }, [playingKey, radioState, selectedStation, tuneStation]);
+    }, [
+        cancelAutoTune,
+        cancelFavoriteLookup,
+        playingKey,
+        radioState,
+        selectedStation,
+        tuneStation,
+    ]);
 
     const moveSelection = useCallback(
-        (direction: -1 | 1, play = false) => {
-            if (nodes.length === 0) return;
-            const currentIndex = Math.max(
-                0,
-                nodes.findIndex((node) => node.key === selectedKey),
+        (direction: -1 | 1) => {
+            if (!stationQueue.length) return;
+            const currentIndex = stationQueue.findIndex(
+                (station) => stationKey(station) === selectedKey,
             );
-            const nextNode = nodes[(currentIndex + direction + nodes.length) % nodes.length];
-            setSelectedKey(nextNode.key);
-            sceneRef.current?.focusNode(nextNode.key);
-            if (play) tuneStation(nextNode.station);
+            const nextIndex =
+                currentIndex < 0
+                    ? direction === 1
+                        ? 0
+                        : stationQueue.length - 1
+                    : (currentIndex + direction + stationQueue.length) % stationQueue.length;
+            const nextStation = stationQueue[nextIndex];
+            focusStation(nextStation);
+            void tuneStation(nextStation);
         },
-        [nodes, selectedKey, tuneStation],
+        [focusStation, selectedKey, stationQueue, tuneStation],
     );
 
     const toggleFavorite = useCallback(() => {
@@ -505,72 +611,108 @@ export default function RadioPage() {
 
     const chooseExternalStation = useCallback(
         (station: IRadioStation) => {
+            if (station.platform !== directoryPlatform) return;
             focusStation(station);
-            tuneStation(station);
-            setSearchOpen(false);
+            void tuneStation(station);
+            if (!categoryListOpen) closeStationPanel(true);
             setFavoritesOpen(false);
-            setHistoryOpen(false);
-            setSearchQuery('');
         },
-        [focusStation, tuneStation],
+        [categoryListOpen, closeStationPanel, directoryPlatform, focusStation, tuneStation],
     );
 
-    const resetFilterSelection = () => {
-        if (settleTimerRef.current) {
-            clearTimeout(settleTimerRef.current);
-            settleTimerRef.current = null;
+    const chooseFavorite = async (favorite: IRadioStation) => {
+        if (favorite.platform === directoryPlatform) {
+            chooseExternalStation(favorite);
+            return;
         }
-        setInjectedStation(null);
-        setHoveredKey(null);
+        if (!isDomestic || !isLegacyDomesticRadioFavorite(favorite)) return;
+
+        const key = stationKey(favorite);
+        if (favoriteLookup?.key === key && favoriteLookup.status === 'pending') return;
+        cancelFavoriteLookup();
+        const controller = new AbortController();
+        const { signal } = controller;
+        favoriteLookupRef.current = controller;
+        setFavoriteLookup({ key, status: 'pending' });
+        try {
+            let candidates = domesticFavoriteCandidates;
+            if (!candidates) {
+                const { loadDomesticDirectory } = await import('@infra/radio/domestic');
+                candidates = (await loadDomesticDirectory('all', signal)).favoriteCandidates;
+            }
+            signal.throwIfAborted();
+            if (!candidates) {
+                setFavoriteLookup({ key, status: 'error' });
+                return;
+            }
+            const result = matchLegacyDomesticRadioFavorite(favorite, candidates);
+            if (result.status === 'matched') {
+                // 旧收藏仍留在共享歌单；只用新来源 ID 定位与收听，不改写记录。
+                chooseExternalStation(result.station);
+            } else {
+                setFavoriteLookup({ key, status: result.status });
+            }
+        } catch {
+            if (!signal.aborted) setFavoriteLookup({ key, status: 'error' });
+        } finally {
+            if (favoriteLookupRef.current === controller) favoriteLookupRef.current = null;
+        }
+    };
+
+    const openCategoryList = (trigger: HTMLButtonElement, changed: boolean) => {
+        cancelFavoriteLookup();
+        cancelAutoTune();
+        if (changed) {
+            setCategoryNavigation(null);
+            setInjectedStation(null);
+            setHoveredKey(null);
+        }
         setTuningState((state) =>
             state === 'settling' || state === 'interacting' ? 'idle' : state,
         );
+        panelTriggerRef.current = trigger;
+        setFavoritesOpen(false);
+        setSearchQuery('');
+        setStationPanel('category');
     };
 
-    const handleDomesticCategoryClick = (category: DomesticRadioFilter) => {
-        if (category === domesticCategory) return;
-        // 与移动端一致，切分类只更新目录，不启动或切换当前播放。
-        resetFilterSelection();
+    const handleDomesticCategoryClick = (
+        category: DomesticRadioFilter,
+        trigger: HTMLButtonElement,
+    ) => {
+        openCategoryList(trigger, category !== domesticCategory);
         setDomesticCategory(category);
     };
 
-    const handleGenreChipClick = (genre: InternationalRadioFilter) => {
-        resetFilterSelection();
+    const handleGenreChipClick = (genre: InternationalRadioFilter, trigger: HTMLButtonElement) => {
+        openCategoryList(trigger, genre !== activeGenre);
         setActiveGenre(genre);
-        if (genre === ALL_STATIONS) {
-            sceneRef.current?.highlightGenreFamily(null);
-            return;
+        sceneRef.current?.highlightGenreFamily(genre === ALL_STATIONS ? null : genre);
+        if (internationalLayout === 'genres' && genre !== ALL_STATIONS) {
+            sceneRef.current?.focusGenreFamily(genre, true);
         }
-        setLayout('genres');
-        sceneRef.current?.focusGenreFamily(genre, true);
-        sceneRef.current?.highlightGenreFamily(genre);
     };
 
     useEffect(() => {
         const handleKeyDown = (event: globalThis.KeyboardEvent) => {
             const target = event.target as HTMLElement | null;
+            if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+            if (event.key === 'Escape' && panelOpen) {
+                event.preventDefault();
+                closeStationPanel(true);
+                return;
+            }
             if (
                 target?.closest(
                     'input, textarea, select, button, a, [role="button"], [contenteditable="true"]',
-                ) ||
-                event.ctrlKey ||
-                event.metaKey ||
-                event.altKey
+                )
             ) {
                 return;
             }
             if (event.key === 'Escape') {
                 event.preventDefault();
-                if (searchOpen) {
-                    setSearchOpen(false);
-                    return;
-                }
                 if (favoritesOpen) {
                     setFavoritesOpen(false);
-                    return;
-                }
-                if (historyOpen) {
-                    setHistoryOpen(false);
                     return;
                 }
                 handleExit();
@@ -578,9 +720,11 @@ export default function RadioPage() {
             }
             if (event.key === '/') {
                 event.preventDefault();
-                setSearchOpen(true);
+                openSearch();
             } else if (event.key.toLowerCase() === 'g') {
-                setLayout((current) => (current === 'globe' ? 'genres' : 'globe'));
+                if (!isDomestic) {
+                    setInternationalLayout((current) => (current === 'globe' ? 'genres' : 'globe'));
+                }
             } else if (event.key.toLowerCase() === 'f') {
                 toggleFavorite();
             } else if (event.key.toLowerCase() === 'l') {
@@ -589,34 +733,45 @@ export default function RadioPage() {
                 event.preventDefault();
                 handlePlayClick();
             } else if (event.key === 'ArrowLeft') {
-                moveSelection(-1, true);
+                moveSelection(-1);
             } else if (event.key === 'ArrowRight') {
-                moveSelection(1, true);
+                moveSelection(1);
             }
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [
+        closeStationPanel,
         favoritesOpen,
-        historyOpen,
         handleExit,
         handlePlayClick,
+        isDomestic,
         moveSelection,
-        searchOpen,
+        openSearch,
+        panelOpen,
         toggleFavorite,
     ]);
 
-    const tuningLabel = locked
-        ? t('radio.tuning_locked')
-        : tuningState === 'interacting'
-          ? t('radio.tuning_browsing')
-          : tuningState === 'settling'
-            ? t('radio.tuning_settling')
-            : tuningState === 'buffering'
-              ? t('radio.tuning_buffering')
-              : tuningState === 'error'
-                ? t('radio.play_failed')
-                : t('radio.tuning_ready');
+    const visualTuningState =
+        playingKey && (radioState === 'buffering' || radioState === 'error')
+            ? radioState
+            : tuningState;
+    const tuningLabel =
+        visualTuningState === 'error'
+            ? playFailureLabel
+            : t(
+                  visualTuningState === 'buffering'
+                      ? 'radio.tuning_buffering'
+                      : locked
+                        ? 'radio.tuning_locked'
+                        : tuningState === 'interacting'
+                          ? 'radio.tuning_browsing'
+                          : tuningState === 'settling'
+                            ? 'radio.tuning_settling'
+                            : isDomestic
+                              ? 'radio.tuning_ready_globe'
+                              : 'radio.tuning_ready',
+              );
 
     return (
         <div className="p-radio-explorer">
@@ -628,12 +783,19 @@ export default function RadioPage() {
                 playingKey={playingKey}
                 isLivePlaying={isPlaying}
                 onHover={setHoveredKey}
-                onSelect={(key) => setSelectedKey(key)}
+                onSelect={(key) => {
+                    if (!nodeByKey.has(key)) return;
+                    cancelAutoTune();
+                    cancelFavoriteLookup();
+                    setSelectedKey(key);
+                    setTuningState(locked ? 'locked' : 'idle');
+                }}
                 onInteractionStart={handleInteractionStart}
                 onInteractionEnd={handleInteractionEnd}
                 onContextLost={() => {
+                    cancelAutoTune();
                     setWebglLost(true);
-                    setTuningState('error');
+                    setTuningState(locked ? 'locked' : 'idle');
                 }}
                 onContextRestored={() => setWebglLost(false)}
             />
@@ -657,58 +819,44 @@ export default function RadioPage() {
                 <div className="p-radio-explorer__top-right">
                     <div className="p-radio-explorer__tools">
                         <button
-                            className={`p-radio-explorer__icon-btn ${searchOpen ? 'is-active' : ''}`}
+                            ref={searchButtonRef}
+                            className={`p-radio-explorer__icon-btn ${stationPanel === 'search' ? 'is-active' : ''}`}
                             type="button"
                             title={t('radio.search_station')}
                             aria-label={t('radio.search_station')}
-                            aria-expanded={searchOpen}
+                            aria-controls={stationPanel === 'search' ? STATION_PANEL_ID : undefined}
+                            aria-expanded={stationPanel === 'search'}
                             onClick={() => {
-                                setSearchOpen((current) => !current);
-                                setFavoritesOpen(false);
-                                setHistoryOpen(false);
+                                if (stationPanel === 'search') closeStationPanel();
+                                else openSearch();
                             }}
                         >
                             <Search size={16} />
                         </button>
-                        <div
-                            className="p-radio-explorer__view-switch"
-                            role="group"
-                            aria-label={t('radio.view_mode')}
-                        >
-                            <button
-                                type="button"
-                                className={layout === 'globe' ? 'is-active' : undefined}
-                                onClick={() => setLayout('globe')}
+                        {!isDomestic && (
+                            <div
+                                className="p-radio-explorer__view-switch"
+                                role="group"
+                                aria-label={t('radio.view_mode')}
                             >
-                                <Globe2 size={14} />
-                                {t('radio.globe')}
-                            </button>
-                            <button
-                                type="button"
-                                className={layout === 'genres' ? 'is-active' : undefined}
-                                onClick={() => setLayout('genres')}
-                            >
-                                <Sparkles size={14} />
-                                {t('radio.genre_nebula')}
-                            </button>
-                        </div>
-                        <button
-                            className={`p-radio-explorer__saved-btn ${historyOpen ? 'is-active' : ''}`}
-                            type="button"
-                            title={t('radio.history')}
-                            aria-label={`${t('radio.history')} ${historyList.length}`}
-                            aria-expanded={historyOpen}
-                            onClick={() => {
-                                setHistoryOpen((current) => !current);
-                                setFavoritesOpen(false);
-                                setSearchOpen(false);
-                            }}
-                        >
-                            <History size={15} />
-                            <span className="p-radio-explorer__toolbar-label">
-                                {t('radio.history')} {historyList.length}
-                            </span>
-                        </button>
+                                <button
+                                    type="button"
+                                    className={layout === 'globe' ? 'is-active' : undefined}
+                                    onClick={() => setInternationalLayout('globe')}
+                                >
+                                    <Globe2 size={14} />
+                                    {t('radio.globe')}
+                                </button>
+                                <button
+                                    type="button"
+                                    className={layout === 'genres' ? 'is-active' : undefined}
+                                    onClick={() => setInternationalLayout('genres')}
+                                >
+                                    <Sparkles size={14} />
+                                    {t('radio.genre_nebula')}
+                                </button>
+                            </div>
+                        )}
                         <button
                             className={`p-radio-explorer__saved-btn ${favoritesOpen ? 'is-active' : ''}`}
                             type="button"
@@ -716,9 +864,9 @@ export default function RadioPage() {
                             aria-label={`${t('radio.favorites')} ${favorites.length}`}
                             aria-expanded={favoritesOpen}
                             onClick={() => {
+                                cancelAutoTune();
                                 setFavoritesOpen((current) => !current);
-                                setHistoryOpen(false);
-                                setSearchOpen(false);
+                                closeStationPanel();
                             }}
                         >
                             <Bookmark size={15} />
@@ -773,60 +921,129 @@ export default function RadioPage() {
                 </div>
             </header>
 
-            {searchOpen && (
+            {panelOpen && (
                 <section
-                    className="p-radio-explorer__search-panel"
-                    aria-label={t('radio.search_station')}
+                    id={STATION_PANEL_ID}
+                    key={categoryListOpen ? `category:${categoryName}` : stationPanel}
+                    className={
+                        categoryListOpen
+                            ? 'p-radio-explorer__search-panel p-radio-explorer__search-panel--category'
+                            : 'p-radio-explorer__search-panel'
+                    }
+                    aria-label={categoryListOpen ? categoryLabel : t('radio.search_station')}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            closeStationPanel(true);
+                        }
+                    }}
                 >
-                    <Search size={16} />
+                    {categoryListOpen && (
+                        <h2 className="p-radio-explorer__category-title" title={categoryLabel}>
+                            {categoryLabel}
+                        </h2>
+                    )}
+                    <Search size={16} aria-hidden="true" />
                     <input
                         autoFocus
                         value={searchQuery}
-                        placeholder={t('radio.search_placeholder')}
+                        aria-label={t(
+                            categoryListOpen ? 'radio.search_category' : 'radio.search_station',
+                        )}
+                        placeholder={t(
+                            categoryListOpen ? 'radio.search_category' : 'radio.search_placeholder',
+                        )}
                         onChange={(event) => setSearchQuery(event.target.value)}
                         onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
-                            if (event.key === 'Escape') setSearchOpen(false);
-                            if (event.key === 'Enter' && searchResults[0]) {
+                            if (
+                                event.key === 'Enter' &&
+                                !event.nativeEvent.isComposing &&
+                                searchResults[0]
+                            ) {
+                                event.preventDefault();
                                 chooseExternalStation(searchResults[0]);
                             }
                         }}
                     />
                     <button
                         type="button"
-                        onClick={() => setSearchOpen(false)}
+                        onClick={() => closeStationPanel(true)}
                         aria-label={t('common.close')}
                     >
                         <X size={15} />
                     </button>
-                    {(mode === 'domestic' || searchQuery.trim()) && (
-                        <div key={searchQuery.trim()} className="p-radio-explorer__search-results">
+                    {(categoryListOpen || isDomestic || searchQuery.trim()) && (
+                        <div
+                            key={`${categoryName}:${searchQuery.trim()}`}
+                            className="p-radio-explorer__search-results"
+                            aria-busy={searchStatus === RequestStatus.Pending}
+                        >
                             {searchNotice && (
                                 <span role="status" title={searchCacheHint}>
                                     {searchNotice}
                                 </span>
                             )}
-                            {searchResults.map((station) => (
-                                <button
-                                    type="button"
-                                    key={stationKey(station)}
-                                    onClick={() => chooseExternalStation(station)}
-                                >
-                                    <strong>{station.title}</strong>
-                                    <span>
-                                        {[
-                                            stationRegion(station),
-                                            formatLanguageName(station.radioBrowser.language),
-                                            station.album,
-                                        ]
-                                            .filter(Boolean)
-                                            .join(' · ')}
-                                    </span>
-                                </button>
-                            ))}
+                            {searchResults.map((station) => {
+                                const key = stationKey(station);
+                                const current = key === playingKey;
+                                const failed = current && radioState === 'error';
+                                const label = !current
+                                    ? null
+                                    : radioState === 'playing'
+                                      ? t('radio.now_playing')
+                                      : radioState === 'buffering'
+                                        ? t('radio.tuning_buffering')
+                                        : failed
+                                          ? playFailureLabel
+                                          : null;
+                                return (
+                                    <button
+                                        type="button"
+                                        key={key}
+                                        className={`p-radio-explorer__station-option${failed ? ' is-error' : label ? ' is-active' : ''}`}
+                                        aria-current={label ? true : undefined}
+                                        onClick={() => chooseExternalStation(station)}
+                                    >
+                                        <span className="p-radio-explorer__station-option-text">
+                                            <strong title={station.title}>{station.title}</strong>
+                                            <span>
+                                                {[
+                                                    stationRegion(station),
+                                                    formatLanguageName(
+                                                        station.radioBrowser.language,
+                                                    ),
+                                                    station.album,
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(' · ')}
+                                            </span>
+                                        </span>
+                                        {label && (
+                                            <span
+                                                className="p-radio-explorer__station-option-state"
+                                                title={label}
+                                            >
+                                                {label}
+                                            </span>
+                                        )}
+                                    </button>
+                                );
+                            })}
                             {loadingMoreSearch && <span role="status">{t('common.loading')}…</span>}
                             {searchStatus === RequestStatus.Done &&
                                 searchResults.length === 0 &&
-                                !canLoadMoreSearch && <span role="status">{t('radio.empty')}</span>}
+                                !canLoadMoreSearch && (
+                                    <span role="status">
+                                        {t(
+                                            isDomestic &&
+                                                domesticCategory === 'bilingual' &&
+                                                !searchQuery.trim()
+                                                ? 'radio.bilingual_empty'
+                                                : 'radio.empty',
+                                        )}
+                                    </span>
+                                )}
                             {searchStatus === RequestStatus.Error && (
                                 <button
                                     className="p-radio-explorer__search-more"
@@ -850,65 +1067,6 @@ export default function RadioPage() {
                 </section>
             )}
 
-            {historyOpen && (
-                <aside
-                    className="p-radio-explorer__favorites p-radio-explorer__history-drawer"
-                    aria-label={t('radio.history')}
-                >
-                    <header>
-                        <div>
-                            <History size={16} />
-                            <strong>{t('radio.history')}</strong>
-                        </div>
-                        <div className="p-radio-explorer__drawer-header-actions">
-                            {historyList.length > 0 && (
-                                <button
-                                    type="button"
-                                    onClick={() => clearRadioHistory()}
-                                    title={t('radio.clear_history')}
-                                    aria-label={t('radio.clear_history')}
-                                    className="p-radio-explorer__clear-btn"
-                                >
-                                    <Trash2 size={14} />
-                                </button>
-                            )}
-                            <button
-                                type="button"
-                                onClick={() => setHistoryOpen(false)}
-                                aria-label={t('common.close')}
-                            >
-                                <X size={15} />
-                            </button>
-                        </div>
-                    </header>
-                    {historyList.length === 0 ? (
-                        <p>{t('radio.history_empty')}</p>
-                    ) : (
-                        <div className="p-radio-explorer__favorite-list">
-                            {historyList.map((station) => (
-                                <div key={stationKey(station)}>
-                                    <button
-                                        type="button"
-                                        onClick={() => chooseExternalStation(station)}
-                                    >
-                                        <strong>{station.title}</strong>
-                                        <span>{station.artist}</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        aria-label={t('radio.remove_history')}
-                                        title={t('radio.remove_history')}
-                                        onClick={() => removeFromRadioHistory(station)}
-                                    >
-                                        <X size={13} />
-                                    </button>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </aside>
-            )}
-
             {favoritesOpen && (
                 <aside className="p-radio-explorer__favorites" aria-label={t('radio.favorites')}>
                     <header>
@@ -928,24 +1086,36 @@ export default function RadioPage() {
                         <p>{t('radio.favorites_empty')}</p>
                     ) : (
                         <div className="p-radio-explorer__favorite-list">
-                            {favorites.map((station) => (
-                                <div key={stationKey(station)}>
-                                    <button
-                                        type="button"
-                                        onClick={() => chooseExternalStation(station)}
-                                    >
-                                        <strong>{station.title}</strong>
-                                        <span>{station.artist}</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        aria-label={t('radio.remove_favorite')}
-                                        onClick={() => musicSheet.removeRadioFavorite(station)}
-                                    >
-                                        <X size={13} />
-                                    </button>
-                                </div>
-                            ))}
+                            {favorites.map((station) => {
+                                const key = stationKey(station);
+                                const lookup = favoriteLookup?.key === key ? favoriteLookup : null;
+                                const detail = lookup
+                                    ? t(FAVORITE_LOOKUP_LABELS[lookup.status])
+                                    : station.platform !== directoryPlatform
+                                      ? t('radio.favorite_legacy_domestic')
+                                      : stationRegion(station);
+                                return (
+                                    <div key={key}>
+                                        <button
+                                            type="button"
+                                            onClick={() => void chooseFavorite(station)}
+                                        >
+                                            <strong>{station.title}</strong>
+                                            <span aria-live="polite">{detail}</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            aria-label={t('radio.remove_favorite')}
+                                            onClick={() => {
+                                                if (lookup) cancelFavoriteLookup();
+                                                musicSheet.removeRadioFavorite(station);
+                                            }}
+                                        >
+                                            <X size={13} />
+                                        </button>
+                                    </div>
+                                );
+                            })}
                         </div>
                     )}
                 </aside>
@@ -955,7 +1125,7 @@ export default function RadioPage() {
                 <span />
                 <span />
             </div>
-            <div className={`p-radio-explorer__tuning is-${tuningState}`} aria-live="polite">
+            <div className={`p-radio-explorer__tuning is-${visualTuningState}`} aria-live="polite">
                 {tuningLabel}
             </div>
 
@@ -976,16 +1146,16 @@ export default function RadioPage() {
                             </span>
                         ) : (
                             <span className="p-radio-explorer__select-badge">
-                                {t(
-                                    playingKey === selectedKey && radioState === 'error'
-                                        ? 'radio.play_failed'
-                                        : playingKey === selectedKey && radioState === 'buffering'
-                                          ? 'radio.tuning_buffering'
-                                          : 'radio.selected_station',
-                                )}
+                                {playingKey === selectedKey && radioState === 'error'
+                                    ? playFailureLabel
+                                    : t(
+                                          playingKey === selectedKey && radioState === 'buffering'
+                                              ? 'radio.tuning_buffering'
+                                              : 'radio.selected_station',
+                                      )}
                             </span>
                         )}
-                        {nodeByKey.get(selectedKey ?? '')?.geoSource !== 'exact' && (
+                        {selectedNode?.geoSource !== 'exact' && (
                             <span className="p-radio-explorer__geo-badge">
                                 {t('radio.estimated_location')}
                             </span>
@@ -1001,7 +1171,9 @@ export default function RadioPage() {
                             .join(' · ') || t('radio.title')}
                     </p>
                     <div className="p-radio-explorer__metadata">
-                        <span>{nodeByKey.get(selectedKey ?? '')?.genreFamily}</span>
+                        {!isDomestic && selectedNode?.genreFamily && (
+                            <span>{selectedNode.genreFamily}</span>
+                        )}
                         {selectedStation.radioBrowser.codec && (
                             <span>{selectedStation.radioBrowser.codec}</span>
                         )}
@@ -1012,7 +1184,8 @@ export default function RadioPage() {
                     <div className="p-radio-explorer__controls">
                         <button
                             type="button"
-                            onClick={() => moveSelection(-1, true)}
+                            onClick={() => moveSelection(-1)}
+                            disabled={!stationQueue.length}
                             aria-label={t('playback.previous')}
                             title={t('playback.previous')}
                         >
@@ -1041,7 +1214,8 @@ export default function RadioPage() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => moveSelection(1, true)}
+                            onClick={() => moveSelection(1)}
+                            disabled={!stationQueue.length}
                             aria-label={t('playback.next')}
                             title={t('playback.next')}
                         >
@@ -1104,12 +1278,12 @@ export default function RadioPage() {
                 </section>
             )}
 
-            {status === RequestStatus.Pending && !hasDirectory && (
+            {!panelOpen && status === RequestStatus.Pending && !hasDirectory && (
                 <div className="p-radio-explorer__status" role="status">
                     {t(mode === 'domestic' ? 'radio.loading_domestic' : 'radio.loading_world')}
                 </div>
             )}
-            {status === RequestStatus.Error && !hasDirectory && (
+            {!panelOpen && status === RequestStatus.Error && !hasDirectory && (
                 <div className="p-radio-explorer__status is-error">
                     <AlertTriangle size={26} />
                     <span>{t('radio.load_error')}</span>
@@ -1118,7 +1292,7 @@ export default function RadioPage() {
                     </button>
                 </div>
             )}
-            {status === RequestStatus.Done && !stations.length && (
+            {!panelOpen && status === RequestStatus.Done && !stations.length && (
                 <div className="p-radio-explorer__status" role="status">
                     {t(
                         mode === 'domestic' && domesticCategory === 'bilingual'
@@ -1165,10 +1339,20 @@ export default function RadioPage() {
                                       type="button"
                                       key={category}
                                       aria-pressed={domesticCategory === category}
+                                      aria-expanded={
+                                          categoryListOpen && domesticCategory === category
+                                      }
+                                      aria-controls={
+                                          categoryListOpen && domesticCategory === category
+                                              ? STATION_PANEL_ID
+                                              : undefined
+                                      }
                                       className={
                                           domesticCategory === category ? 'is-active' : undefined
                                       }
-                                      onClick={() => handleDomesticCategoryClick(category)}
+                                      onClick={(event) =>
+                                          handleDomesticCategoryClick(category, event.currentTarget)
+                                      }
                                   >
                                       {category === 'all'
                                           ? ALL_STATIONS
@@ -1180,8 +1364,16 @@ export default function RadioPage() {
                                       type="button"
                                       key={genre}
                                       aria-pressed={activeGenre === genre}
+                                      aria-expanded={categoryListOpen && activeGenre === genre}
+                                      aria-controls={
+                                          categoryListOpen && activeGenre === genre
+                                              ? STATION_PANEL_ID
+                                              : undefined
+                                      }
                                       className={activeGenre === genre ? 'is-active' : undefined}
-                                      onClick={() => handleGenreChipClick(genre)}
+                                      onClick={(event) =>
+                                          handleGenreChipClick(genre, event.currentTarget)
+                                      }
                                   >
                                       {genre}
                                   </button>

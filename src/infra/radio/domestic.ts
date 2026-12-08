@@ -7,7 +7,7 @@ import {
     getDomesticSeedStations,
     mergeDomesticStations,
     parseDomesticDirectory,
-    parseDomesticStream,
+    parseDomesticStreams,
     type DomesticRadioFilter,
 } from './domesticCatalog';
 
@@ -15,19 +15,25 @@ const BASE = 'https://music.163.com/api/voice/broadcast/channel';
 const MAX_PAGES = 3;
 const DIRECTORY_BUDGET_MS = 8000;
 
+export interface IDomesticRadioDirectory {
+    stations: IRadioStation[];
+    /** 完整全国目录中的原始候选，不能用已按地区和名称去重的展示列表代替。 */
+    favoriteCandidates?: IRadioStation[];
+}
+
 export async function loadDomesticDirectory(
     category: DomesticRadioFilter,
     signal: AbortSignal,
-): Promise<IRadioStation[]> {
+): Promise<IDomesticRadioDirectory> {
     signal.throwIfAborted();
     const categoryId = getDomesticDirectoryCategoryId(category);
-    if (categoryId === undefined) return getDomesticSeedStations(category);
+    if (categoryId === undefined) return { stations: getDomesticSeedStations(category) };
 
     // 只按需拉取当前分类；遵循上游 no-store，不落盘。
     const deadline = performance.now() + DIRECTORY_BUDGET_MS;
     let cursor: [string, number] = ['0', -1];
     const seen = new Set([cursor.join(':')]);
-    const stations: IRadioStation[] = [];
+    const online: IRadioStation[] = [];
     for (let index = 0; index < MAX_PAGES; index++) {
         const timeoutMs = Math.min(5000, Math.floor(deadline - performance.now()));
         if (timeoutMs < 500) throw new Error('国内电台目录请求超时');
@@ -44,8 +50,14 @@ export async function loadDomesticDirectory(
         });
         signal.throwIfAborted();
         const page = parseDomesticDirectory(response.data);
-        stations.push(...page.stations);
-        if (!page.next) return mergeDomesticStations(stations, category);
+        online.push(...page.stations);
+        if (!page.next) {
+            return {
+                stations: mergeDomesticStations(online, category),
+                favoriteCandidates:
+                    category === 'all' ? [...getDomesticSeedStations('all'), ...online] : undefined,
+            };
+        }
         cursor = page.next;
         const key = cursor.join(':');
         if (seen.has(key)) throw new Error('国内电台目录游标重复');
@@ -68,5 +80,5 @@ export async function resolveDomesticStreams(
         timeoutMs: 4000,
         signal,
     });
-    return [parseDomesticStream(result.data, channelId)];
+    return parseDomesticStreams(result.data, channelId);
 }
