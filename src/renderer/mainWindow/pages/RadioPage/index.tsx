@@ -15,6 +15,7 @@ import {
     ChevronLeft,
     ChevronRight,
     Globe2,
+    History,
     Lock,
     Maximize2,
     Minimize2,
@@ -26,6 +27,7 @@ import {
     SkipForward,
     Sparkles,
     Square,
+    Trash2,
     Unlock,
     Volume1,
     Volume2,
@@ -64,6 +66,12 @@ import {
     useRadioPlayback,
     useRadioVolume,
 } from './services/radioAudioPlayer';
+import {
+    clearRadioHistory,
+    radioHistoryStationKey,
+    removeFromRadioHistory,
+    useRadioHistory,
+} from './services/radioHistory';
 import {
     buildRadioSceneNodes,
     RADIO_GENRE_FAMILIES,
@@ -201,6 +209,9 @@ export default function RadioPage() {
     const panelOpen = stationPanel !== null;
     const categoryListOpen = stationPanel === 'category';
     const [favoritesOpen, setFavoritesOpen] = useState(false);
+    const historyButtonRef = useRef<HTMLButtonElement>(null);
+    const [historyOpen, setHistoryOpen] = useState(false);
+    const historyList = useRadioHistory();
     const favoriteLookupRef = useRef<AbortController | null>(null);
     const [favoriteLookup, setFavoriteLookup] = useState<{
         key: string;
@@ -362,6 +373,7 @@ export default function RadioPage() {
         closeStationPanel();
         cancelAutoTune();
         setFavoritesOpen(false);
+        setHistoryOpen(false);
         panelTriggerRef.current = searchButtonRef.current;
         setStationPanel('search');
     }, [cancelAutoTune, closeStationPanel]);
@@ -371,6 +383,14 @@ export default function RadioPage() {
         favoriteLookupRef.current = null;
         setFavoriteLookup(null);
     }, []);
+
+    const openHistory = useCallback(() => {
+        closeStationPanel();
+        cancelAutoTune();
+        cancelFavoriteLookup();
+        setFavoritesOpen(false);
+        setHistoryOpen((current) => !current);
+    }, [cancelAutoTune, cancelFavoriteLookup, closeStationPanel]);
 
     useLayoutEffect(() => {
         setFavoriteLookup(null);
@@ -473,10 +493,10 @@ export default function RadioPage() {
     }, [cancelAutoTune]);
 
     useEffect(() => {
-        if (!locked && !panelOpen && !favoritesOpen) return;
+        if (!locked && !panelOpen && !favoritesOpen && !historyOpen) return;
         cancelAutoTune();
         setTuningState(locked ? 'locked' : 'idle');
-    }, [cancelAutoTune, favoritesOpen, locked, panelOpen]);
+    }, [cancelAutoTune, favoritesOpen, historyOpen, locked, panelOpen]);
 
     useEffect(() => {
         cancelAutoTune();
@@ -495,6 +515,7 @@ export default function RadioPage() {
         setStationPanel(null);
         setSearchQuery('');
         setCategoryNavigation(null);
+        setHistoryOpen(false);
         setTuningState((state) => (state === 'locked' ? 'locked' : 'idle'));
         sceneRef.current?.highlightGenreFamily(null);
     }, [cancelAutoTune, cancelFavoriteLookup, mode, domesticRegion, filters]);
@@ -542,7 +563,7 @@ export default function RadioPage() {
     const handleInteractionEnd = useCallback(
         (centerKey: string | null) => {
             cancelAutoTune();
-            if (!centerKey || locked || panelOpen || favoritesOpen) {
+            if (!centerKey || locked || panelOpen || favoritesOpen || historyOpen) {
                 setTuningState(locked ? 'locked' : 'idle');
                 return;
             }
@@ -565,7 +586,7 @@ export default function RadioPage() {
                 }
             }, 700);
         },
-        [cancelAutoTune, favoritesOpen, locked, nodeByKey, panelOpen, tuneStation],
+        [cancelAutoTune, favoritesOpen, historyOpen, locked, nodeByKey, panelOpen, tuneStation],
     );
 
     const handlePlayClick = useCallback(() => {
@@ -620,8 +641,20 @@ export default function RadioPage() {
             // 点击搜索结果或分类列表中的电台后立即收起列表，避免遮挡正在播放的电台信息。
             closeStationPanel(true);
             setFavoritesOpen(false);
+            setHistoryOpen(false);
         },
         [closeStationPanel, directoryPlatform, focusStation, tuneStation],
+    );
+
+    const chooseHistoryStation = useCallback(
+        async (station: IRadioStation) => {
+            if (station.platform !== directoryPlatform) {
+                await removeFromRadioHistory(station);
+                return;
+            }
+            chooseExternalStation(station);
+        },
+        [chooseExternalStation, directoryPlatform],
     );
 
     const chooseFavorite = async (favorite: IRadioStation) => {
@@ -676,6 +709,7 @@ export default function RadioPage() {
         );
         panelTriggerRef.current = trigger;
         setFavoritesOpen(false);
+        setHistoryOpen(false);
         setSearchQuery('');
         setStationPanel('category');
     };
@@ -719,6 +753,10 @@ export default function RadioPage() {
                     setFavoritesOpen(false);
                     return;
                 }
+                if (historyOpen) {
+                    setHistoryOpen(false);
+                    return;
+                }
                 handleExit();
                 return;
             }
@@ -749,6 +787,7 @@ export default function RadioPage() {
         favoritesOpen,
         handleExit,
         handlePlayClick,
+        historyOpen,
         isDomestic,
         moveSelection,
         openSearch,
@@ -862,6 +901,20 @@ export default function RadioPage() {
                             </div>
                         )}
                         <button
+                            ref={historyButtonRef}
+                            className={`p-radio-explorer__saved-btn ${historyOpen ? 'is-active' : ''}`}
+                            type="button"
+                            title={t('radio.history')}
+                            aria-label={`${t('radio.history')} ${historyList.length}`}
+                            aria-expanded={historyOpen}
+                            onClick={openHistory}
+                        >
+                            <History size={15} />
+                            <span className="p-radio-explorer__toolbar-label">
+                                {t('radio.history')} {historyList.length}
+                            </span>
+                        </button>
+                        <button
                             className={`p-radio-explorer__saved-btn ${favoritesOpen ? 'is-active' : ''}`}
                             type="button"
                             title={t('radio.favorites')}
@@ -870,6 +923,7 @@ export default function RadioPage() {
                             onClick={() => {
                                 cancelAutoTune();
                                 setFavoritesOpen((current) => !current);
+                                setHistoryOpen(false);
                                 closeStationPanel();
                             }}
                         >
@@ -1069,6 +1123,73 @@ export default function RadioPage() {
                         </div>
                     )}
                 </section>
+            )}
+
+            {historyOpen && (
+                <aside
+                    className="p-radio-explorer__favorites p-radio-explorer__history-drawer"
+                    aria-label={t('radio.history')}
+                >
+                    <header>
+                        <div>
+                            <History size={16} />
+                            <strong>{t('radio.history')}</strong>
+                        </div>
+                        <div className="p-radio-explorer__drawer-header-actions">
+                            {historyList.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => void clearRadioHistory()}
+                                    title={t('radio.clear_history')}
+                                    aria-label={t('radio.clear_history')}
+                                    className="p-radio-explorer__clear-btn"
+                                >
+                                    <Trash2 size={14} />
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setHistoryOpen(false)}
+                                aria-label={t('common.close')}
+                            >
+                                <X size={15} />
+                            </button>
+                        </div>
+                    </header>
+                    {historyList.length === 0 ? (
+                        <p>{t('radio.history_empty')}</p>
+                    ) : (
+                        <div className="p-radio-explorer__favorite-list">
+                            {historyList.map((station) => {
+                                const key = radioHistoryStationKey(station);
+                                const playable = station.platform === directoryPlatform;
+                                return (
+                                    <div key={key}>
+                                        <button
+                                            type="button"
+                                            onClick={() => void chooseHistoryStation(station)}
+                                        >
+                                            <strong>{station.title}</strong>
+                                            <span>
+                                                {playable
+                                                    ? station.artist
+                                                    : t('radio.favorite_lookup_missing')}
+                                            </span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            aria-label={t('radio.remove_history')}
+                                            title={t('radio.remove_history')}
+                                            onClick={() => void removeFromRadioHistory(station)}
+                                        >
+                                            <X size={13} />
+                                        </button>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </aside>
             )}
 
             {favoritesOpen && (

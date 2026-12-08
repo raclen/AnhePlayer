@@ -13,6 +13,25 @@ export interface Mp3FrameHeader {
     channels: number;
 }
 
+export interface IBufferedRanges {
+    readonly length: number;
+    start(index: number): number;
+    end(index: number): number;
+}
+
+/** 累计已缓冲的媒体时长；忽略空区间和异常值，供 MSE 起播预缓冲判断。 */
+export function bufferedDurationSeconds(ranges: IBufferedRanges): number {
+    let total = 0;
+    for (let index = 0; index < ranges.length; index += 1) {
+        const start = ranges.start(index);
+        const end = ranges.end(index);
+        if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+            total += end - start;
+        }
+    }
+    return total;
+}
+
 const MPEG1_LAYER3_BITRATES = [
     0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
 ] as const;

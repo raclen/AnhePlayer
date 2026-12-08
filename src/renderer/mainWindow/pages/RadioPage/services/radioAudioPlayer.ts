@@ -18,6 +18,7 @@ import {
 } from '@infra/radio/playbackAttempts';
 import { forgetStationStreams, resolveStationStreams } from '@infra/radio/streams';
 import requestForwarder from '@infra/requestForwarder/renderer';
+import { addToRadioHistory } from './radioHistory';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { logPlayback, summarizeSource } from '@renderer/mainWindow/core/trackPlayer/diagnostics';
 import { playerStateAtom, store as musicStore } from '@renderer/mainWindow/core/trackPlayer/store';
@@ -30,9 +31,11 @@ const DOMESTIC_STARTUP_BUDGET_MS = 22_000;
 const LINE_TIMEOUT_MS = 6500;
 const MP3_LINE_TIMEOUT_MS = 12_000;
 const QINGTING_MP3_TIMEOUT_MS = 18_000;
+const QINGTING_HLS_TIMEOUT_MS = 15_000;
 const DOMESTIC_HEDGE_MS = 2200;
 const INTERNATIONAL_HEDGE_MS = 3500;
 const STALL_TIMEOUT_MS = 7500;
+const MSE_STALL_TIMEOUT_MS = 15_000;
 
 function readVolume(): number {
     try {
@@ -226,6 +229,9 @@ class RadioAudioPlayer {
                 deadline,
                 hedgeMs: domestic ? DOMESTIC_HEDGE_MS : INTERNATIONAL_HEDGE_MS,
                 lineTimeoutMs: (stream) => {
+                    if (stream.isHls && isQingtingStreamUrl(stream.url)) {
+                        return QINGTING_HLS_TIMEOUT_MS;
+                    }
                     if (
                         !stream.isHls &&
                         isMp3RadioStream(
@@ -254,6 +260,8 @@ class RadioAudioPlayer {
         attempt.audio.muted = false;
         session.started = true;
         publishState('playing');
+        // 只有实际起播成功才写入收听历史；失败和缓冲都不污染历史。
+        void addToRadioHistory(session.station);
         return true;
     }
 
@@ -285,6 +293,7 @@ class RadioAudioPlayer {
             !stream.isHls &&
             isMp3RadioStream(stream.url, stream.isHls, session.station.radioBrowser.codec) &&
             canUseMp3Mse();
+        const stallTimeoutMs = useMp3Mse ? MSE_STALL_TIMEOUT_MS : STALL_TIMEOUT_MS;
         const logFields = {
             radioSession: session.serial,
             source: summarizeSource(stream.url),
@@ -358,7 +367,7 @@ class RadioAudioPlayer {
         audio.onwaiting = () => {
             if (!isCurrent() || !isActive() || session.paused) return;
             publishState('buffering');
-            stallTimer ??= setTimeout(() => failedLine('timeout'), STALL_TIMEOUT_MS);
+            stallTimer ??= setTimeout(() => failedLine('timeout'), stallTimeoutMs);
         };
         audio.onpause = () => {
             if (!isCurrent() || !isActive() || audio.ended || audio.error || !audio.paused) return;
@@ -370,7 +379,8 @@ class RadioAudioPlayer {
         audio.onended = () => failedLine('network');
 
         const startAudio = () => {
-            if (isCurrent()) void audio.play().catch(() => failedLine('unreadable'));
+            if (!isCurrent() || session.paused) return;
+            void audio.play().catch(() => failedLine('unreadable'));
         };
         const startHtmlAudio = () => {
             if (!isCurrent()) return;
@@ -417,6 +427,8 @@ class RadioAudioPlayer {
                 }
                 hls = new Hls({
                     enableWorker: true,
+                    // 电台是直播，靠近直播边缘起播，避免默认 3 个分片带来过长等待。
+                    liveSyncDurationCount: 2,
                     ...(proxiedHls && {
                         loader: createForwardedHlsLoader(Hls.DefaultConfig.loader, (url) =>
                             requestForwarder.isReady()

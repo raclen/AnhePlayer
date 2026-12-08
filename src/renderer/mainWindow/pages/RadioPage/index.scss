@@ -529,6 +529,21 @@
             }
         }
 
+        .p-radio-explorer__drawer-header-actions {
+            display: flex;
+            align-items: center;
+            gap: var(--space-1);
+
+            svg {
+                color: inherit;
+            }
+        }
+
+        .p-radio-explorer__clear-btn:hover {
+            color: var(--color-status-danger-text);
+            background: var(--color-status-danger-bg);
+        }
+
         button {
             display: grid;
             width: 28px;

@@ -12,8 +12,14 @@ runInNewContext(
     }).outputText,
     { exports: exportsObject },
 );
-const { Mp3StreamAligner, Mp3StreamError, canUseMp3Mse, isMp3RadioStream, parseMp3FrameHeader } =
-    exportsObject;
+const {
+    Mp3StreamAligner,
+    Mp3StreamError,
+    bufferedDurationSeconds,
+    canUseMp3Mse,
+    isMp3RadioStream,
+    parseMp3FrameHeader,
+} = exportsObject;
 
 const MPEG1_LAYER3_48K_64K = [0xff, 0xfb, 0x54, 0x00];
 
@@ -98,6 +104,16 @@ test('仅当 WebView 明确支持 audio/mpeg 时启用 MP3 MSE', () => {
     assert.equal(canUseMp3Mse({ isTypeSupported: (type) => type === 'audio/mpeg' }), true);
     assert.equal(canUseMp3Mse({ isTypeSupported: () => false }), false);
     assert.equal(canUseMp3Mse(undefined), false);
+});
+
+test('MSE 缓冲时长按有效区间累计，忽略空区间和异常值', () => {
+    const ranges = {
+        length: 4,
+        start: (index) => [0, 10, 20, 30][index],
+        end: (index) => [4, 12, 20, 31][index],
+    };
+    assert.equal(bufferedDurationSeconds(ranges), 7);
+    assert.equal(bufferedDurationSeconds({ length: 0, start: () => 0, end: () => 0 }), 0);
 });
 
 test('MP3 电台识别覆盖国内、网易广播和国际 Radio Browser', () => {

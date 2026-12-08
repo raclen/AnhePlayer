@@ -64,7 +64,11 @@ test('国内模式默认启用，内置网络台可离线浏览并按来源 ID �
     assert.equal(usesDomesticOnlineDirectory('央广'), false);
     assert.equal(usesDomesticOnlineDirectory('上海'), true);
     assert.equal(filterDomesticStations(network, '网络台', 'asiafm亚洲粤语').length, 1);
-    assert.equal(getDomesticPresetStreams('qtfm:4804').length, 2);
+    assert.equal(getDomesticPresetStreams('qtfm:4804').length, 3);
+    assert.deepEqual(getDomesticPresetStreams('qtfm:20500215')[0], {
+        url: 'https://ls-open.qingting.fm/live/20500215/64k.m3u8',
+        isHls: true,
+    });
     assert.equal(getDomesticPresetStreams('cn:cnr-music')[0].isHls, true);
     assert.deepEqual(getDomesticPresetStreams('qtfm:../../index'), []);
 });
@@ -321,7 +325,7 @@ test('备用地址只属于接口确认的蜻蜓频道，保留原线路且不�
             envelope(1303, 'https://lhttp.qtfm.cn/live/1303/64k.mp3?sig=example'),
             '7',
         ).map((line) => new URL(line.url).hostname),
-        ['lhttp.qtfm.cn', 'lhttp.qingting.fm'],
+        ['ls-open.qingting.fm', 'lhttp.qtfm.cn', 'lhttp.qingting.fm'],
     );
     for (const id of ['130', '../1303', null, '0']) {
         assert.deepEqual(parseDomesticStreams(envelope(id), '7'), [{ url: playUrl, isHls: true }]);

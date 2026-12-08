@@ -1,4 +1,4 @@
-import { Mp3StreamAligner, Mp3StreamError } from '@common/mp3Stream';
+import { bufferedDurationSeconds, Mp3StreamAligner, Mp3StreamError } from '@common/mp3Stream';
 import type { RadioPlaybackFailure } from './playbackAttempts';
 
 export interface Mp3MseStreamOptions {
@@ -13,6 +13,7 @@ export interface Mp3MseStreamHandle {
     dispose(): void;
 }
 
+const STARTUP_BUFFER_SECONDS = 4;
 const LIVE_BUFFER_SECONDS = 60;
 const LIVE_BUFFER_KEEP_SECONDS = 30;
 
@@ -34,6 +35,7 @@ export function startMp3MseStream({
     let disposed = false;
     let failed = false;
     let firstAppendDone = false;
+    let playbackStarted = false;
     let firstByteReported = false;
     let lockReported = false;
     let sourceBuffer: SourceBuffer | undefined;
@@ -184,7 +186,7 @@ export function startMp3MseStream({
         }
 
         while (!disposed) {
-            if (firstAppendDone && audio.paused) {
+            if (playbackStarted && audio.paused) {
                 await waitForResume();
                 if (disposed) return;
             }
@@ -211,6 +213,15 @@ export function startMp3MseStream({
                 if (!firstAppendDone) {
                     firstAppendDone = true;
                     report('first-append', { bytes: chunk.byteLength });
+                }
+                if (!playbackStarted) {
+                    const bufferedSeconds = bufferedDurationSeconds(buffer.buffered);
+                    if (bufferedSeconds < STARTUP_BUFFER_SECONDS) continue;
+                    playbackStarted = true;
+                    report('startup-ready', {
+                        bufferedSeconds: Math.round(bufferedSeconds * 10) / 10,
+                        startupBufferSeconds: STARTUP_BUFFER_SECONDS,
+                    });
                     onFirstAppend();
                 }
                 await trimBuffer();

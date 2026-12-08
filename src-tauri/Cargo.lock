@@ -43,11 +43,12 @@ dependencies = [
 
 [[package]]
 name = "anhe-player"
-version = "1.0.70"
+version = "1.0.71"
 dependencies = [
  "dirs 5.0.1",
  "encoding_rs",
  "env_logger",
+ "futures-util",
  "lofty",
  "log",
  "mime",
@@ -56,6 +57,7 @@ dependencies = [
  "objc2-web-kit",
  "open",
  "reqwest 0.12.28",
+ "semver",
  "serde",
  "serde_json",
  "souvlaki",

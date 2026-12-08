@@ -1,3 +1,5 @@
+use futures_util::future::join_all;
+use semver::Version;
 use serde::Serialize;
 use std::{
     sync::Arc,
@@ -91,6 +93,15 @@ fn selected_update(pending: &PendingUpdate, version: &str) -> Result<Update, Str
         .ok_or_else(|| "更新信息已变化，请重新检查更新".into())
 }
 
+/// 镜像可能各自缓存不同版本的清单；必须比较出版本最高的一个。
+fn version_is_higher(candidate: &str, current: &str) -> bool {
+    match (Version::parse(candidate), Version::parse(current)) {
+        (Ok(candidate), Ok(current)) => candidate > current,
+        // 版本号异常时退回字符串比较，至少不能把新版本判成旧版本。
+        _ => candidate > current,
+    }
+}
+
 #[tauri::command]
 pub async fn check_app_update(
     app: AppHandle,
@@ -110,12 +121,9 @@ pub async fn check_app_update(
         return Err("此构建尚未配置更新签名公钥，应用内更新暂不可用".into());
     }
     let mut pending = state.0.try_lock().map_err(|_| "正在处理更新，请稍后重试")?;
-    // 避免再次检查覆盖用户尚未安装的已验证更新包。
-    if pending.bytes.is_some() {
-        return Ok(update_info(&app, &pending));
-    }
     let settings = network::read_settings();
     let mut last_error = String::new();
+    let mut updaters = Vec::with_capacity(MIRRORS.len());
     for mirror in MIRRORS {
         let endpoint = format!("{mirror}{MANIFEST_URL}")
             .parse()
@@ -123,7 +131,7 @@ pub async fn check_app_update(
         let updater = network::apply_updater(app.updater_builder(), &settings)
             .endpoints(vec![endpoint])
             .map_err(|e| e.to_string())?
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(8))
             .header("Cache-Control", "no-cache")
             .map_err(|e| e.to_string())?
             .configure_client(|client| {
@@ -133,18 +141,60 @@ pub async fn check_app_update(
             })
             .build()
             .map_err(|e| e.to_string())?;
-        // 按源独立检查：镜像返回 HTML 或损坏 JSON 时，也必须能继续回退。
-        match updater.check().await {
-            Ok(update) => {
-                pending.update = update;
-                return Ok(update_info(&app, &pending));
+        updaters.push(updater);
+    }
+    // 并行检查所有源并取最高版本；不能只要第一个源成功就返回，
+    // 否则前一个镜像的 60 秒缓存会把刚发布的新版本挡掉。
+    let checks = join_all(updaters.iter().map(|updater| updater.check())).await;
+    let mut best: Option<Update> = None;
+    let mut any_response = false;
+    for (mirror, result) in MIRRORS.iter().zip(checks) {
+        match result {
+            Ok(Some(update)) => {
+                any_response = true;
+                if best.as_ref().map_or(true, |current| {
+                    version_is_higher(&update.version, &current.version)
+                }) {
+                    best = Some(update);
+                }
             }
-            Err(error) => last_error = error.to_string(),
+            Ok(None) => any_response = true,
+            Err(error) => last_error = format!("{mirror}: {error}"),
         }
     }
-    Err(format!(
-        "无法获取已发布的更新信息，请检查网络后重试：{last_error}"
-    ))
+
+    if let Some(best) = best {
+        // 已下载的包只有与最新版本一致时才保留，否则丢弃并提示新版本。
+        if pending
+            .update
+            .as_ref()
+            .is_none_or(|current| current.version != best.version)
+        {
+            pending.bytes = None;
+        }
+        pending.update = Some(best);
+        return Ok(update_info(&app, &pending));
+    }
+    if !any_response {
+        let current_version = app.package_info().version.to_string();
+        if pending.bytes.is_some()
+            && pending
+                .update
+                .as_ref()
+                .is_some_and(|update| version_is_higher(&update.version, &current_version))
+        {
+            // 所有源都失败时，保留已验证包供离线安装。
+            return Ok(update_info(&app, &pending));
+        }
+        pending.bytes = None;
+        pending.update = None;
+        return Err(format!(
+            "无法获取已发布的更新信息，请检查网络后重试：{last_error}"
+        ));
+    }
+    pending.bytes = None;
+    pending.update = None;
+    Ok(update_info(&app, &pending))
 }
 
 #[tauri::command]

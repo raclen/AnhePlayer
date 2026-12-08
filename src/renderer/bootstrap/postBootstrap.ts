@@ -13,7 +13,7 @@ import backup from '@infra/backup/renderer';
 import i18n from '@infra/i18n/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
-import { asyncKV, syncKV } from '@renderer/common/kvStore';
+import { syncKV } from '@renderer/common/kvStore';
 import { setPendingUpdate } from '@renderer/mainWindow/common/updateNotice';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import { checkLegacyMigration } from '@renderer/mainWindow/core/legacyMigration';
@@ -36,10 +36,6 @@ export function runPostBootstrapTasks(): void {
     checkAppUpdate();
     checkLegacyMigration();
     initWebDavAutoSync();
-    // 电台历史功能已移除，不清理普通歌曲或搜索历史。
-    void asyncKV.remove('radioHistory').catch(() => {
-        console.warn('[PostBootstrap] 无法清理旧版电台历史');
-    });
 }
 
 /** 初始化 WebDAV 歌单自动同步 */
