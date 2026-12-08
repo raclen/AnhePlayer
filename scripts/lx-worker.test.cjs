@@ -756,3 +756,138 @@ test('同名重装关闭旧 Worker，自动更新写盘失败只关闭候选 Wor
     assert.equal(scripted[1].terminated, undefined);
     assert.ok((await bridge.getAllPlugins()).some((p) => p.hash === current.hash));
 });
+
+test('酷我榜单与热门歌单走公开适配接口，wbd 响应可解密', async () => {
+    const CryptoJS = require('crypto-js');
+    const key = CryptoJS.enc.Hex.parse('7057273dc7fa29bf39442d72dd5e8ce4');
+    const worker = await bootWorker('() => null');
+    const requestMatching = (pattern) =>
+        worker.requests().findLast((message) => pattern.test(message.payload.url));
+
+    worker.invoke('kw-top', 'getTopLists', []);
+    await flush();
+    const topRequest = requestMatching(/^https:\/\/qukudata\.kuwo\.cn\/q\.k/);
+    assert.ok(topRequest, '应请求酷我榜单目录');
+    worker.respondTo(topRequest, 200, {
+        child: [
+            {
+                source: '1',
+                sourceid: '93',
+                name: '酷我飙升榜',
+                pic: 'http://img3.kwcdn.kuwo.cn/star/a.png',
+                info: '每日更新',
+            },
+            { source: '27', sourceid: '999', name: '不应展示的专区' },
+        ],
+    });
+    await flush();
+    const [topReply] = worker.replies('kw-top');
+    assert.equal(topReply.type, 'call_success');
+    assert.equal(topReply.result[0].title, '酷我音乐');
+    assert.deepEqual(
+        topReply.result[0].data.map((item) => [item.id, item.title]),
+        [['93', '酷我飙升榜']],
+    );
+    assert.equal(topReply.result[0].data[0].artwork, 'https://img3.kuwo.cn/star/a.png');
+
+    worker.invoke('kw-detail', 'getTopListDetail', [
+        { id: '93', title: '酷我飙升榜', platform: '测试', raw: { sourceid: '93' } },
+        1,
+    ]);
+    await flush();
+    const detailRequest = requestMatching(/^https:\/\/wbd\.kuwo\.cn\/api\/bd\/bang\/bang_info\?/);
+    assert.ok(detailRequest, '应请求酷我加密榜单详情');
+    assert.match(detailRequest.payload.url, /[?&]sign=[0-9A-F]{32}/);
+    const payload = JSON.stringify({
+        code: 200,
+        data: {
+            total: 1,
+            name: '酷我飙升榜',
+            pic: 'http://img3.kwcdn.kuwo.cn/star/a.png',
+            musiclist: [
+                {
+                    id: 676158501,
+                    name: '戏外独白',
+                    artist: '小阿禾',
+                    album: '戏外独白',
+                    duration: 208,
+                },
+            ],
+        },
+    });
+    const encrypted = CryptoJS.AES.encrypt(payload, key, {
+        mode: CryptoJS.mode.ECB,
+        padding: CryptoJS.pad.Pkcs7,
+    }).toString();
+    worker.respondTo(detailRequest, 200, encodeURIComponent(encrypted));
+    await flush();
+    const [detailReply] = worker.replies('kw-detail');
+    assert.equal(detailReply.type, 'call_success');
+    assert.deepEqual(
+        detailReply.result.musicList.map((item) => [item.id, item.title, item.artist]),
+        [['676158501', '戏外独白', '小阿禾']],
+    );
+    assert.equal(detailReply.result.isEnd, true);
+
+    worker.invoke('kw-tags', 'getRecommendSheetTags', []);
+    await flush();
+    const tagRequest = requestMatching(/getTagList/);
+    const hotTagRequest = requestMatching(/getRcmTagList/);
+    assert.ok(tagRequest && hotTagRequest, '应同时请求酷我分类与热标签');
+    worker.respondTo(tagRequest, 200, {
+        code: 200,
+        data: [
+            {
+                name: '流行',
+                data: [
+                    { id: '173', name: '轻音乐', digest: '10000' },
+                    { id: '211', name: '经典老歌专区', digest: '43' },
+                ],
+            },
+        ],
+    });
+    worker.respondTo(hotTagRequest, 200, {
+        code: 200,
+        data: [{ data: [{ id: '2189', name: '短视频', digest: '10000' }] }],
+    });
+    await flush();
+    const [tagReply] = worker.replies('kw-tags');
+    assert.equal(tagReply.type, 'call_success');
+    assert.deepEqual(
+        tagReply.result.pinned.map((item) => item.title),
+        ['短视频'],
+    );
+    assert.deepEqual(
+        tagReply.result.data[0].data.map((item) => item.title),
+        ['轻音乐'],
+    );
+
+    worker.invoke('kw-sheets', 'getRecommendSheetsByTag', [
+        { id: '173-10000', title: '轻音乐' },
+        1,
+    ]);
+    await flush();
+    const sheetRequest = requestMatching(/getTagPlayList/);
+    assert.ok(sheetRequest, '应请求酷我标签歌单');
+    worker.respondTo(sheetRequest, 200, {
+        code: 200,
+        data: {
+            total: 100,
+            data: [
+                {
+                    id: '3704399206',
+                    name: '轻音乐歌单',
+                    img: 'http://img1.kuwo.cn/b.jpg',
+                    uname: '酷我',
+                },
+            ],
+        },
+    });
+    await flush();
+    const [sheetReply] = worker.replies('kw-sheets');
+    assert.equal(sheetReply.type, 'call_success');
+    assert.deepEqual(
+        sheetReply.result.data.map((item) => [item.id, item.title]),
+        [['3704399206', '轻音乐歌单']],
+    );
+});

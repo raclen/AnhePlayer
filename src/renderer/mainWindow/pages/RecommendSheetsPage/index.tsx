@@ -14,7 +14,7 @@
 
 import { useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSortedSupportedPlugins } from '@infra/pluginManager/renderer/hooks';
+import { useSortedSupportedPluginsByPlatform } from '@infra/pluginManager/renderer/hooks';
 import { PluginFeatureUnavailable } from '../../components/business/PluginFeatureUnavailable';
 import { TabBar } from '../../components/ui/TabBar';
 import { RecommendSheetsBody } from './RecommendSheetsBody';
@@ -22,7 +22,7 @@ import './index.scss';
 
 export default function RecommendSheetsPage() {
     const { t } = useTranslation();
-    const availablePlugins = useSortedSupportedPlugins('getRecommendSheetsByTag');
+    const availablePlugins = useSortedSupportedPluginsByPlatform('getRecommendSheetsByTag');
     const [activeHash, setActiveHash] = useState('');
 
     const currentHash = useMemo(() => {

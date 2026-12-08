@@ -66,6 +66,56 @@ export function useSortedSupportedPlugins(
 }
 
 /**
+ * 获取支持指定方法的插件，并按平台去重。
+ *
+ * 多音源同时启用时，同一个平台可能被多个脚本重复声明。排行榜、热门歌单
+ * 这类以平台为维度的页面只应展示一个入口，优先选择当前激活音源。
+ */
+export function useSortedSupportedPluginsByPlatform(
+    featureMethod: keyof IPlugin.IPluginInstanceMethods,
+    enabledOnly = true,
+): IPlugin.IPluginDelegate[] {
+    const plugins = useSortedSupportedPlugins(featureMethod, enabledOnly);
+    const activeSourceHash = useAtomValue(activeSourceHashAtom);
+
+    return useMemo(
+        () => dedupePluginsByPlatform(plugins, activeSourceHash),
+        [plugins, activeSourceHash],
+    );
+}
+
+/** 平台归一键：优先使用洛雪来源代码，避免「QQ 音乐」「QQ音乐」被当成两个平台。 */
+function pluginPlatformKey(plugin: IPlugin.IPluginDelegate): string {
+    return (plugin.lxSourceKey || plugin.platform || plugin.hash)
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, '');
+}
+
+/**
+ * 按平台去重，保留排序后的首次出现位置；同平台优先当前激活音源。
+ * 抽成纯函数，便于非 UI 测试覆盖。
+ */
+export function dedupePluginsByPlatform(
+    plugins: IPlugin.IPluginDelegate[],
+    activeSourceHash = '',
+): IPlugin.IPluginDelegate[] {
+    const selected = new Map<string, IPlugin.IPluginDelegate>();
+    for (const plugin of plugins) {
+        const key = pluginPlatformKey(plugin);
+        const current = selected.get(key);
+        if (!current) {
+            selected.set(key, plugin);
+            continue;
+        }
+        if (plugin.sourceHash === activeSourceHash && current.sourceHash !== activeSourceHash) {
+            selected.set(key, plugin);
+        }
+    }
+    return [...selected.values()];
+}
+
+/**
  * 获取支持搜索功能的插件列表（按 meta.order 排序）。
  *
  * @param supportedSearchType - 可选，限定搜索类型（music / album / artist / sheet）

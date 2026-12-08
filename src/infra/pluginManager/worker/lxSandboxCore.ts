@@ -354,6 +354,171 @@ const NETEASE_HEADERS = {
     Referer: 'https://music.163.com/',
     'User-Agent': BROWSER_USER_AGENT,
 };
+const KUWO_HEADERS = {
+    Referer: 'https://www.kuwo.cn/',
+    'User-Agent': BROWSER_USER_AGENT,
+};
+const KUWO_WBD_APP_ID = 'y67sprxhhpws';
+const KUWO_WBD_AES_KEY = CryptoJS.enc.Hex.parse('7057273dc7fa29bf39442d72dd5e8ce4');
+
+// 酷我榜单目录接口偶尔不可用，使用社区维护的静态榜单兜底。
+const KUWO_TOP_LIST_BOARDS = [
+    {
+        id: '340',
+        name: '青少年专属飙升榜',
+        pic: 'http://img2.kwcdn.kuwo.cn/star/upload/8/8/1543919795640_.png',
+    },
+    {
+        id: '93',
+        name: '酷我飙升榜',
+        pic: 'http://img3.kwcdn.kuwo.cn/star/upload/8/8/1543919795640_.png',
+    },
+    {
+        id: '17',
+        name: '酷我新歌榜',
+        pic: 'http://img4.kwcdn.kuwo.cn/star/upload/9/9/1543919747769_.png',
+    },
+    {
+        id: '16',
+        name: '酷我热歌榜',
+        pic: 'http://img1.kwcdn.kuwo.cn/star/upload/2/2/1543919658018_.png',
+    },
+    {
+        id: '158',
+        name: '抖音热歌榜',
+        pic: 'http://img4.kwcdn.kuwo.cn/star/upload/6/6/1554970547302_.png',
+    },
+    {
+        id: '145',
+        name: '会员畅听榜',
+        pic: 'http://img3.kwcdn.kuwo.cn/star/upload/1/1/1554695862673_.png',
+    },
+    {
+        id: '176',
+        name: 'DJ嗨歌榜',
+        pic: 'http://img1.kwcdn.kuwo.cn/star/upload/9/9/1543805792217_.png',
+    },
+    {
+        id: '69',
+        name: '儿童歌曲榜',
+        pic: 'https://kwimg1.kuwo.cn/star/upload/83/45/1708661051345_.jpg',
+    },
+    {
+        id: '344',
+        name: '儿童故事榜',
+        pic: 'https://kwimg2.kuwo.cn/star/upload/64/29/1708661051623_.jpg',
+    },
+    {
+        id: '284',
+        name: '酷我热评榜',
+        pic: 'http://img3.kwcdn.kuwo.cn/star/upload/11/11/1576751304219_.png',
+    },
+    {
+        id: '278',
+        name: '古风音乐榜',
+        pic: 'http://img1.kwcdn.kuwo.cn/star/upload/12/12/1600079704156_.png',
+    },
+    {
+        id: '264',
+        name: 'Vlog音乐榜',
+        pic: 'https://kwimg4.kuwo.cn/star/upload/48/48/1693479025902_.png',
+    },
+    {
+        id: '242',
+        name: '酷我电音榜',
+        pic: 'http://img2.kwcdn.kuwo.cn/star/upload/1/1/1588145907409_.png',
+    },
+    {
+        id: '187',
+        name: '流行趋势榜',
+        pic: 'http://img1.kwcdn.kuwo.cn/star/upload/13/13/1562810920205_.png',
+    },
+    {
+        id: '204',
+        name: '现场音乐榜',
+        pic: 'http://img2.kwcdn.kuwo.cn/star/upload/13/13/1567493121245_.png',
+    },
+    {
+        id: '185',
+        name: '最强翻唱榜',
+        pic: 'http://img3.kwcdn.kuwo.cn/star/upload/15/15/1558696739359_.png',
+    },
+    {
+        id: '26',
+        name: '经典怀旧榜',
+        pic: 'https://kwimg4.kuwo.cn/star/upload/71/0/1693479018896_.png',
+    },
+    {
+        id: '104',
+        name: '酷我华语榜',
+        pic: 'https://kwimg2.kuwo.cn/star/upload/89/89/1693479025943_.png',
+    },
+    {
+        id: '182',
+        name: '酷我粤语榜',
+        pic: 'https://kwimg2.kuwo.cn/star/upload/7/9/1693479026059_.png',
+    },
+    {
+        id: '22',
+        name: '酷我欧美榜',
+        pic: 'https://kwimg1.kuwo.cn/star/upload/93/93/1693479025947_.png',
+    },
+    {
+        id: '184',
+        name: '酷我韩语榜',
+        pic: 'http://img1.kwcdn.kuwo.cn/star/upload/5/5/1558696815381_.png',
+    },
+    {
+        id: '183',
+        name: '酷我日语榜',
+        pic: 'http://img4.kwcdn.kuwo.cn/star/upload/8/8/1558695640280_.png',
+    },
+    {
+        id: '153',
+        name: '网红新歌榜',
+        pic: 'https://kwimg4.kuwo.cn/star/upload/22/23/1693479025975_.png',
+    },
+    {
+        id: '64',
+        name: '影视金曲榜',
+        pic: 'http://img2.kwcdn.kuwo.cn/star/upload/9/9/1549010297209_.png',
+    },
+    {
+        id: '151',
+        name: '腾讯音乐人原创榜',
+        pic: 'https://kwimg4.kuwo.cn/star/upload/4/19/1693480696087_.png',
+    },
+    {
+        id: '12',
+        name: 'Billboard榜',
+        pic: 'http://img2.kwcdn.kuwo.cn/star/upload/7/7/1543920767111_.png',
+    },
+    {
+        id: '180',
+        name: 'beatport电音榜',
+        pic: 'http://img2.kwcdn.kuwo.cn/star/upload/0/0/1548990226481_.png',
+    },
+    {
+        id: '13',
+        name: '英国UK榜',
+        pic: 'http://img2.kwcdn.kuwo.cn/star/upload/4/4/1543920895540_.png',
+    },
+    {
+        id: '164',
+        name: '百大DJ榜',
+        pic: 'http://img1.kwcdn.kuwo.cn/star/upload/7/7/1543921876743_.png',
+    },
+    {
+        id: '246',
+        name: 'YouTube音乐排行榜',
+        pic: 'http://img2.kwcdn.kuwo.cn/star/upload/14/14/1569378463582_.png',
+    },
+    {
+        id: '15',
+        name: '日本公信榜',
+        pic: 'http://img1.kwcdn.kuwo.cn/star/upload/11/11/1543921161339_.png',
+    },
+];
 
 // 汽水音乐（抖音系）没有出现在洛雪内置音源列表中，但社区音源普遍声明 qs 平台。
 // 音源只负责取流，搜索必须由客户端完成；旧 App 接口返回空响应，改用官方公共目录搜索。
@@ -688,8 +853,38 @@ function normalizeDurationSeconds(value: unknown): number | undefined {
 
 function buildKuwoArtwork(path: unknown): string | undefined {
     if (typeof path !== 'string' || !path) return undefined;
-    if (/^https?:\/\//i.test(path)) return path;
+    if (/^https?:\/\//i.test(path)) {
+        return path.replace(/^http:\/\//i, 'https://').replace('.kwcdn.kuwo.cn', '.kuwo.cn');
+    }
     return `https://img4.kuwo.cn/star/albumcover/${path}`;
+}
+
+/** 酷我榜单走 AES-128-ECB，参数签名与响应解密必须保持成对实现。 */
+function encodeKuwoWbdParam(body: Record<string, unknown>): string {
+    const encrypted = CryptoJS.AES.encrypt(JSON.stringify(body), KUWO_WBD_AES_KEY, {
+        mode: CryptoJS.mode.ECB,
+        padding: CryptoJS.pad.Pkcs7,
+    }).toString();
+    const time = Date.now();
+    const sign = CryptoJS.MD5(`${KUWO_WBD_APP_ID}${encrypted}${time}`).toString().toUpperCase();
+    return `data=${encodeURIComponent(encrypted)}&time=${time}&appId=${KUWO_WBD_APP_ID}&sign=${sign}`;
+}
+
+function decodeKuwoWbdData(body: unknown): any {
+    const raw = typeof body === 'string' ? body : String(body ?? '');
+    const encoded = raw.includes('%') ? decodeURIComponent(raw) : raw;
+    const decrypted = CryptoJS.AES.decrypt(
+        { ciphertext: CryptoJS.enc.Base64.parse(encoded) },
+        KUWO_WBD_AES_KEY,
+        {
+            mode: CryptoJS.mode.ECB,
+            padding: CryptoJS.pad.Pkcs7,
+        },
+    ).toString(CryptoJS.enc.Utf8);
+    const start = decrypted.indexOf('{');
+    const end = decrypted.lastIndexOf('}');
+    if (start < 0 || end <= start) throw new Error('酷我榜单响应解密失败');
+    return JSON.parse(decrypted.slice(start, end + 1));
 }
 
 function pickMiguArtwork(items: unknown): string | undefined {
@@ -807,10 +1002,12 @@ function mapKuwoSongInfo(item: any, platform: string): IMusic.IMusicItem {
     return {
         id: rid,
         platform,
-        title: cleanSearchText(item.SONGNAME ?? item.NAME ?? item.name),
+        title: cleanSearchText(item.SONGNAME ?? item.FSONGNAME ?? item.NAME ?? item.name),
         artist: cleanSearchText(item.ARTIST ?? item.FARTIST ?? item.artist),
-        album: cleanSearchText(item.ALBUM ?? item.album),
-        artwork: buildKuwoArtwork(item.web_albumpic_short ?? item.albumpic),
+        album: cleanSearchText(item.ALBUM ?? item.FALBUM ?? item.album),
+        artwork: buildKuwoArtwork(
+            item.web_albumpic_short ?? item.albumpic ?? item.pic ?? item.albumPic ?? item.artistPic,
+        ),
         duration: normalizeDurationSeconds(item.DURATION ?? item.duration),
         raw: item,
         rid,
@@ -818,6 +1015,21 @@ function mapKuwoSongInfo(item: any, platform: string): IMusic.IMusicItem {
         musicrid: item.MUSICRID,
         MUSICRID: item.MUSICRID,
         DC_TARGETID: item.DC_TARGETID ?? item.id,
+    };
+}
+
+function mapKuwoSheetItem(item: any, platform: string): IMusic.IMusicSheetItem {
+    const playCount = Number(item?.listencnt ?? item?.playnum ?? item?.play_count ?? 0);
+    return {
+        id: String(item?.sourceid ?? item?.playlistid ?? item?.id ?? ''),
+        platform,
+        title: cleanSearchText(item?.name ?? item?.title ?? item?.rankname),
+        artwork: buildKuwoArtwork(item?.pic ?? item?.img ?? item?.img1),
+        description: cleanSearchText(item?.desc ?? item?.info ?? item?.intro),
+        worksNum: Number(item?.total ?? item?.songnum ?? item?.songcount) || undefined,
+        playCount: playCount || undefined,
+        artist: cleanSearchText(item?.uname ?? item?.nickname ?? item?.singername),
+        raw: item,
     };
 }
 
@@ -1229,6 +1441,238 @@ async function fetchKugouPlaylistInfo(
             list.length < ONLINE_PLAYLIST_PAGE_SIZE ||
             (total > 0 && currentPage * ONLINE_PLAYLIST_PAGE_SIZE >= total),
     };
+}
+
+async function getKuwoTopLists(platform: string): Promise<IMusic.IMusicSheetGroupItem[]> {
+    try {
+        const resp = await axios.get(
+            'https://qukudata.kuwo.cn/q.k?op=query&cont=tree&node=2&pn=0&rn=1000&fmt=json&level=2',
+            {
+                headers: KUWO_HEADERS,
+                timeout: 15000,
+                responseType: 'json',
+            },
+        );
+        const boards = Array.isArray(resp.data?.child) ? resp.data.child : [];
+        const data = boards
+            .filter(
+                (item: any) =>
+                    String(item?.source ?? '') === '1' && item?.sourceid != null && item?.name,
+            )
+            .map((item: any) => mapKuwoSheetItem(item, platform));
+        if (data.length) return [{ title: '酷我音乐', data }];
+    } catch {
+        // 目录接口失败时继续使用静态榜单，不阻塞排行榜页面。
+    }
+
+    return [
+        {
+            title: '酷我音乐',
+            data: KUWO_TOP_LIST_BOARDS.map((item) => mapKuwoSheetItem(item, platform)),
+        },
+    ];
+}
+
+async function getKuwoTopListDetail(
+    topListItem: IMusic.IMusicSheetItem,
+    page: number,
+    platform: string,
+): Promise<ILxTopListInfoResult> {
+    const currentPage = Math.max(Number(page) || 1, 1);
+    const boardId = String(
+        topListItem.raw?.sourceid ??
+            topListItem.raw?.bangid ??
+            topListItem.raw?.id ??
+            topListItem.id,
+    ).replace(/^kw__/, '');
+    if (!boardId) return { topListItem, musicList: [], isEnd: true };
+
+    const url = `https://wbd.kuwo.cn/api/bd/bang/bang_info?${encodeKuwoWbdParam({
+        uid: '',
+        devId: '',
+        sFrom: 'kuwo_sdk',
+        user_type: 'AP',
+        carSource: 'kwplayercar_ar_6.0.1.0_apk_keluze.apk',
+        id: boardId,
+        pn: currentPage - 1,
+        rn: ONLINE_PLAYLIST_PAGE_SIZE,
+    })}`;
+    const resp = await axios.get(url, {
+        headers: KUWO_HEADERS,
+        timeout: 15000,
+        responseType: 'text',
+    });
+    const decoded = decodeKuwoWbdData(resp.data);
+    if (Number(decoded?.code) !== 200) throw new Error('酷我榜单接口响应异常');
+
+    const payload = decoded?.data ?? {};
+    const rows = Array.isArray(payload.musiclist) ? payload.musiclist : [];
+    const total = Number(payload.total ?? 0);
+    const musicList = rows.map((item: any) => mapKuwoSongInfo(item, platform));
+    const title = cleanSearchText(payload.name);
+    const artwork = buildKuwoArtwork(payload.pic);
+    const description = cleanSearchText(payload.info);
+
+    return {
+        topListItem: {
+            ...topListItem,
+            title: title || topListItem.title,
+            artwork: artwork ?? topListItem.artwork,
+            description: description || topListItem.description,
+            worksNum: total || topListItem.worksNum,
+            raw: {
+                ...topListItem.raw,
+                name: payload.name ?? topListItem.raw?.name,
+                pic: payload.pic ?? topListItem.raw?.pic,
+                info: payload.info ?? topListItem.raw?.info,
+                total: payload.total ?? topListItem.raw?.total,
+            },
+        },
+        musicList,
+        isEnd:
+            musicList.length < ONLINE_PLAYLIST_PAGE_SIZE ||
+            (total > 0 && currentPage * ONLINE_PLAYLIST_PAGE_SIZE >= total),
+    };
+}
+
+function mapKuwoRecommendTag(item: any): IMusic.IMusicSheetItem | null {
+    const digest = String(item?.digest ?? '');
+    if (digest !== '10000' || item?.id == null || !item?.name) return null;
+    return mapRecommendTag(`${item.id}-${digest}`, item.name);
+}
+
+async function getKuwoRecommendSheetTags(): Promise<ILxRecommendSheetTagsResult> {
+    const [tagResult, hotTagResult] = await Promise.allSettled([
+        axios.get(
+            'https://wapi.kuwo.cn/api/pc/classify/playlist/getTagList?cmd=rcm_keyword_playlist&user=0&prod=kwplayer_pc_9.0.5.0&vipver=9.0.5.0&source=kwplayer_pc_9.0.5.0&loginUid=0&loginSid=0&appUid=76039576',
+            { headers: KUWO_HEADERS, timeout: 15000, responseType: 'json' },
+        ),
+        axios.get(
+            'https://wapi.kuwo.cn/api/pc/classify/playlist/getRcmTagList?loginUid=0&loginSid=0&appUid=76039576',
+            { headers: KUWO_HEADERS, timeout: 15000, responseType: 'json' },
+        ),
+    ]);
+
+    const groups =
+        tagResult.status === 'fulfilled' && Number(tagResult.value.data?.code) === 200
+            ? (Array.isArray(tagResult.value.data?.data) ? tagResult.value.data.data : [])
+                  .map((group: any) => ({
+                      title: cleanSearchText(group?.name) || '分类',
+                      data: (Array.isArray(group?.data) ? group.data : [])
+                          .map(mapKuwoRecommendTag)
+                          .filter((item): item is IMusic.IMusicSheetItem => item != null),
+                  }))
+                  .filter((group: IMusic.IMusicSheetGroupItem) => group.data.length)
+            : [];
+
+    const hotTags =
+        hotTagResult.status === 'fulfilled' && Number(hotTagResult.value.data?.code) === 200
+            ? (Array.isArray(hotTagResult.value.data?.data?.[0]?.data)
+                  ? hotTagResult.value.data.data[0].data
+                  : []
+              )
+                  .map(mapKuwoRecommendTag)
+                  .filter((item): item is IMusic.IMusicSheetItem => item != null)
+            : [];
+    const allTags = groups.flatMap((group: IMusic.IMusicSheetGroupItem) => group.data);
+    return {
+        pinned: (hotTags.length ? hotTags : allTags).slice(0, 8),
+        data: groups,
+    };
+}
+
+async function getKuwoRecommendSheetsByTag(
+    tag: IMedia.IUnique,
+    page: number,
+    platform: string,
+): Promise<ILxPaginationResponse<IMusic.IMusicSheetItem>> {
+    const currentPage = Math.max(Number(page) || 1, 1);
+    const rawTagId = String(tag?.id ?? '').trim();
+    const separator = rawTagId.indexOf('-');
+    const tagId = separator > 0 ? rawTagId.slice(0, separator) : rawTagId;
+    const digest = separator > 0 ? rawTagId.slice(separator + 1) : '';
+    // 专区等非 10000 标签对应的是多类型聚合，暂不混入普通歌单列表。
+    if (tagId && digest && digest !== '10000') return { data: [], isEnd: true };
+
+    const base = 'https://wapi.kuwo.cn/api/pc/classify/playlist';
+    const common = 'loginUid=0&loginSid=0&appUid=76039576';
+    const url =
+        tagId && tagId !== 'all'
+            ? `${base}/getTagPlayList?${common}&pn=${currentPage}&id=${encodeURIComponent(tagId)}&rn=${ONLINE_PLAYLIST_PAGE_SIZE}`
+            : `${base}/getRcmPlayList?${common}&&pn=${currentPage}&rn=${ONLINE_PLAYLIST_PAGE_SIZE}&order=hot`;
+    const resp = await axios.get(url, {
+        headers: KUWO_HEADERS,
+        timeout: 15000,
+        responseType: 'json',
+    });
+    if (Number(resp.data?.code) !== 200) throw new Error('酷我推荐歌单接口响应异常');
+
+    const payload = resp.data?.data ?? {};
+    const rows = Array.isArray(payload.data) ? payload.data : [];
+    const total = Number(payload.total ?? 0);
+    const data = rows
+        .filter((item: any) => item?.id != null && item?.name)
+        .map((item: any) => mapKuwoSheetItem(item, platform));
+    return {
+        data,
+        isEnd:
+            data.length < ONLINE_PLAYLIST_PAGE_SIZE ||
+            (total > 0 && currentPage * ONLINE_PLAYLIST_PAGE_SIZE >= total),
+    };
+}
+
+async function fetchKuwoPlaylistInfo(
+    sheetItem: IMusic.IMusicSheetItem,
+    page: number,
+    platform: string,
+): Promise<ILxSheetInfoResult | null> {
+    const playlistId = String(sheetItem.raw?.id ?? sheetItem.id).replace(/^digest-\d+__/, '');
+    if (!playlistId) return null;
+
+    const currentPage = Math.max(Number(page) || 1, 1);
+    const resp = await axios.get('https://nplserver.kuwo.cn/pl.svc', {
+        params: {
+            op: 'getlistinfo',
+            pid: playlistId,
+            pn: currentPage - 1,
+            rn: ONLINE_PLAYLIST_PAGE_SIZE,
+            encode: 'utf8',
+            keyset: 'pl2012',
+            identity: 'kuwo',
+            pcmp4: 1,
+            vipver: 'MUSIC_9.0.5.0_W1',
+            newver: 1,
+        },
+        headers: KUWO_HEADERS,
+        timeout: 15000,
+        responseType: 'json',
+    });
+    if (resp.data?.result !== 'ok') return null;
+
+    const rows = Array.isArray(resp.data?.musiclist) ? resp.data.musiclist : [];
+    const total = Number(resp.data?.total ?? 0);
+    return {
+        sheetItem: {
+            ...sheetItem,
+            title: cleanSearchText(resp.data?.title) || sheetItem.title,
+            artwork: buildKuwoArtwork(resp.data?.pic) ?? sheetItem.artwork,
+            description: cleanSearchText(resp.data?.info) || sheetItem.description,
+            artist: cleanSearchText(resp.data?.uname) || sheetItem.artist,
+            worksNum: total || sheetItem.worksNum,
+        },
+        musicList: rows.map((item: any) => mapKuwoSongInfo(item, platform)),
+        isEnd:
+            rows.length < ONLINE_PLAYLIST_PAGE_SIZE ||
+            (total > 0 && currentPage * ONLINE_PLAYLIST_PAGE_SIZE >= total),
+    };
+}
+
+async function getKuwoMusicSheetInfo(
+    sheetItem: IMusic.IMusicSheetItem,
+    page: number,
+    platform: string,
+): Promise<ILxSheetInfoResult | null> {
+    return fetchKuwoPlaylistInfo(sheetItem, page, platform);
 }
 
 async function getNeteaseTopLists(platform: string): Promise<IMusic.IMusicSheetGroupItem[]> {
@@ -2387,30 +2831,35 @@ const LX_TOP_LIST_GETTERS: Record<string, ILxTopListsGetter> = {
     tx: getTencentTopLists,
     kg: getKugouTopLists,
     wy: getNeteaseTopLists,
+    kw: getKuwoTopLists,
 };
 
 const LX_TOP_LIST_DETAIL_GETTERS: Record<string, ILxTopListDetailGetter> = {
     tx: getTencentTopListDetail,
     kg: getKugouTopListDetail,
     wy: getNeteaseTopListDetail,
+    kw: getKuwoTopListDetail,
 };
 
 const LX_RECOMMEND_TAG_GETTERS: Record<string, ILxRecommendTagsGetter> = {
     tx: getTencentRecommendSheetTags,
     kg: getKugouRecommendSheetTags,
     wy: getNeteaseRecommendSheetTags,
+    kw: getKuwoRecommendSheetTags,
 };
 
 const LX_RECOMMEND_SHEET_GETTERS: Record<string, ILxRecommendSheetsGetter> = {
     tx: getTencentRecommendSheetsByTag,
     kg: getKugouRecommendSheetsByTag,
     wy: getNeteaseRecommendSheetsByTag,
+    kw: getKuwoRecommendSheetsByTag,
 };
 
 const LX_MUSIC_SHEET_INFO_GETTERS: Record<string, ILxMusicSheetInfoGetter> = {
     tx: fetchTencentPlaylistInfo,
     kg: fetchKugouPlaylistInfo,
     wy: getNeteaseMusicSheetInfo,
+    kw: getKuwoMusicSheetInfo,
 };
 
 /**

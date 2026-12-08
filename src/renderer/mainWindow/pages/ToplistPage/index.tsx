@@ -13,7 +13,7 @@
 
 import { useState, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSortedSupportedPlugins } from '@infra/pluginManager/renderer/hooks';
+import { useSortedSupportedPluginsByPlatform } from '@infra/pluginManager/renderer/hooks';
 import { PluginFeatureUnavailable } from '../../components/business/PluginFeatureUnavailable';
 import { TabBar } from '../../components/ui/TabBar';
 import { ToplistBody } from './ToplistBody';
@@ -21,7 +21,7 @@ import './index.scss';
 
 export default function ToplistPage() {
     const { t } = useTranslation();
-    const availablePlugins = useSortedSupportedPlugins('getTopLists');
+    const availablePlugins = useSortedSupportedPluginsByPlatform('getTopLists');
     const [activeHash, setActiveHash] = useState('');
 
     // 确保 activeHash 有效
