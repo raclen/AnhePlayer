@@ -129,6 +129,40 @@ test('HTTP 回调返回的 Promise 拒绝和定时器异常都不丢失请求归
     }
 });
 
+test('网易云自定义音源把歌曲 ID 和音质传给脚本，不走内置官方外链', async () => {
+    const worker = await bootWorker(`({ source, action, info }) => new Promise((resolve, reject) => {
+        if (source !== 'wy' || action !== 'musicUrl') return reject(new Error('意外的取流请求'));
+        lx.request('https://fixture.invalid/resolve', {
+            method: 'POST',
+            body: { id: info.musicInfo.songmid, quality: info.type },
+        }, (error, response) => error ? reject(error) : resolve(response.body.url));
+    })`, 'wy');
+    worker.invoke('play', 'getMediaSource', [{ id: '123', platform: '测试' }, 'standard']);
+    await flush();
+    const [request] = worker.requests();
+    assert.ok(request, '应调用脚本的解析接口');
+    assert.equal(request.payload.url, 'https://fixture.invalid/resolve');
+    assert.equal(request.payload.method, 'POST');
+    assert.deepEqual(request.payload.body, { id: '123', quality: '320k' });
+    worker.respondTo(request, 200, { url: 'https://fixture.invalid/audio.mp3' });
+    await flush();
+    assert.deepEqual(worker.replies('play'), [{
+        type: 'call_success', id: 'play', result: { url: 'https://fixture.invalid/audio.mp3', quality: 'standard' },
+    }]);
+});
+
+test('网易云自定义音源无结果或失败时，不把官方外链当成成功结果', async () => {
+    const worker = await bootWorker(`({ info }) => {
+        if (info.musicInfo.songmid === '123') return null;
+        throw new Error('音源解析失败');
+    }`, 'wy');
+    worker.invoke('empty', 'getMediaSource', [{ id: '123', platform: '测试' }, 'low']);
+    worker.invoke('error', 'getMediaSource', [{ id: '456', platform: '测试' }, 'low']);
+    await flush();
+    assert.deepEqual(worker.replies('empty'), [{ type: 'call_success', id: 'empty', result: null }]);
+    assert.deepEqual(worker.replies('error'), [{ type: 'call_error', id: 'error', error: '音源解析失败' }]);
+});
+
 const qqSheetId = 12345678901;
 const qqPage = (songlist, total, hasmore, overrides = {}) => ({
     code: 0,

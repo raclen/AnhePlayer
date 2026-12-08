@@ -445,22 +445,7 @@ async function getOfficialLxMediaSource(
     musicInfo: Record<string, any>,
     quality: IMusic.IQualityKey,
 ): Promise<IPlugin.IMediaSourceResult | null> {
-    if (sourceKey === 'wy') {
-        const songId = musicInfo.songmid ?? musicInfo.id ?? musicInfo.songId;
-        if (!songId) return null;
-
-        return {
-            url: `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(
-                String(songId),
-            )}.mp3`,
-            headers: {
-                Referer: 'https://music.163.com/',
-                'User-Agent': BROWSER_USER_AGENT,
-            },
-            quality,
-        };
-    }
-
+    // 网易云外链可能返回 HTML，不能用它抢占用户选中的洛雪脚本。
     if (sourceKey === 'mg') {
         const contentId =
             musicInfo.contentId ?? (/^\w{18}$/.test(String(musicInfo.id)) ? musicInfo.id : null);

@@ -442,6 +442,8 @@ Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*anhe*' } | ForEac
 
 **脚本回调错误隔离**：保留 HTTP 状态和纯文本响应，让脚本自行处理。每次宿主响应只调用脚本一次；脚本抛错或回调 Promise 被拒绝时，只结束对应的 Worker 调用。不能确认归属时，不猜测并发请求。用 `node --test scripts/lx-worker.test.cjs` 验证错误页、并行成功与回调重试边界。
 
+**网易云自定义取流**：进入洛雪插件适配层后，网易云取流交给所选脚本的 `musicUrl`，不得用未验证的官方外链提前返回（可能是 HTTP 200 的 HTML 页面）。独立的网易云账号播放路径不受此规则影响。
+
 ---
 
 ### 3.5 洛雪歌单的列表 ID、播放 ID 和平台显示名不可混用
