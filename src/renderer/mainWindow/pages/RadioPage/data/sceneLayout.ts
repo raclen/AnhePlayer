@@ -1,6 +1,6 @@
 import { Vector3 } from 'three';
 import { compositeKey } from '@common/mediaKey';
-import type { IRadioBrowserMusicItem } from '@common/radioBrowser';
+import type { IRadioStation } from '@common/radioBrowser';
 
 export type RadioSceneLayout = 'globe' | 'genres';
 export type RadioGeoSource = 'exact' | 'country' | 'estimated';
@@ -20,7 +20,7 @@ export type RadioGenreFamily =
 
 export interface IRadioSceneNode {
     key: string;
-    station: IRadioBrowserMusicItem;
+    station: IRadioStation;
     globePosition: Vector3;
     genrePosition: Vector3;
     geoSource: RadioGeoSource;
@@ -152,7 +152,7 @@ export function classifyRadioGenre(tags: string[]): RadioGenreFamily {
     return '综合';
 }
 
-function resolveCoordinates(station: IRadioBrowserMusicItem): {
+function resolveCoordinates(station: IRadioStation): {
     latitude: number;
     longitude: number;
     source: RadioGeoSource;
@@ -179,7 +179,7 @@ function resolveCoordinates(station: IRadioBrowserMusicItem): {
     };
 }
 
-function createGenrePosition(station: IRadioBrowserMusicItem, family: RadioGenreFamily): Vector3 {
+function createGenrePosition(station: IRadioStation, family: RadioGenreFamily): Vector3 {
     const seed = hashString(station.id);
     const anchor = GENRE_ANCHORS[family];
     const spread = family === '综合' ? 1.7 : 1.1;
@@ -190,7 +190,7 @@ function createGenrePosition(station: IRadioBrowserMusicItem, family: RadioGenre
     );
 }
 
-export function buildRadioSceneNodes(stations: IRadioBrowserMusicItem[]): IRadioSceneNode[] {
+export function buildRadioSceneNodes(stations: IRadioStation[]): IRadioSceneNode[] {
     return stations.map((station) => {
         const coordinates = resolveCoordinates(station);
         const genreFamily = classifyRadioGenre(station.radioBrowser.tags);

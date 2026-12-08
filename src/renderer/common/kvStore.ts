@@ -8,7 +8,7 @@
  */
 
 import type { RepeatMode } from '@common/constant';
-import type { IRadioBrowserMusicItem } from '@common/radioBrowser';
+import type { IRadioStation } from '@common/radioBrowser';
 
 // ═══════════════════════════════════════════════════════
 // Schema 定义
@@ -35,8 +35,10 @@ export interface ISyncKVSchema {
 export interface IAsyncKVSchema {
     /** 最近播放列表（完整 IMusicItem，按时间倒序） */
     recentlyPlayed: IMusic.IMusicItem[];
-    /** 电台收听历史列表（完整 IRadioBrowserMusicItem，按时间倒序） */
-    radioHistory: IRadioBrowserMusicItem[];
+    /** 电台收听历史（仅频道标识和展示字段，按时间倒序） */
+    radioHistory: IRadioStation[];
+    /** 国内电台收藏独立保存，不进入旧版跨端电台歌单。 */
+    domesticRadioFavorites: IRadioStation[];
     /** 电台目录快照，不属于用户备份数据 */
     'radio.directory.v1': string;
 }

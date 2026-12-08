@@ -6,7 +6,9 @@ import { Select } from '@renderer/mainWindow/components/ui/Select';
 import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import appConfig from '@infra/appConfig/renderer';
-import { getFacets, type IRadioBrowserFacets } from '@infra/radioBrowser/renderer';
+import { normalizeInternationalCountryCode, normalizeRadioMode } from '@common/radioBrowser';
+import { DOMESTIC_RADIO_REGIONS, normalizeDomesticRegion } from '@infra/radio/domesticCatalog';
+import type { IRadioBrowserFacets } from '@infra/radioBrowser/renderer';
 import { formatCountryName, formatLanguageName } from '../../RadioPage/utils/geoLanguageMap';
 import type { IAudioOutputDevice } from '@appTypes/infra/appConfig';
 
@@ -29,45 +31,34 @@ export function PlaybackSection() {
     const [autoMatchCover, setAutoMatchCover] = useConfigValue('playMusic.autoMatchCover');
 
     // 电台偏好配置
+    const [modeConfig, setRadioMode] = useConfigValue('radio.mode');
+    const radioMode = normalizeRadioMode(modeConfig);
+    const [domesticRegion, setDomesticRegion] = useConfigValue('radio.domesticRegion');
     const [radioBitrate, setRadioBitrate] = useConfigValue('radio.bitrate');
-    const [radioCountryCode, setRadioCountryCode] = useConfigValue('radio.countryCode');
-    const [radioLanguage, setRadioLanguage] = useConfigValue('radio.language');
+    const [countryCodeConfig, setRadioCountryCode] = useConfigValue(
+        'radio.internationalCountryCode',
+    );
+    const radioCountryCode = normalizeInternationalCountryCode(countryCodeConfig);
+    const [radioLanguage, setRadioLanguage] = useConfigValue('radio.internationalLanguage');
 
     const [facets, setFacets] = useState<IRadioBrowserFacets>({
         countries: [],
         languages: [],
-        tags: [],
     });
 
     useEffect(() => {
-        getFacets()
+        if (radioMode !== 'international') return;
+        let current = true;
+        import('@infra/radioBrowser/renderer')
+            .then(({ getFacets }) => (current ? getFacets() : null))
             .then((res) => {
-                setFacets(res);
+                if (res && current) setFacets(res);
             })
             .catch(() => {});
-    }, []);
-
-    const sortedCountries = useMemo(() => {
-        const list = [...facets.countries];
-        const cnIndex = list.findIndex((c) => c.value.toUpperCase() === 'CN');
-        if (cnIndex > 0) {
-            const [cn] = list.splice(cnIndex, 1);
-            list.unshift(cn);
-        }
-        return list;
-    }, [facets.countries]);
-
-    const sortedLanguages = useMemo(() => {
-        const list = [...facets.languages];
-        const zhIndex = list.findIndex(
-            (l) => l.value.toLowerCase() === 'chinese' || l.value.toLowerCase() === 'zh',
-        );
-        if (zhIndex > 0) {
-            const [zh] = list.splice(zhIndex, 1);
-            list.unshift(zh);
-        }
-        return list;
-    }, [facets.languages]);
+        return () => {
+            current = false;
+        };
+    }, [radioMode]);
 
     const radioBitrateOptions = useMemo(
         () => [
@@ -82,7 +73,7 @@ export function PlaybackSection() {
     const countryOptions = useMemo(() => {
         const options = [
             { value: '', label: t('radio.all_countries') },
-            ...sortedCountries.map((c) => ({
+            ...facets.countries.map((c) => ({
                 value: c.value,
                 label: `${formatCountryName(c.value, c.label)} (${c.count})`,
             })),
@@ -94,12 +85,12 @@ export function PlaybackSection() {
             });
         }
         return options;
-    }, [radioCountryCode, sortedCountries, t]);
+    }, [radioCountryCode, facets.countries, t]);
 
     const languageOptions = useMemo(() => {
         const options = [
             { value: '', label: t('radio.all_languages') },
-            ...sortedLanguages.map((l) => ({
+            ...facets.languages.map((l) => ({
                 value: l.value,
                 label: `${formatLanguageName(l.label || l.value)} (${l.count})`,
             })),
@@ -111,7 +102,15 @@ export function PlaybackSection() {
             });
         }
         return options;
-    }, [radioLanguage, sortedLanguages, t]);
+    }, [radioLanguage, facets.languages, t]);
+
+    const domesticRegionOptions = useMemo(
+        () => [
+            { value: '', label: t('radio.all_domestic_regions') },
+            ...DOMESTIC_RADIO_REGIONS.map((region) => ({ value: region, label: region })),
+        ],
+        [t],
+    );
 
     // 音频输出设备列表
     const [outputDevices, setOutputDevices] = useState<IAudioOutputDevice[]>([]);
@@ -300,40 +299,70 @@ export function PlaybackSection() {
                 subtitle={t('settings.playback.radio_subtitle')}
             >
                 <SettingRow
-                    label={t('settings.playback.radio_bitrate_label')}
-                    description={t('settings.playback.radio_bitrate_desc')}
+                    label={t('settings.playback.radio_mode_label')}
+                    description={t('settings.playback.radio_mode_desc')}
                     control={
                         <Select
-                            value={radioBitrate ?? 'all'}
-                            onChange={(val) =>
-                                setRadioBitrate(val as 'all' | '128' | '192' | '320')
+                            value={radioMode}
+                            onChange={(value) => setRadioMode(normalizeRadioMode(value))}
+                            options={[
+                                { value: 'domestic', label: t('radio.domestic') },
+                                { value: 'international', label: t('radio.international') },
+                            ]}
+                        />
+                    }
+                />
+                {radioMode === 'domestic' ? (
+                    <SettingRow
+                        label={t('settings.playback.radio_domestic_region_label')}
+                        description={t('settings.playback.radio_domestic_region_desc')}
+                        control={
+                            <Select
+                                value={normalizeDomesticRegion(domesticRegion)}
+                                onChange={setDomesticRegion}
+                                options={domesticRegionOptions}
+                            />
+                        }
+                    />
+                ) : (
+                    <>
+                        <SettingRow
+                            label={t('settings.playback.radio_bitrate_label')}
+                            description={t('settings.playback.radio_bitrate_desc')}
+                            control={
+                                <Select
+                                    value={radioBitrate ?? 'all'}
+                                    onChange={(val) =>
+                                        setRadioBitrate(val as 'all' | '128' | '192' | '320')
+                                    }
+                                    options={radioBitrateOptions}
+                                />
                             }
-                            options={radioBitrateOptions}
                         />
-                    }
-                />
-                <SettingRow
-                    label={t('settings.playback.radio_country_label')}
-                    description={t('settings.playback.radio_country_desc')}
-                    control={
-                        <Select
-                            value={radioCountryCode ?? ''}
-                            onChange={setRadioCountryCode}
-                            options={countryOptions}
+                        <SettingRow
+                            label={t('settings.playback.radio_country_label')}
+                            description={t('settings.playback.radio_country_desc')}
+                            control={
+                                <Select
+                                    value={radioCountryCode ?? ''}
+                                    onChange={setRadioCountryCode}
+                                    options={countryOptions}
+                                />
+                            }
                         />
-                    }
-                />
-                <SettingRow
-                    label={t('settings.playback.radio_language_label')}
-                    description={t('settings.playback.radio_language_desc')}
-                    control={
-                        <Select
-                            value={radioLanguage ?? ''}
-                            onChange={setRadioLanguage}
-                            options={languageOptions}
+                        <SettingRow
+                            label={t('settings.playback.radio_language_label')}
+                            description={t('settings.playback.radio_language_desc')}
+                            control={
+                                <Select
+                                    value={radioLanguage ?? ''}
+                                    onChange={setRadioLanguage}
+                                    options={languageOptions}
+                                />
+                            }
                         />
-                    }
-                />
+                    </>
+                )}
             </SettingsCard>
         </>
     );

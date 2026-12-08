@@ -20,9 +20,9 @@ for (const item of info.changeLog ?? []) {
 lines.push('', '**下载**');
 lines.push(`- Windows 安装版（推荐）：\`AnhePlayer_${info.version}_x64-setup.exe\``);
 lines.push(`- Windows MSI：\`AnhePlayer_${info.version}_x64_en-US.msi\``);
-lines.push(`- Ubuntu 24.04 x64：\`AnhePlayer_${info.version}_amd64.deb\``);
+lines.push(`- Ubuntu 24.04 x64（内测）：\`AnhePlayer_${info.version}_amd64.deb\``);
 lines.push(
-    `- Apple Silicon（macOS 14+）：\`AnhePlayer_${info.version}_aarch64.dmg\`，没有 Developer ID 签名或 Apple 公证。`,
+    `- Apple Silicon（macOS 14+，内测）：\`AnhePlayer_${info.version}_aarch64.dmg\`，没有 Developer ID 签名或 Apple 公证。`,
 );
 
 const outPath = path.join(root, 'release-notes.md');

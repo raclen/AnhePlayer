@@ -411,6 +411,8 @@ export class RadioSceneEngine {
     }
 
     setNodes(nodes: IRadioSceneNode[]): void {
+        // 目录或流派切换后点位数量会变化，旧布局动画不能继续写新缓冲区。
+        this.transitionFrom = this.transitionTo = null;
         this.nodes = nodes;
         this.nodeIndexByKey = new Map(nodes.map((node, index) => [node.key, index]));
         const positions = new Float32Array(nodes.length * 3);

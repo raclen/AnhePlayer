@@ -8,7 +8,7 @@ import { SkipBack, SkipForward, Play, Pause, Heart, Maximize2 } from 'lucide-rea
 import { DesktopLyric } from '@renderer/common/icons';
 import { REPEAT_MODE_MAP } from '@renderer/common/repeatModeMap';
 import { PlayerState, RepeatMode } from '@common/constant';
-import { isRadioBrowserMedia } from '@common/radioBrowser';
+import { isRadioMedia } from '@common/radioBrowser';
 import appSyncAuxiliary, { useAppStatePartial } from '@infra/appSync/renderer/auxiliary';
 import appConfig from '@infra/appConfig/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
@@ -43,7 +43,7 @@ export default function App() {
     const [enableDesktopLyric] = useConfigValue('lyric.enableDesktopLyric');
 
     const isPlaying = playerState === PlayerState.Playing;
-    const isLive = isRadioBrowserMedia(musicItem);
+    const isLive = isRadioMedia(musicItem);
     const currentRepeatMode = repeatMode ?? RepeatMode.Queue;
     const { Icon: RepeatIcon, next: nextRepeatMode } = REPEAT_MODE_MAP[currentRepeatMode];
 

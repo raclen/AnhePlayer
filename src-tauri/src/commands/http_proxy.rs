@@ -1,6 +1,8 @@
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::Duration;
+use tauri::Manager;
 
 use super::network;
 
@@ -87,6 +89,118 @@ pub async fn http_request(
     Ok(HttpResponsePayload {
         status_code,
         headers: res_headers,
+        body,
+    })
+}
+
+const MAX_RADIO_RESPONSE_BYTES: usize = 1024 * 1024;
+
+fn radio_directory_url(value: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(value).ok()?;
+    if url.scheme() != "https"
+        || url.port_or_known_default() != Some(443)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let allowed = match url.host_str()? {
+        "music.163.com" => matches!(
+            url.path(),
+            "/api/voice/broadcast/channel/list" | "/api/voice/broadcast/channel/currentinfo"
+        ),
+        host if host
+            .strip_suffix(".api.radio-browser.info")
+            .is_some_and(|name| {
+                !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            }) =>
+        {
+            matches!(
+                url.path(),
+                "/json/servers" | "/json/stations/search" | "/json/countries" | "/json/languages"
+            ) || url
+                .path()
+                .strip_prefix("/json/stations/byuuid/")
+                .is_some_and(|id| {
+                    id.len() == 36
+                        && id.bytes().enumerate().all(|(i, c)| {
+                            if matches!(i, 8 | 13 | 18 | 23) {
+                                c == b'-'
+                            } else {
+                                c.is_ascii_hexdigit()
+                            }
+                        })
+                })
+        }
+        _ => false,
+    };
+    allowed.then_some(url)
+}
+
+/// 电台接口只访问受控的目录与解析端点，不取音频，不跟随跳转。
+#[tauri::command]
+pub async fn radio_request(
+    window: tauri::WebviewWindow,
+    url: String,
+    timeout_ms: u64,
+) -> Result<HttpResponsePayload, String> {
+    if window.label() != "main" {
+        return Err("电台网络命令仅供主窗口使用".into());
+    }
+    let url = radio_directory_url(&url).ok_or("不支持的电台接口")?;
+    let timeout = Duration::from_millis(timeout_ms.clamp(500, 8_000));
+    let user_agent = format!(
+        "AnhePlayer/{} (+https://github.com/raclen/AnhePlayer)",
+        window.app_handle().package_info().version
+    );
+    let client = network::apply(
+        reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(timeout.min(Duration::from_secs(3)))
+            .timeout(timeout),
+        &network::read_settings(),
+    )
+    .build()
+    .map_err(|_| "无法初始化电台网络服务")?;
+    let mut response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::USER_AGENT, user_agent)
+        .send()
+        .await
+        .map_err(|_| "电台接口连接失败")?;
+    let status_code = response.status().as_u16();
+    let mut headers = HashMap::new();
+    let mut body = String::new();
+    if response.status().is_success() {
+        for name in ["cache-control", "pragma"] {
+            let values = response
+                .headers()
+                .get_all(name)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .collect::<Vec<_>>();
+            if !values.is_empty() {
+                headers.insert(name.to_owned(), values.join(", "));
+            }
+        }
+        if response.content_length().unwrap_or(0) > MAX_RADIO_RESPONSE_BYTES as u64 {
+            return Err("电台响应超出容量".into());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| "无法读取电台响应")? {
+            if bytes.len() + chunk.len() > MAX_RADIO_RESPONSE_BYTES {
+                return Err("电台响应超出容量".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        body = String::from_utf8(bytes).map_err(|_| "电台响应编码无效")?;
+    }
+    Ok(HttpResponsePayload {
+        status_code,
+        headers,
         body,
     })
 }

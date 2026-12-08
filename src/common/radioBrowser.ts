@@ -1,5 +1,17 @@
 export const RADIO_BROWSER_PLATFORM = 'radio-browser';
 export const RADIO_BROWSER_WEBSITE = 'https://www.radio-browser.info/';
+export const DOMESTIC_RADIO_PLATFORM = 'radio-domestic';
+
+export type RadioMode = 'domestic' | 'international';
+
+export function normalizeRadioMode(value: unknown): RadioMode {
+    return value === 'international' ? 'international' : 'domestic';
+}
+
+export function normalizeInternationalCountryCode(value: unknown): string {
+    const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
+    return /^[A-Z]{2}$/.test(code) && code !== 'CN' ? code : '';
+}
 
 export interface IRadioBitrateFilter {
     key: string;
@@ -29,21 +41,41 @@ export interface IRadioBrowserMetadata {
     votes: number;
 }
 
-export interface IRadioBrowserMusicItem extends IMusic.IMusicItem {
-    platform: typeof RADIO_BROWSER_PLATFORM;
+export interface IRadioStation extends IMusic.IMusicItem {
+    platform: typeof RADIO_BROWSER_PLATFORM | typeof DOMESTIC_RADIO_PLATFORM;
+    // 保留已收藏与历史记录的字段名；这里仅存频道展示元数据。
     radioBrowser: IRadioBrowserMetadata;
+}
+
+export interface IRadioBrowserMusicItem extends IRadioStation {
+    platform: typeof RADIO_BROWSER_PLATFORM;
+}
+
+export interface IRadioStream {
+    url: string;
+    isHls: boolean;
 }
 
 export function isRadioStationId(value: unknown): value is string {
     return typeof value === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value);
 }
 
-export function isRadioDirectoryStation(value: unknown): value is IRadioBrowserMusicItem {
-    const station = value as Partial<IRadioBrowserMusicItem> | null;
+export function isDomesticRadioId(value: unknown): value is string {
+    return (
+        typeof value === 'string' &&
+        /^(?:(?:wyfm|qtfm):[1-9]\d{0,17}|cn:(?:cnr-news|cnr-music|cnr-economy|cri-news|gd-music|gd-pearl))$/.test(
+            value,
+        )
+    );
+}
+
+export function isRadioStation(value: unknown): value is IRadioStation {
+    const station = value as Partial<IRadioStation> | null;
     const metadata = station?.radioBrowser;
     return (
-        station?.platform === RADIO_BROWSER_PLATFORM &&
-        isRadioStationId(station.id) &&
+        (station?.platform === RADIO_BROWSER_PLATFORM
+            ? isRadioStationId(station.id)
+            : station?.platform === DOMESTIC_RADIO_PLATFORM && isDomesticRadioId(station.id)) &&
         typeof station.title === 'string' &&
         !!station.title &&
         typeof station.artist === 'string' &&
@@ -64,10 +96,50 @@ export function isRadioDirectoryStation(value: unknown): value is IRadioBrowserM
     );
 }
 
-export function isRadioBrowserMedia(
+export function isRadioDirectoryStation(value: unknown): value is IRadioBrowserMusicItem {
+    return isRadioStation(value) && value.platform === RADIO_BROWSER_PLATFORM;
+}
+
+export function snapshotRadioStation(station: IRadioStation): IRadioStation {
+    const {
+        country,
+        countryCode,
+        language,
+        tags,
+        codec,
+        bitrate,
+        geoLat,
+        geoLong,
+        clickCount,
+        clickTrend,
+        votes,
+    } = station.radioBrowser;
+    return {
+        platform: station.platform,
+        id: station.id,
+        title: station.title,
+        artist: station.artist,
+        album: station.album,
+        radioBrowser: {
+            country,
+            countryCode,
+            language,
+            tags: [...tags],
+            codec,
+            bitrate,
+            geoLat,
+            geoLong,
+            clickCount,
+            clickTrend,
+            votes,
+        },
+    };
+}
+
+export function isRadioMedia(
     item: Pick<IMedia.IMediaBase, 'platform'> | null | undefined,
 ): boolean {
-    return item?.platform === RADIO_BROWSER_PLATFORM;
+    return item?.platform === RADIO_BROWSER_PLATFORM || item?.platform === DOMESTIC_RADIO_PLATFORM;
 }
 
 function isPrivateIpv4(hostname: string): boolean {

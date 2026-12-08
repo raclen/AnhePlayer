@@ -5,7 +5,7 @@
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useCurrentMusic, useProgress } from '@renderer/mainWindow/core/trackPlayer/hooks';
-import { isRadioBrowserMedia } from '@common/radioBrowser';
+import { isRadioMedia } from '@common/radioBrowser';
 import { ProgressBar as UIProgressBar } from '../../ui/ProgressBar';
 import { useProgressDrag } from '@renderer/mainWindow/hooks/useProgressDrag';
 import formatDuration from '@common/formatDuration';
@@ -19,7 +19,7 @@ import formatDuration from '@common/formatDuration';
 const ProgressBar = memo(function ProgressBar() {
     const currentMusic = useCurrentMusic();
     const progress = useProgress();
-    const isLive = isRadioBrowserMedia(currentMusic);
+    const isLive = isRadioMedia(currentMusic);
     const { displayValue, handleChange, handleDragStart, handleDragEnd } =
         useProgressDrag(progress);
 
@@ -47,7 +47,7 @@ const TimeDisplay = memo(function TimeDisplay() {
     const progress = useProgress();
     return (
         <span className="l-player-bar__time">
-            {isRadioBrowserMedia(currentMusic)
+            {isRadioMedia(currentMusic)
                 ? t('radio.live')
                 : `${formatDuration(progress.currentTime)} / ${formatDuration(progress.duration)}`}
         </span>

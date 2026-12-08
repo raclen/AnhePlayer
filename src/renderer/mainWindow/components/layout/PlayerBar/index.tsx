@@ -16,7 +16,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { DesktopLyric } from '@renderer/common/icons';
 import { cn } from '@common/cn';
-import { isRadioBrowserMedia } from '@common/radioBrowser';
+import { isRadioMedia } from '@common/radioBrowser';
 import { PlayerState } from '@common/constant';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import appConfig from '@infra/appConfig/renderer';
@@ -65,7 +65,7 @@ export default function PlayerBar() {
 
     const isPlaying = playerState === PlayerState.Playing;
     const isBuffering = playerState === PlayerState.Buffering;
-    const isRadio = isRadioBrowserMedia(currentMusic);
+    const isRadio = isRadioMedia(currentMusic);
     const hasMusic = currentMusic != null && !isRadio;
     const isLive = false;
 

@@ -224,6 +224,12 @@
 
 .p-radio-explorer__icon-btn {
     width: var(--size-control-md);
+
+    &:disabled {
+        opacity: var(--opacity-disabled);
+        cursor: default;
+        transform: none;
+    }
 }
 
 .p-radio-explorer__saved-btn {
@@ -1081,7 +1087,7 @@
             font-variant-numeric: tabular-nums;
         }
 
-        &:hover {
+        &:not(:disabled):hover {
             border-color: var(--color-border-brand);
             color: var(--color-text-brand);
             background: color-mix(
@@ -1090,6 +1096,11 @@
                 var(--color-fill-brand) 12%
             );
             transform: translateY(-1px);
+        }
+
+        &:disabled {
+            opacity: var(--opacity-disabled);
+            cursor: default;
         }
 
         &.is-active {

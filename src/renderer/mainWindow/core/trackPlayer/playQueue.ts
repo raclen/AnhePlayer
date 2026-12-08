@@ -11,7 +11,7 @@ import { createIndexMap, type IIndexMap } from '@common/indexMap';
 import musicItemToSlim from '@common/musicItemToSlim';
 import MutationQueue from '@common/mutationQueue';
 import { INTERNAL_SLIM_KEY } from '@common/constant';
-import { isRadioBrowserMedia, type IRadioBrowserMusicItem } from '@common/radioBrowser';
+import { isRadioMedia, type IRadioStation } from '@common/radioBrowser';
 import { syncKV } from '@renderer/common/kvStore';
 import { playQueueBridge } from '@infra/musicSheet/renderer';
 import { store, musicQueueAtom } from './store';
@@ -70,17 +70,17 @@ class PlayQueue {
     async setup(): Promise<void> {
         const rawList = await playQueueBridge.getAll();
         // 隔离电台：播放队列专属于音乐，清理历史残留的电台条目
-        const legacyRadioItems = rawList.filter(isRadioBrowserMedia);
+        const legacyRadioItems = rawList.filter(isRadioMedia);
         if (legacyRadioItems.length > 0) {
             this.mutationQueue.enqueue(() => playQueueBridge.remove(legacyRadioItems));
         }
-        this.slimList = rawList.filter((item: IMusicItemSlim) => !isRadioBrowserMedia(item));
+        this.slimList = rawList.filter((item: IMusicItemSlim) => !isRadioMedia(item));
         this.rebuildIndexMap();
 
         const savedMusic = syncKV.get('player.currentMusic');
-        if (savedMusic && !isRadioBrowserMedia(savedMusic)) {
+        if (savedMusic && !isRadioMedia(savedMusic)) {
             this.currentIndex = this.indexMap.indexOf(savedMusic);
-        } else if (savedMusic && isRadioBrowserMedia(savedMusic)) {
+        } else if (savedMusic && isRadioMedia(savedMusic)) {
             syncKV.remove('player.currentMusic');
         }
         this.syncAtom();
@@ -185,7 +185,7 @@ class PlayQueue {
     /**
      * @deprecated 电台已完全独立于音乐播放队列，该方法保留兼容但不再操作队列
      */
-    tuneRadioSlot(_station: IRadioBrowserMusicItem): number {
+    tuneRadioSlot(_station: IRadioStation): number {
         return -1;
     }
 

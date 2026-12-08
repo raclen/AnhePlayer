@@ -13,7 +13,7 @@ import fsUtil from '@infra/fsUtil/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
 import i18n from '@infra/i18n/renderer';
 import { LOCAL_PLUGIN_NAME } from '@common/constant';
-import { isRadioBrowserMedia } from '@common/radioBrowser';
+import { isRadioMedia } from '@common/radioBrowser';
 import { PLAY_QUEUE_SHEET_ID, DOWNLOADED_SHEET_ID } from '@infra/musicSheet/common/constant';
 import {
     Fingerprint,
@@ -98,7 +98,7 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
     }
 
     // 直播电台只保留队列相关操作，避免误触收藏、下载或歌曲元数据功能。
-    if (items.some(isRadioBrowserMedia)) {
+    if (items.some(isRadioMedia)) {
         entries.push({
             id: 'play-next',
             icon: <ListEnd />,

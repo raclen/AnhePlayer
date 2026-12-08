@@ -1,4 +1,5 @@
 import type { IShortCutMap } from '@appTypes/infra/shortCut';
+import type { RadioMode } from '@common/radioBrowser';
 interface IPoint {
     x: number;
     y: number;
@@ -50,12 +51,15 @@ interface _IAppConfig {
     /** 本地歌曲无封面时自动联网搜索匹配 */
     'playMusic.autoMatchCover': boolean;
 
-    /** 电台：筛选码率 */
+    /** 电台：目录模式，旧配置没有该值时默认国内 */
+    'radio.mode': RadioMode;
+    /** 国内电台：省份或网络台；空为全国 */
+    'radio.domesticRegion': string;
+    /** 国际电台：筛选码率 */
     'radio.bitrate': 'all' | '128' | '192' | '320';
-    /** 电台：筛选国家和地区（ISO 3166-1 代码，空为全部） */
-    'radio.countryCode': string;
-    /** 电台：筛选语言（语言名称，空为全部） */
-    'radio.language': string;
+    /** 国际电台：独立的国家与语言偏好，不继承旧版的国内筛选 */
+    'radio.internationalCountryCode': string;
+    'radio.internationalLanguage': string;
 
     /** [darwin only] 显示状态栏歌词 */
     'lyric.enableStatusBarLyric': boolean;

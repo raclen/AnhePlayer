@@ -11,7 +11,7 @@
 import { memo } from 'react';
 import { SkipBack, SkipForward, Play, Pause } from 'lucide-react';
 import { PlayerState } from '@common/constant';
-import { isRadioBrowserMedia } from '@common/radioBrowser';
+import { isRadioMedia } from '@common/radioBrowser';
 import formatDuration from '@common/formatDuration';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { useTranslation } from 'react-i18next';
@@ -32,7 +32,7 @@ const FullscreenProgressBar = memo(function FullscreenProgressBar() {
     const { t } = useTranslation();
     const currentMusic = useCurrentMusic();
     const progress = useProgress();
-    const isLive = isRadioBrowserMedia(currentMusic);
+    const isLive = isRadioMedia(currentMusic);
     const { displayValue, displayTime, handleChange, handleDragStart, handleDragEnd } =
         useProgressDrag(progress);
 
@@ -72,7 +72,7 @@ const PlaybackControls = memo(function PlaybackControls() {
 
     const isPlaying = playerState === PlayerState.Playing;
     const hasMusic = currentMusic != null;
-    const isLive = isRadioBrowserMedia(currentMusic);
+    const isLive = isRadioMedia(currentMusic);
 
     const { Icon: RepeatIcon, tipKey: repeatTipKey } = REPEAT_MODE_MAP[repeatMode];
 

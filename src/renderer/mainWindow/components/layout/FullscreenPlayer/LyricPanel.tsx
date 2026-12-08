@@ -8,7 +8,7 @@
 import { useRef, useEffect, useCallback, memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLyric, useCurrentMusic } from '@renderer/mainWindow/core/trackPlayer/hooks';
-import { isRadioBrowserMedia } from '@common/radioBrowser';
+import { isRadioMedia } from '@common/radioBrowser';
 import type { IParsedLrcItem } from '@common/lyricParser';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 
@@ -177,7 +177,7 @@ const LyricPanel = memo(function LyricPanel({ fontScale, showTranslation }: Lyri
         };
     }, []);
 
-    if (isRadioBrowserMedia(currentMusic)) {
+    if (isRadioMedia(currentMusic)) {
         return (
             <div className="l-fullscreen-player__lyric-empty">
                 <span

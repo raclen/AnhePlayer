@@ -11,8 +11,8 @@ import { isSameMedia } from '@common/mediaKey';
 import musicItemToSlim from '@common/musicItemToSlim';
 import delay from '@common/delay';
 import throttle from '@common/throttle';
-import { isRadioBrowserMedia, type IRadioBrowserMusicItem } from '@common/radioBrowser';
-import { resolveRadioStream } from '@infra/radioBrowser/renderer';
+import { isRadioMedia, type IRadioStation } from '@common/radioBrowser';
+import { resolveStationStreams } from '@infra/radio/streams';
 import musicSheet from '@infra/musicSheet/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
 import appConfig from '@infra/appConfig/renderer';
@@ -62,7 +62,7 @@ function setupAppSyncBridge(): void {
     const getIsFavorite = () => {
         const music = store.get(currentMusicAtom);
         if (!music) return false;
-        return isRadioBrowserMedia(music)
+        return isRadioMedia(music)
             ? musicSheet.isRadioFavorite(music)
             : musicSheet.isFavoriteMusic(music);
     };
@@ -201,12 +201,12 @@ class TrackPlayer {
         }
 
         // 4. 恢复当前歌曲（仅恢复音乐，隔离电台）
-        if (savedMusic && !isRadioBrowserMedia(savedMusic)) {
+        if (savedMusic && !isRadioMedia(savedMusic)) {
             store.set(currentMusicAtom, musicItemToSlim(savedMusic));
 
             // 音源恢复可能触发网络请求，不能阻塞主窗口首帧；失败也不影响 UI 启动。
             void this.restoreSavedMusic(savedMusic, savedProgress, validQuality);
-        } else if (savedMusic && isRadioBrowserMedia(savedMusic)) {
+        } else if (savedMusic && isRadioMedia(savedMusic)) {
             syncKV.remove('player.currentMusic');
             store.set(currentMusicAtom, null);
         }
@@ -283,7 +283,7 @@ class TrackPlayer {
         // 相同歌曲处理
         if (this.playQueue.getCurrentIndex() === index && this.isCurrentMusic(targetSlim)) {
             if (this.audioController.hasSource) {
-                if (options.restartOnSameMedia && !isRadioBrowserMedia(targetSlim)) {
+                if (options.restartOnSameMedia && !isRadioMedia(targetSlim)) {
                     this.audioController.seekTo(0);
                 }
                 this.audioController.play();
@@ -305,7 +305,7 @@ class TrackPlayer {
                 this.playQueue.getRawItem(targetSlim);
             const musicItem: IMusic.IMusicItem = fullItem ?? (targetSlim as IMusic.IMusicItem);
 
-            const isLive = isRadioBrowserMedia(musicItem);
+            const isLive = isRadioMedia(musicItem);
 
             // 电台使用受控直连源，普通歌曲优先使用已下载的本地文件。
             const quality = store.get(qualityAtom);
@@ -366,7 +366,7 @@ class TrackPlayer {
     }
 
     /** @deprecated 电台已完全独立于音乐播放器，保留方法签名避免外部异常 */
-    async tuneRadio(_station: IRadioBrowserMusicItem): Promise<void> {
+    async tuneRadio(_station: IRadioStation): Promise<void> {
         // no-op: radio is isolated in radioAudioPlayer
     }
 
@@ -467,7 +467,7 @@ class TrackPlayer {
     }
 
     seekTo(seconds: number): void {
-        if (isRadioBrowserMedia(store.get(currentMusicAtom))) return;
+        if (isRadioMedia(store.get(currentMusicAtom))) return;
         this.audioController.seekTo(seconds);
     }
 
@@ -491,13 +491,13 @@ class TrackPlayer {
     }
 
     setSpeed(speed: number): void {
-        if (isRadioBrowserMedia(store.get(currentMusicAtom))) return;
+        if (isRadioMedia(store.get(currentMusicAtom))) return;
         this.audioController.setSpeed(speed);
     }
 
     async setQuality(quality: IMusic.IQualityKey): Promise<boolean> {
         const current = this.playQueue.getCurrentMusic();
-        if (isRadioBrowserMedia(current)) return false;
+        if (isRadioMedia(current)) return false;
         const prevQuality = store.get(qualityAtom);
         if (!current || quality === prevQuality) return true;
         const actionId = ++this.playbackActionId;
@@ -574,7 +574,7 @@ class TrackPlayer {
     /** 强制重新加载当前歌曲歌词（关联/取消关联歌词后调用） */
     async refreshLyric(): Promise<void> {
         const musicItem = store.get(currentMusicAtom);
-        if (!musicItem || isRadioBrowserMedia(musicItem)) return;
+        if (!musicItem || isRadioMedia(musicItem)) return;
         await this.lyricManager.refreshLyric(musicItem as IMusic.IMusicItem);
     }
 
@@ -619,7 +619,7 @@ class TrackPlayer {
 
         this.audioController.on('ended', async () => {
             this.resetProgress();
-            if (isRadioBrowserMedia(store.get(currentMusicAtom))) {
+            if (isRadioMedia(store.get(currentMusicAtom))) {
                 store.set(playerStateAtom, PlayerState.Paused);
                 return;
             }
@@ -656,7 +656,7 @@ class TrackPlayer {
         });
 
         this.audioController.on('speedChange', (speed) => {
-            if (isRadioBrowserMedia(store.get(currentMusicAtom))) return;
+            if (isRadioMedia(store.get(currentMusicAtom))) return;
             store.set(speedAtom, speed);
             syncKV.set('player.speed', speed);
         });
@@ -676,7 +676,7 @@ class TrackPlayer {
         appSync.onCommand('like/dislike', () => {
             const music = store.get(currentMusicAtom);
             if (!music) return;
-            if (isRadioBrowserMedia(music)) {
+            if (isRadioMedia(music)) {
                 if (musicSheet.isRadioFavorite(music)) musicSheet.removeRadioFavorite(music);
                 else musicSheet.addRadioFavorite(music);
             } else if (musicSheet.isFavoriteMusic(music)) {
@@ -771,7 +771,7 @@ class TrackPlayer {
         const actionId = ++this.playbackActionId;
         const resumeAt = store.get(progressAtom).currentTime;
 
-        if (isRadioBrowserMedia(musicItem)) {
+        if (isRadioMedia(musicItem)) {
             this.audioController.reset();
             store.set(playerStateAtom, PlayerState.Paused);
             this.consecutiveErrors = 0;
@@ -1149,7 +1149,7 @@ class TrackPlayer {
     private setCurrentMusic(musicItem: IMusic.IMusicItem, fetchLyric = true): void {
         store.set(currentMusicAtom, musicItemToSlim(musicItem));
         syncKV.set('player.currentMusic', musicItem);
-        if (isRadioBrowserMedia(musicItem)) {
+        if (isRadioMedia(musicItem)) {
             this.lyricManager.reset();
         } else if (fetchLyric) {
             this.lyricManager.fetchLyric(musicItem);
@@ -1250,8 +1250,9 @@ class TrackPlayer {
         musicItem: IMusic.IMusicItem,
         quality: IMusic.IQualityKey,
     ): Promise<IResolvedMediaSource | null> {
-        if (isRadioBrowserMedia(musicItem)) {
-            return { ...(await resolveRadioStream(musicItem.id)), publicOnly: true };
+        if (isRadioMedia(musicItem)) {
+            const [stream] = await resolveStationStreams(musicItem);
+            return stream ? { ...stream, publicOnly: true } : null;
         }
 
         const startedAt = performance.now();

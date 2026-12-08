@@ -2,7 +2,7 @@ import { useCallback, useRef, type HTMLAttributes } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Heart } from 'lucide-react';
 import { cn } from '@common/cn';
-import { isRadioBrowserMedia } from '@common/radioBrowser';
+import { isRadioMedia } from '@common/radioBrowser';
 import musicSheet, { useMusicIsFavorite, useRadioIsFavorite } from '@infra/musicSheet/renderer';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import './index.scss';
@@ -41,7 +41,7 @@ export function FavoriteButton({
     ...rest
 }: FavoriteButtonProps) {
     const { t } = useTranslation();
-    const isRadio = isRadioBrowserMedia(musicItem);
+    const isRadio = isRadioMedia(musicItem);
     const isMusicFavorite = useMusicIsFavorite(musicItem);
     const isRadioFavorite = useRadioIsFavorite(musicItem);
     const isFavorite = isRadio ? isRadioFavorite : isMusicFavorite;

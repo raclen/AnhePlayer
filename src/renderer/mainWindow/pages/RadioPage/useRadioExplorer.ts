@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RequestStatus } from '@common/constant';
-import type { IRadioBrowserMusicItem } from '@common/radioBrowser';
-import type { IRadioDirectoryResult } from '@infra/radioBrowser/directoryCache';
+import type { IRadioStation, RadioMode } from '@common/radioBrowser';
 import {
-    getExploreStations,
-    getFacets,
-    searchStations,
-    type IRadioBrowserFacets,
-    type IRadioStationFilters,
-} from '@infra/radioBrowser/renderer';
+    DOMESTIC_RADIO_SEED,
+    filterDomesticStations,
+    usesDomesticOnlineDirectory,
+} from '@infra/radio/domesticCatalog';
+import type { IRadioDirectoryResult } from '@infra/radioBrowser/directoryCache';
+import type { IRadioStationFilters } from '@infra/radioBrowser/renderer';
 
-const EMPTY_FACETS: IRadioBrowserFacets = { countries: [], languages: [], tags: [] };
-const EMPTY_STATIONS: IRadioBrowserMusicItem[] = [];
+const EMPTY_STATIONS: IRadioStation[] = [];
+const DOMESTIC_SEARCH_PAGE_SIZE = 40;
 
 interface IExploreState {
     filters: IRadioStationFilters;
@@ -19,14 +18,22 @@ interface IExploreState {
     result?: IRadioDirectoryResult;
 }
 
-export function useRadioExplorer(filters: IRadioStationFilters) {
+interface IRadioExplorer {
+    stations: IRadioStation[];
+    status: RequestStatus;
+    cachedAt?: number;
+    hasDirectory: boolean;
+    canRefresh: boolean;
+    refresh: () => Promise<void>;
+}
+
+function useInternationalExplorer(filters: IRadioStationFilters, enabled: boolean): IRadioExplorer {
     const [explore, setExplore] = useState<IExploreState>();
-    const [facets, setFacets] = useState<IRadioBrowserFacets>(EMPTY_FACETS);
-    const [facetsStatus, setFacetsStatus] = useState<RequestStatus>(RequestStatus.Idle);
     const generationRef = useRef(0);
 
     const loadStations = useCallback(
         async (force = false) => {
+            if (!enabled) return;
             const generation = ++generationRef.current;
             setExplore((previous) => ({
                 filters,
@@ -34,9 +41,9 @@ export function useRadioExplorer(filters: IRadioStationFilters) {
                 result: previous?.filters === filters ? previous.result : undefined,
             }));
             try {
-                const targetCount =
-                    window.innerWidth < 1100 || window.innerHeight < 680 ? 800 : 1200;
-                const result = await getExploreStations(filters, targetCount, {
+                const { getExploreStations } = await import('@infra/radioBrowser/renderer');
+                if (generation !== generationRef.current) return;
+                const result = await getExploreStations(filters, {
                     force,
                     onCached: (cached) => {
                         if (generation !== generationRef.current) return;
@@ -62,7 +69,7 @@ export function useRadioExplorer(filters: IRadioStationFilters) {
                 }));
             }
         },
-        [filters],
+        [enabled, filters],
     );
 
     useEffect(() => {
@@ -72,32 +79,71 @@ export function useRadioExplorer(filters: IRadioStationFilters) {
         };
     }, [loadStations]);
 
-    const loadFacets = useCallback(async (force = false) => {
-        setFacetsStatus(RequestStatus.Pending);
-        try {
-            const result = await getFacets(force);
-            setFacets(result);
-            setFacetsStatus(result.partial ? RequestStatus.Error : RequestStatus.Done);
-        } catch {
-            setFacetsStatus(RequestStatus.Error);
-        }
-    }, []);
-
-    useEffect(() => {
-        loadFacets();
-    }, [loadFacets]);
-
-    const current = explore?.filters === filters ? explore : undefined;
+    const current = enabled && explore?.filters === filters ? explore : undefined;
     return {
         stations: current?.result?.data ?? EMPTY_STATIONS,
         cachedAt: current?.result?.cachedAt,
         hasDirectory: !!current?.result,
-        facets,
         status: current?.status ?? RequestStatus.Pending,
-        facetsStatus,
+        canRefresh: true,
         refresh: () => loadStations(true),
-        retryFacets: () => loadFacets(true),
     };
+}
+
+function useDomesticExplorer(region: string, enabled: boolean): IRadioExplorer {
+    const canRefresh = usesDomesticOnlineDirectory(region);
+    const onlineEnabled = enabled && canRefresh;
+    const [directory, setDirectory] = useState<{
+        stations?: IRadioStation[];
+        status: RequestStatus;
+    }>({ status: RequestStatus.Pending });
+    const generationRef = useRef(0);
+
+    const refresh = useCallback(async () => {
+        if (!onlineEnabled) return;
+        const generation = ++generationRef.current;
+        setDirectory((current) => ({ ...current, status: RequestStatus.Pending }));
+        try {
+            const { loadDomesticDirectory } = await import('@infra/radio/domestic');
+            if (generation !== generationRef.current) return;
+            const stations = await loadDomesticDirectory();
+            if (generation === generationRef.current)
+                setDirectory({ stations, status: RequestStatus.Done });
+        } catch {
+            if (generation === generationRef.current) {
+                setDirectory((current) => ({ ...current, status: RequestStatus.Error }));
+            }
+        }
+    }, [onlineEnabled]);
+
+    useEffect(() => {
+        if (onlineEnabled) void refresh();
+        else setDirectory({ status: RequestStatus.Pending });
+        return () => {
+            generationRef.current++;
+        };
+    }, [onlineEnabled, refresh]);
+
+    const available = onlineEnabled
+        ? (directory.stations ?? DOMESTIC_RADIO_SEED)
+        : DOMESTIC_RADIO_SEED;
+    const stations = useMemo(
+        () => (enabled ? filterDomesticStations(available, region) : EMPTY_STATIONS),
+        [available, enabled, region],
+    );
+    return {
+        stations,
+        hasDirectory: !onlineEnabled || !!directory.stations || stations.length > 0,
+        status: onlineEnabled ? directory.status : RequestStatus.Done,
+        canRefresh,
+        refresh,
+    };
+}
+
+export function useRadioExplorer(mode: RadioMode, filters: IRadioStationFilters, region: string) {
+    const international = useInternationalExplorer(filters, mode === 'international');
+    const domestic = useDomesticExplorer(region, mode === 'domestic');
+    return mode === 'domestic' ? domestic : international;
 }
 
 interface ISearchPage extends IRadioDirectoryResult {
@@ -106,57 +152,74 @@ interface ISearchPage extends IRadioDirectoryResult {
 
 interface IRadioSearchState {
     query: string;
+    filters: IRadioStationFilters;
     offset: number;
     pages: ISearchPage[];
     status: RequestStatus;
 }
 
-export function useRadioSearch(query: string, enabled: boolean) {
+export function useInternationalRadioSearch(
+    query: string,
+    enabled: boolean,
+    filters: IRadioStationFilters,
+) {
     const keyword = enabled ? query.trim().slice(0, 120) : '';
     const [search, setSearch] = useState<IRadioSearchState | null>(null);
     const requestRef = useRef<symbol | null>(null);
 
-    const loadPage = useCallback(async (query: string, offset: number, force = false) => {
-        if (requestRef.current) return;
-        const request = Symbol();
-        requestRef.current = request;
-        setSearch((previous) => ({
-            query,
-            offset,
-            pages: previous?.query === query ? previous.pages : [],
-            status: RequestStatus.Pending,
-        }));
+    const loadPage = useCallback(
+        async (query: string, offset: number, force = false) => {
+            if (requestRef.current) return;
+            const request = Symbol();
+            requestRef.current = request;
+            setSearch((previous) => ({
+                query,
+                filters,
+                offset,
+                pages:
+                    previous?.query === query && previous.filters === filters ? previous.pages : [],
+                status: RequestStatus.Pending,
+            }));
 
-        const apply = (result: IRadioDirectoryResult, status: RequestStatus) => {
-            if (requestRef.current !== request) return;
-            setSearch((previous) => {
-                if (previous?.query !== query || previous.offset !== offset) return previous;
-                const hasPage = previous.pages.some((page) => page.offset === offset);
-                if (result.cachedAt !== undefined && hasPage) return { ...previous, status };
-                return {
-                    ...previous,
-                    pages: [
-                        ...previous.pages.filter((page) => page.offset < offset),
-                        { ...result, offset },
-                    ],
-                    status,
-                };
-            });
-        };
+            const apply = (result: IRadioDirectoryResult, status: RequestStatus) => {
+                if (requestRef.current !== request) return;
+                setSearch((previous) => {
+                    if (
+                        previous?.query !== query ||
+                        previous.filters !== filters ||
+                        previous.offset !== offset
+                    )
+                        return previous;
+                    const hasPage = previous.pages.some((page) => page.offset === offset);
+                    if (result.cachedAt !== undefined && hasPage) return { ...previous, status };
+                    return {
+                        ...previous,
+                        pages: [
+                            ...previous.pages.filter((page) => page.offset < offset),
+                            { ...result, offset },
+                        ],
+                        status,
+                    };
+                });
+            };
 
-        try {
-            const result = await searchStations({ query }, offset, {
-                force,
-                onCached: (cached) => apply(cached, RequestStatus.Pending),
-            });
-            apply(result, result.refreshFailed ? RequestStatus.Error : RequestStatus.Done);
-        } catch {
-            if (requestRef.current !== request) return;
-            setSearch((previous) => previous && { ...previous, status: RequestStatus.Error });
-        } finally {
-            if (requestRef.current === request) requestRef.current = null;
-        }
-    }, []);
+            try {
+                const { searchStations } = await import('@infra/radioBrowser/renderer');
+                if (requestRef.current !== request) return;
+                const result = await searchStations({ ...filters, query }, offset, {
+                    force,
+                    onCached: (cached) => apply(cached, RequestStatus.Pending),
+                });
+                apply(result, result.refreshFailed ? RequestStatus.Error : RequestStatus.Done);
+            } catch {
+                if (requestRef.current !== request) return;
+                setSearch((previous) => previous && { ...previous, status: RequestStatus.Error });
+            } finally {
+                if (requestRef.current === request) requestRef.current = null;
+            }
+        },
+        [filters],
+    );
 
     useEffect(() => {
         setSearch(null);
@@ -168,11 +231,11 @@ export function useRadioSearch(query: string, enabled: boolean) {
         };
     }, [keyword, loadPage]);
 
-    const current = search?.query === keyword ? search : null;
+    const current = search?.query === keyword && search.filters === filters ? search : null;
     const pages = current?.pages;
     const results = useMemo(() => {
         if (!pages?.length) return EMPTY_STATIONS;
-        const stations = new Map<string, IRadioBrowserMusicItem>();
+        const stations = new Map<string, IRadioStation>();
         for (const page of pages) {
             for (const station of page.data) {
                 if (!stations.has(station.id)) stations.set(station.id, station);
@@ -202,5 +265,38 @@ export function useRadioSearch(query: string, enabled: boolean) {
                 void loadPage(keyword, nextOffset);
             }
         },
+    };
+}
+
+export function useDomesticRadioSearch(
+    query: string,
+    enabled: boolean,
+    region: string,
+    directory: IRadioExplorer,
+) {
+    const term = enabled ? query.trim().slice(0, 120) : '';
+    const { stations, status, hasDirectory, refresh } = directory;
+    const matches = useMemo(
+        () =>
+            enabled
+                ? term
+                    ? filterDomesticStations(stations, '', term)
+                    : stations
+                : EMPTY_STATIONS,
+        [enabled, stations, term],
+    );
+    const [page, setPage] = useState({ term: '', region: '', limit: DOMESTIC_SEARCH_PAGE_SIZE });
+    const limit =
+        page.term === term && page.region === region ? page.limit : DOMESTIC_SEARCH_PAGE_SIZE;
+    return {
+        results: useMemo(() => matches.slice(0, limit), [matches, limit]),
+        status: enabled ? status : RequestStatus.Idle,
+        loadingMore: false,
+        cachedAt: directory.cachedAt,
+        hasDirectory,
+        canLoadMore: limit < matches.length,
+        refresh,
+        retry: refresh,
+        loadMore: () => setPage({ term, region, limit: limit + DOMESTIC_SEARCH_PAGE_SIZE }),
     };
 }

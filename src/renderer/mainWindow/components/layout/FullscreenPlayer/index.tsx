@@ -10,7 +10,7 @@ import { DesktopLyric } from '@renderer/common/icons';
 import { useAtomValue } from 'jotai/react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@common/cn';
-import { isRadioBrowserMedia } from '@common/radioBrowser';
+import { isRadioMedia } from '@common/radioBrowser';
 import { transition as motionTransition } from '@common/motionTokens';
 import { useCurrentMusic, useLyric } from '@renderer/mainWindow/core/trackPlayer/hooks';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
@@ -38,7 +38,7 @@ const overlayVariants = {
 const FullscreenPlayer = memo(function FullscreenPlayer() {
     const open = useAtomValue(fullscreenPlayerOpenAtom);
     const currentMusic = useCurrentMusic();
-    const isLive = isRadioBrowserMedia(currentMusic);
+    const isLive = isRadioMedia(currentMusic);
     const { t } = useTranslation();
 
     // 歌词设置状态
