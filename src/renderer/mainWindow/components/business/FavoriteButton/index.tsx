@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Heart } from 'lucide-react';
 import { cn } from '@common/cn';
 import { isRadioMedia } from '@common/radioBrowser';
-import musicSheet, { useMusicIsFavorite, useRadioIsFavorite } from '@infra/musicSheet/renderer';
+import musicSheet, { useMusicIsFavorite } from '@infra/musicSheet/renderer';
+import { toggleRadioFavorite, useRadioIsFavorite } from '@infra/radio/favorites';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import './index.scss';
 
@@ -54,8 +55,9 @@ export function FavoriteButton({
             lockRef.current = true;
 
             if (isRadio) {
-                if (isFavorite) musicSheet.removeRadioFavorite(musicItem);
-                else musicSheet.addRadioFavorite(musicItem);
+                void toggleRadioFavorite(musicItem, () =>
+                    musicSheet.getRawMusicItem(musicItem.platform, musicItem.id),
+                );
             } else if (isFavorite) {
                 musicSheet.removeMusicFromFavorite(musicItem);
             } else {

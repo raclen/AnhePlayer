@@ -23,21 +23,12 @@ import type {
 } from '@appTypes/infra/musicSheet';
 
 import { compositeKey } from '@common/mediaKey';
-import {
-    DOMESTIC_RADIO_PLATFORM,
-    isRadioDirectoryStation,
-    isRadioMedia,
-    isRadioStation,
-    snapshotRadioStation,
-    type IRadioStation,
-} from '@common/radioBrowser';
+import { isRadioMedia } from '@common/radioBrowser';
 import musicItemToSlim from '@common/musicItemToSlim';
 import MutationQueue from '@common/mutationQueue';
-import { asyncKV } from '@renderer/common/kvStore';
 import {
     CONTEXT_BRIDGE_KEY,
     DEFAULT_FAVORITE_SHEET_ID,
-    RADIO_FAVORITE_SHEET_ID,
     type IMusicSheetEvent,
 } from './common/constant';
 
@@ -100,14 +91,6 @@ const starredSheetsAtom = atom<IStarredSheetItem[]>([]);
 /** 当前歌曲列表 */
 const musicListAtom = atom<IMusicItemSlim[]>([]);
 
-/** 既有共享电台歌单和新国内本机收藏分别存储，统一显示。 */
-const radioFavoritesAtom = atom<IRadioStation[]>([]);
-const domesticRadioFavoritesAtom = atom<IRadioStation[]>([]);
-const allRadioFavoritesAtom = atom((get) => [
-    ...get(domesticRadioFavoritesAtom),
-    ...get(radioFavoritesAtom),
-]);
-
 /** 正在加载歌单详情 */
 const isLoadingSheetAtom = atom(false);
 
@@ -118,7 +101,6 @@ const isLoadingSheetAtom = atom(false);
 interface IRendererEvents {
     error: (e: Error) => void;
     favoriteChange: () => void;
-    radioFavoriteChange: () => void;
     starredChange: () => void;
 }
 
@@ -127,9 +109,6 @@ class MusicSheetRenderer {
 
     public readonly events = new EventEmitter<IRendererEvents>();
     private favoriteIdSet = new Set<string>();
-    private radioFavoriteIdSet = new Set<string>();
-    private domesticRadioFavoriteIdSet = new Set<string>();
-    private domesticRadioFavoritesReady?: Promise<void>;
     private starredIdSet = new Set<string>();
     private currentSheetId: string | null = null;
     private mutationQueue = new MutationQueue();
@@ -153,8 +132,7 @@ class MusicSheetRenderer {
 
         this.starredIdSet = new Set(starred.map((s) => compositeKey(s.platform, s.id)));
 
-        void this.loadDomesticRadioFavorites();
-        await Promise.all([this.refreshFavoriteCache(), this.refreshRadioFavoriteCache()]);
+        await this.refreshFavoriteCache();
 
         mod.onMusicSheetEvent(async (event) => {
             try {
@@ -185,7 +163,7 @@ class MusicSheetRenderer {
             const detail = await mod.getSheetDetail(this.currentSheetId);
             if (detail) store.set(musicListAtom, detail.musicList);
         }
-        await Promise.all([this.refreshFavoriteCache(), this.refreshRadioFavoriteCache()]);
+        await this.refreshFavoriteCache();
     }
 
     // ─── 歌单列表 ───
@@ -223,10 +201,6 @@ class MusicSheetRenderer {
         if (sheetId === DEFAULT_FAVORITE_SHEET_ID) {
             this.favoriteIdSet.clear();
             this.events.emit('favoriteChange');
-        } else if (sheetId === RADIO_FAVORITE_SHEET_ID) {
-            this.radioFavoriteIdSet.clear();
-            store.set(radioFavoritesAtom, []);
-            this.events.emit('radioFavoriteChange');
         }
         this.mutationQueue.enqueue(() => mod.clearSheet(sheetId));
     }
@@ -237,7 +211,10 @@ class MusicSheetRenderer {
         musicItems: IMusic.IMusicItem | IMusicItemSlim | Array<IMusic.IMusicItem | IMusicItemSlim>,
         sheetId: string,
     ): void {
-        const items = Array.isArray(musicItems) ? musicItems : [musicItems];
+        const items = (Array.isArray(musicItems) ? musicItems : [musicItems]).filter(
+            (item) => !isRadioMedia(item),
+        );
+        if (!items.length) return;
         const slimItems = items.map(musicItemToSlim);
 
         // 乐观更新：本地数组
@@ -296,81 +273,6 @@ class MusicSheetRenderer {
     removeMusicFromFavorite(musicItems: IMedia.IMediaBase | IMedia.IMediaBase[]): void {
         this.removeMusicFromSheet(musicItems, DEFAULT_FAVORITE_SHEET_ID);
     }
-
-    // ─── 电台专属收藏 ───
-
-    getRadioFavorites(): IRadioStation[] {
-        return store.get(allRadioFavoritesAtom);
-    }
-
-    isRadioFavorite(item: { platform: string; id: string }): boolean {
-        return this.isRadioFavoriteByKey(compositeKey(item.platform, String(item.id)));
-    }
-
-    isRadioFavoriteByKey(key: string): boolean {
-        return this.radioFavoriteIdSet.has(key) || this.domesticRadioFavoriteIdSet.has(key);
-    }
-
-    addRadioFavorite(item: IMusic.IMusicItem | IMusicItemSlim): void {
-        if (!isRadioMedia(item)) return;
-        if (item.platform === DOMESTIC_RADIO_PLATFORM) {
-            if (isRadioStation(item)) {
-                const station = snapshotRadioStation(item);
-                this.updateDomesticRadioFavorites(station, true);
-            }
-            return;
-        }
-        const key = compositeKey(item.platform, String(item.id));
-        if (this.radioFavoriteIdSet.has(key)) return;
-
-        this.radioFavoriteIdSet.add(key);
-        if (isRadioDirectoryStation(item)) {
-            store.set(radioFavoritesAtom, (current) => [
-                snapshotRadioStation(item),
-                ...current.filter((station) => compositeKey(station.platform, station.id) !== key),
-            ]);
-        }
-        this.events.emit('radioFavoriteChange');
-
-        this.mutationQueue.enqueue(async () => {
-            const fullItem =
-                '$slim' in item
-                    ? await mod.getRawMusicItem(item.platform, String(item.id))
-                    : (item as IMusic.IMusicItem);
-            if (!isRadioDirectoryStation(fullItem)) {
-                throw new Error('电台完整数据不存在，无法收藏');
-            }
-            await mod.addMusic(RADIO_FAVORITE_SHEET_ID, [snapshotRadioStation(fullItem)]);
-            // 用户可能在持久化期间已取消收藏，不能用旧任务的结果把乐观状态加回来。
-            if (this.radioFavoriteIdSet.has(key)) {
-                await this.refreshRadioFavoriteCache();
-            }
-        });
-    }
-
-    removeRadioFavorite(item: IMedia.IMediaBase): void {
-        if (item.platform === DOMESTIC_RADIO_PLATFORM) {
-            this.updateDomesticRadioFavorites(item, false);
-            return;
-        }
-        const key = compositeKey(item.platform, String(item.id));
-        if (!this.radioFavoriteIdSet.has(key)) return;
-        this.radioFavoriteIdSet.delete(key);
-        store.set(radioFavoritesAtom, (current) =>
-            current.filter((station) => compositeKey(station.platform, station.id) !== key),
-        );
-        this.events.emit('radioFavoriteChange');
-        this.mutationQueue.enqueue(() =>
-            mod.removeMusic(RADIO_FAVORITE_SHEET_ID, [
-                { platform: item.platform, id: String(item.id) },
-            ]),
-        );
-    }
-
-    subscribeRadioFavoriteChange = (cb: () => void): (() => void) => {
-        this.events.on('radioFavoriteChange', cb);
-        return () => this.events.off('radioFavoriteChange', cb);
-    };
 
     /**
      * 从所有歌单中移除歌曲（排除播放队列，由 trackPlayer 自行管理）。
@@ -507,47 +409,6 @@ class MusicSheetRenderer {
 
     // ─── 内部方法 ───
 
-    private publishDomesticRadioFavorites(stations: IRadioStation[]): void {
-        this.domesticRadioFavoriteIdSet = new Set(
-            stations.map((item) => compositeKey(item.platform, item.id)),
-        );
-        store.set(domesticRadioFavoritesAtom, stations);
-        this.events.emit('radioFavoriteChange');
-    }
-
-    private loadDomesticRadioFavorites(): Promise<void> {
-        return (this.domesticRadioFavoritesReady ??= asyncKV
-            .get('domesticRadioFavorites')
-            .then((value) => {
-                if (!Array.isArray(value)) return;
-                this.publishDomesticRadioFavorites(
-                    value
-                        .filter(isRadioStation)
-                        .filter((item) => item.platform === DOMESTIC_RADIO_PLATFORM)
-                        .map(snapshotRadioStation),
-                );
-            })
-            .catch(() => {
-                this.domesticRadioFavoritesReady = undefined;
-            }));
-    }
-
-    private updateDomesticRadioFavorites(item: IMedia.IMediaBase, add: boolean): void {
-        this.mutationQueue.enqueue(async () => {
-            await this.loadDomesticRadioFavorites();
-            if (!this.domesticRadioFavoritesReady) throw new Error('无法读取国内电台收藏');
-            const previous = store.get(domesticRadioFavoritesAtom);
-            const existing = previous.findIndex((entry) => entry.id === item.id);
-            if (add ? existing !== -1 : existing === -1) return;
-            const next =
-                add && isRadioStation(item)
-                    ? [item, ...previous]
-                    : previous.filter((entry) => entry.id !== item.id);
-            await asyncKV.set('domesticRadioFavorites', next);
-            this.publishDomesticRadioFavorites(next);
-        });
-    }
-
     /**
      * 处理 bridge 服务内部变更：按需刷新 musicListAtom + favoriteIdSet。
      * 仅在 sheetId 匹配当前打开歌单时拉取 musicList，避免无关歌单变更触发多余 IPC。
@@ -566,9 +427,6 @@ class MusicSheetRenderer {
         //  已拉取过同一歌单，可复用 detail 构建 favoriteIdSet，省去 refreshFavoriteCache 的重复 IPC。
         if (!sheetId || sheetId === DEFAULT_FAVORITE_SHEET_ID) {
             await this.refreshFavoriteCache();
-        }
-        if (!sheetId || sheetId === RADIO_FAVORITE_SHEET_ID) {
-            await this.refreshRadioFavoriteCache();
         }
     }
 
@@ -593,22 +451,6 @@ class MusicSheetRenderer {
             this.events.emit('favoriteChange');
         }
     }
-
-    private async refreshRadioFavoriteCache() {
-        const detail = await mod.getSheetDetail(RADIO_FAVORITE_SHEET_ID);
-        if (!detail) return;
-        const fullItems = await mod.getRawMusicItems(detail.musicList);
-        const stations = fullItems.filter(isRadioDirectoryStation).map(snapshotRadioStation);
-        const nextSet = new Set(
-            stations.map((station) => compositeKey(station.platform, String(station.id))),
-        );
-        const changed =
-            nextSet.size !== this.radioFavoriteIdSet.size ||
-            [...nextSet].some((key) => !this.radioFavoriteIdSet.has(key));
-        this.radioFavoriteIdSet = nextSet;
-        store.set(radioFavoritesAtom, stations);
-        if (changed) this.events.emit('radioFavoriteChange');
-    }
 }
 
 // ─── 模块单例 ───
@@ -632,21 +474,6 @@ export function useMusicIsFavorite(musicItem: { platform: string; id: string }):
     const getSnapshot = useCallback(() => (key ? musicSheet.isFavoriteByKey(key) : false), [key]);
 
     return useSyncExternalStore(musicSheet.subscribeFavoriteChange, getSnapshot);
-}
-
-/** 电台专属收藏列表（完整对象） */
-export function useRadioFavorites(): IRadioStation[] {
-    return useAtomValue(allRadioFavoritesAtom);
-}
-
-/** 某个电台是否已收藏 */
-export function useRadioIsFavorite(item: { platform: string; id: string }): boolean {
-    const key = item ? compositeKey(item.platform, String(item.id)) : null;
-    const getSnapshot = useCallback(
-        () => (key ? musicSheet.isRadioFavoriteByKey(key) : false),
-        [key],
-    );
-    return useSyncExternalStore(musicSheet.subscribeRadioFavoriteChange, getSnapshot);
 }
 
 /** 监听歌单列表变更 */

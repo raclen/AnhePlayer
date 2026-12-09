@@ -21,6 +21,8 @@ import musicSheet from '@infra/musicSheet/renderer';
 import mediaMeta from '@infra/mediaMeta/renderer';
 import downloadManager from '@infra/downloadManager/renderer';
 import localMusic from '@infra/localMusic/renderer';
+import { RADIO_BROWSER_PLATFORM } from '@common/radioBrowser';
+import { loadRadioFavorites } from '@infra/radio/favorites';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { runPostBootstrapTasks } from './postBootstrap';
 import { setupCommandHandlers } from '@renderer/mainWindow/core/commandHandlers';
@@ -80,6 +82,7 @@ export default async function bootstrapMainWindow(): Promise<void> {
     setupCommandHandlers();
     logPlayback('desktop-ready');
 
-    // Phase 6: 启动后副作用（自动更新插件、检查软件更新），不阻塞 UI
+    // Phase 6: 后台迁移旧电台收藏与检查更新，不阻塞 UI。
+    void loadRadioFavorites(RADIO_BROWSER_PLATFORM);
     runPostBootstrapTasks();
 }

@@ -3,6 +3,7 @@
  *
  * 提供应用配置的默认值，作为配置加载失败或重置时的回退。
  */
+import { DEFAULT_RADIO_MODE } from '@common/radioBrowser';
 import type { IAppConfig } from '@appTypes/infra/appConfig';
 
 const defaultAppConfig: IAppConfig = {
@@ -14,11 +15,11 @@ const defaultAppConfig: IAppConfig = {
     'playMusic.playError': 'retry_with_source',
     'playMusic.whenDeviceRemoved': 'play',
     'playMusic.autoMatchCover': true,
-    'radio.mode': 'domestic',
+    'radio.mode': DEFAULT_RADIO_MODE,
     'radio.domesticRegion': '',
     'radio.bitrate': 'all',
-    'radio.internationalCountryCode': '',
-    'radio.internationalLanguage': '',
+    'radio.internationalCountryCode': 'CN',
+    'radio.internationalLanguage': 'chinese',
     'normal.closeBehavior': 'minimize',
     'normal.checkUpdate': true,
     'normal.maxHistoryLength': 30,

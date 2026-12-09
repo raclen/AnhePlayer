@@ -1,15 +1,17 @@
 export const RADIO_BROWSER_PLATFORM = 'radio-browser';
 export const DOMESTIC_RADIO_PLATFORM = 'radio-domestic';
+export type RadioPlatform = typeof RADIO_BROWSER_PLATFORM | typeof DOMESTIC_RADIO_PLATFORM;
 
 export type RadioMode = 'domestic' | 'international';
+export const DEFAULT_RADIO_MODE: RadioMode = 'international';
 
 export function normalizeRadioMode(value: unknown): RadioMode {
-    return value === 'international' ? 'international' : 'domestic';
+    return value === 'domestic' || value === 'international' ? value : DEFAULT_RADIO_MODE;
 }
 
-export function normalizeInternationalCountryCode(value: unknown): string {
+export function normalizeRadioCountryCode(value: unknown): string {
     const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
-    return /^[A-Z]{2}$/.test(code) && code !== 'CN' ? code : '';
+    return /^[A-Z]{2}$/.test(code) ? code : '';
 }
 
 export interface IRadioBitrateFilter {
@@ -41,7 +43,7 @@ export interface IRadioBrowserMetadata {
 }
 
 export interface IRadioStation extends IMusic.IMusicItem {
-    platform: typeof RADIO_BROWSER_PLATFORM | typeof DOMESTIC_RADIO_PLATFORM;
+    platform: RadioPlatform;
     // 保留已收藏与历史记录的字段名；这里仅存频道展示元数据。
     radioBrowser: IRadioBrowserMetadata;
 }
@@ -135,10 +137,30 @@ export function snapshotRadioStation(station: IRadioStation): IRadioStation {
     };
 }
 
+export function snapshotRadioStationList(
+    value: unknown,
+    platform: RadioPlatform,
+    limit = Infinity,
+): IRadioStation[] {
+    if (!Array.isArray(value)) return [];
+    const stations = new Map<string, IRadioStation>();
+    for (const item of value) {
+        if (stations.size >= limit) break;
+        if (isRadioStation(item) && item.platform === platform && !stations.has(item.id)) {
+            stations.set(item.id, snapshotRadioStation(item));
+        }
+    }
+    return [...stations.values()];
+}
+
+export function isRadioPlatform(value: unknown): value is RadioPlatform {
+    return value === RADIO_BROWSER_PLATFORM || value === DOMESTIC_RADIO_PLATFORM;
+}
+
 export function isRadioMedia(
     item: Pick<IMedia.IMediaBase, 'platform'> | null | undefined,
 ): boolean {
-    return item?.platform === RADIO_BROWSER_PLATFORM || item?.platform === DOMESTIC_RADIO_PLATFORM;
+    return isRadioPlatform(item?.platform);
 }
 
 function isPrivateIpv4(hostname: string): boolean {

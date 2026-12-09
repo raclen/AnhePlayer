@@ -41,21 +41,25 @@ import {
     DOMESTIC_RADIO_PLATFORM,
     RADIO_BITRATE_FILTERS,
     RADIO_BROWSER_PLATFORM,
+    normalizeRadioCountryCode,
     normalizeRadioMode,
     type IRadioStation,
 } from '@common/radioBrowser';
 import {
     DOMESTIC_RADIO_CATEGORIES,
-    isLegacyDomesticRadioFavorite,
-    matchLegacyDomesticRadioFavorite,
     normalizeDomesticRegion,
     type DomesticRadioFilter,
 } from '@infra/radio/domesticCatalog';
+import {
+    removeRadioFavorite,
+    toggleRadioFavorite,
+    useRadioFavorites,
+    useRadioIsFavorite,
+} from '@infra/radio/favorites';
 import type { RadioPlaybackFailure } from '@infra/radio/playbackAttempts';
 import type { IRadioStationFilters } from '@infra/radioBrowser/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
 import appConfig from '@infra/appConfig/renderer';
-import musicSheet, { useRadioFavorites, useRadioIsFavorite } from '@infra/musicSheet/renderer';
 import { useCurrentThemePack } from '@infra/themepack/renderer';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { RoutePaths } from '../../routes';
@@ -68,7 +72,6 @@ import {
 } from './services/radioAudioPlayer';
 import {
     clearRadioHistory,
-    radioHistoryStationKey,
     removeFromRadioHistory,
     useRadioHistory,
 } from './services/radioHistory';
@@ -114,13 +117,6 @@ const PLAYBACK_FAILURE_LABELS: Record<RadioPlaybackFailure, string> = {
     unreadable: 'radio.stream_unreadable',
     network: 'radio.play_failed',
 };
-const FAVORITE_LOOKUP_LABELS = {
-    pending: 'radio.favorite_lookup_pending',
-    missing: 'radio.favorite_lookup_missing',
-    ambiguous: 'radio.favorite_lookup_ambiguous',
-    error: 'radio.favorite_lookup_error',
-} as const;
-
 const cacheTimeFormat = new Intl.DateTimeFormat('zh-CN', {
     month: 'numeric',
     day: 'numeric',
@@ -146,7 +142,6 @@ export default function RadioPage() {
     const radioStation = useRadioCurrentStation();
     const { state: radioState, failure: radioFailure } = useRadioPlayback();
     const currentTheme = useCurrentThemePack();
-    const savedFavorites = useRadioFavorites();
     const volume = useRadioVolume();
     const prevVolumeRef = useRef(1);
     const sceneRef = useRef<IRadioSceneHandle>(null);
@@ -162,15 +157,7 @@ export default function RadioPage() {
     const isDomestic = mode === 'domestic';
     const layout = isDomestic ? 'globe' : internationalLayout;
     const directoryPlatform = isDomestic ? DOMESTIC_RADIO_PLATFORM : RADIO_BROWSER_PLATFORM;
-    const favorites = useMemo(
-        () =>
-            savedFavorites.filter(
-                (station) =>
-                    station.platform === directoryPlatform ||
-                    (isDomestic && isLegacyDomesticRadioFavorite(station)),
-            ),
-        [directoryPlatform, isDomestic, savedFavorites],
-    );
+    const favorites = useRadioFavorites(directoryPlatform);
     const [domesticRegionConfig] = useConfigValue('radio.domesticRegion');
     const domesticRegion = normalizeDomesticRegion(domesticRegionConfig);
     const [configBitrate] = useConfigValue('radio.bitrate');
@@ -178,14 +165,14 @@ export default function RadioPage() {
     const [configLanguage] = useConfigValue('radio.internationalLanguage');
     const [activeGenre, setActiveGenre] = useState<InternationalRadioFilter>(ALL_STATIONS);
     const [domesticCategory, setDomesticCategory] = useState<DomesticRadioFilter>('all');
-    const directoryLabel = t(mode === 'domestic' ? 'radio.domestic' : 'radio.international');
+    const directoryLabel = t(isDomestic ? 'radio.domestic_curated' : 'radio.global_directory');
 
     const filters = useMemo<IRadioStationFilters>(() => {
         const bitrateTarget =
             RADIO_BITRATE_FILTERS.find((item) => item.key === (configBitrate || 'all')) ??
             RADIO_BITRATE_FILTERS[0];
         return {
-            countryCode: configCountryCode || undefined,
+            countryCode: normalizeRadioCountryCode(configCountryCode) || undefined,
             language: configLanguage || undefined,
             bitrateMin: bitrateTarget.min,
             bitrateMax: bitrateTarget.max,
@@ -211,25 +198,14 @@ export default function RadioPage() {
     const [favoritesOpen, setFavoritesOpen] = useState(false);
     const historyButtonRef = useRef<HTMLButtonElement>(null);
     const [historyOpen, setHistoryOpen] = useState(false);
-    const historyList = useRadioHistory();
-    const favoriteLookupRef = useRef<AbortController | null>(null);
-    const [favoriteLookup, setFavoriteLookup] = useState<{
-        key: string;
-        status: keyof typeof FAVORITE_LOOKUP_LABELS;
-    } | null>(null);
+    const historyList = useRadioHistory(directoryPlatform);
     const [locked, setLocked] = useState(false);
     const [tuningState, setTuningState] = useState<TuningState>('idle');
     const [webglLost, setWebglLost] = useState(false);
     const [isFullscreen, setIsFullscreen] = useState(() => !!document.fullscreenElement);
 
     const directory = useRadioExplorer(mode, exploreFilters, domesticRegion, domesticCategory);
-    const {
-        stations,
-        domesticFavoriteCandidates,
-        status,
-        hasDirectory,
-        retry: retryDirectory,
-    } = directory;
+    const { stations, status, hasDirectory, retry: retryDirectory } = directory;
     const {
         results: searchResults,
         navigationStations,
@@ -346,9 +322,7 @@ export default function RadioPage() {
         ? (selectedNode?.station ?? (selectedKey === playingKey ? playingStation : null))
         : null;
     const hoveredStation = hoveredKey ? (nodeByKey.get(hoveredKey)?.station ?? null) : null;
-    const selectedFavorite = useRadioIsFavorite(
-        selectedStation ?? { platform: directoryPlatform, id: '' },
-    );
+    const selectedFavorite = useRadioIsFavorite(selectedStation);
     const isPlaying = !!playingStation && radioState === 'playing';
     const playFailureLabel = t(PLAYBACK_FAILURE_LABELS[radioFailure ?? 'network']);
 
@@ -378,27 +352,12 @@ export default function RadioPage() {
         setStationPanel('search');
     }, [cancelAutoTune, closeStationPanel]);
 
-    const cancelFavoriteLookup = useCallback(() => {
-        favoriteLookupRef.current?.abort();
-        favoriteLookupRef.current = null;
-        setFavoriteLookup(null);
-    }, []);
-
     const openHistory = useCallback(() => {
         closeStationPanel();
         cancelAutoTune();
-        cancelFavoriteLookup();
         setFavoritesOpen(false);
         setHistoryOpen((current) => !current);
-    }, [cancelAutoTune, cancelFavoriteLookup, closeStationPanel]);
-
-    useLayoutEffect(() => {
-        setFavoriteLookup(null);
-        return () => {
-            favoriteLookupRef.current?.abort();
-            favoriteLookupRef.current = null;
-        };
-    }, [directoryPlatform, favoritesOpen]);
+    }, [cancelAutoTune, closeStationPanel]);
 
     useLayoutEffect(() => {
         if (radioStation && radioStation.platform !== directoryPlatform) radioAudioPlayer.stop();
@@ -407,7 +366,6 @@ export default function RadioPage() {
     const VolumeIcon = volume === 0 ? VolumeX : volume < 0.4 ? Volume1 : Volume2;
 
     const handleExit = useCallback(() => {
-        cancelFavoriteLookup();
         radioAudioPlayer.stop();
         if (typeof navigation !== 'undefined' && (navigation as any).canGoBack) {
             window.history.back();
@@ -416,7 +374,7 @@ export default function RadioPage() {
         } else {
             navigate(`/${RoutePaths.RecommendSheets}`);
         }
-    }, [cancelFavoriteLookup, navigate]);
+    }, [navigate]);
 
     // 退出电台页面时停止播放并释放音频资源
     useEffect(() => {
@@ -505,7 +463,6 @@ export default function RadioPage() {
 
     useLayoutEffect(() => {
         cancelAutoTune();
-        cancelFavoriteLookup();
         tuneGenerationRef.current++;
         setActiveGenre(ALL_STATIONS);
         setDomesticCategory('all');
@@ -518,13 +475,12 @@ export default function RadioPage() {
         setHistoryOpen(false);
         setTuningState((state) => (state === 'locked' ? 'locked' : 'idle'));
         sceneRef.current?.highlightGenreFamily(null);
-    }, [cancelAutoTune, cancelFavoriteLookup, mode, domesticRegion, filters]);
+    }, [cancelAutoTune, mode, domesticRegion, filters]);
 
     const tuneStation = useCallback(
         async (station: IRadioStation, automatic = false) => {
             if (station.platform !== directoryPlatform) return;
             cancelAutoTune();
-            cancelFavoriteLookup();
             const key = stationKey(station);
             if (
                 playingKey === key &&
@@ -542,7 +498,7 @@ export default function RadioPage() {
                 lastTuneAtRef.current = Date.now();
             }
         },
-        [cancelAutoTune, cancelFavoriteLookup, directoryPlatform, locked, playingKey, radioState],
+        [cancelAutoTune, directoryPlatform, locked, playingKey, radioState],
     );
 
     const focusStation = useCallback(
@@ -594,19 +550,11 @@ export default function RadioPage() {
         const key = stationKey(selectedStation);
         if (key === playingKey && radioState !== 'error') {
             cancelAutoTune();
-            cancelFavoriteLookup();
             radioAudioPlayer.togglePlayPause();
         } else {
             void tuneStation(selectedStation);
         }
-    }, [
-        cancelAutoTune,
-        cancelFavoriteLookup,
-        playingKey,
-        radioState,
-        selectedStation,
-        tuneStation,
-    ]);
+    }, [cancelAutoTune, playingKey, radioState, selectedStation, tuneStation]);
 
     const moveSelection = useCallback(
         (direction: -1 | 1) => {
@@ -628,10 +576,9 @@ export default function RadioPage() {
     );
 
     const toggleFavorite = useCallback(() => {
-        if (!selectedStation) return;
-        if (selectedFavorite) musicSheet.removeRadioFavorite(selectedStation);
-        else musicSheet.addRadioFavorite(selectedStation);
-    }, [selectedFavorite, selectedStation]);
+        if (selectedStation?.platform === directoryPlatform)
+            void toggleRadioFavorite(selectedStation);
+    }, [directoryPlatform, selectedStation]);
 
     const chooseExternalStation = useCallback(
         (station: IRadioStation) => {
@@ -646,58 +593,7 @@ export default function RadioPage() {
         [closeStationPanel, directoryPlatform, focusStation, tuneStation],
     );
 
-    const chooseHistoryStation = useCallback(
-        async (station: IRadioStation) => {
-            if (station.platform !== directoryPlatform) {
-                await removeFromRadioHistory(station);
-                return;
-            }
-            chooseExternalStation(station);
-        },
-        [chooseExternalStation, directoryPlatform],
-    );
-
-    const chooseFavorite = async (favorite: IRadioStation) => {
-        if (favorite.platform === directoryPlatform) {
-            chooseExternalStation(favorite);
-            return;
-        }
-        if (!isDomestic || !isLegacyDomesticRadioFavorite(favorite)) return;
-
-        const key = stationKey(favorite);
-        if (favoriteLookup?.key === key && favoriteLookup.status === 'pending') return;
-        cancelFavoriteLookup();
-        const controller = new AbortController();
-        const { signal } = controller;
-        favoriteLookupRef.current = controller;
-        setFavoriteLookup({ key, status: 'pending' });
-        try {
-            let candidates = domesticFavoriteCandidates;
-            if (!candidates) {
-                const { loadDomesticDirectory } = await import('@infra/radio/domestic');
-                candidates = (await loadDomesticDirectory('all', signal)).favoriteCandidates;
-            }
-            signal.throwIfAborted();
-            if (!candidates) {
-                setFavoriteLookup({ key, status: 'error' });
-                return;
-            }
-            const result = matchLegacyDomesticRadioFavorite(favorite, candidates);
-            if (result.status === 'matched') {
-                // 旧收藏仍留在共享歌单；只用新来源 ID 定位与收听，不改写记录。
-                chooseExternalStation(result.station);
-            } else {
-                setFavoriteLookup({ key, status: result.status });
-            }
-        } catch {
-            if (!signal.aborted) setFavoriteLookup({ key, status: 'error' });
-        } finally {
-            if (favoriteLookupRef.current === controller) favoriteLookupRef.current = null;
-        }
-    };
-
     const openCategoryList = (trigger: HTMLButtonElement, changed: boolean) => {
-        cancelFavoriteLookup();
         cancelAutoTune();
         if (changed) {
             setCategoryNavigation(null);
@@ -829,7 +725,6 @@ export default function RadioPage() {
                 onSelect={(key) => {
                     if (!nodeByKey.has(key)) return;
                     cancelAutoTune();
-                    cancelFavoriteLookup();
                     setSelectedKey(key);
                     setTuningState(locked ? 'locked' : 'idle');
                 }}
@@ -1139,9 +1034,9 @@ export default function RadioPage() {
                             {historyList.length > 0 && (
                                 <button
                                     type="button"
-                                    onClick={() => void clearRadioHistory()}
-                                    title={t('radio.clear_history')}
-                                    aria-label={t('radio.clear_history')}
+                                    onClick={() => void clearRadioHistory(directoryPlatform)}
+                                    title={t('radio.clear_directory_history')}
+                                    aria-label={t('radio.clear_directory_history')}
                                     className="p-radio-explorer__clear-btn"
                                 >
                                     <Trash2 size={14} />
@@ -1160,33 +1055,25 @@ export default function RadioPage() {
                         <p>{t('radio.history_empty')}</p>
                     ) : (
                         <div className="p-radio-explorer__favorite-list">
-                            {historyList.map((station) => {
-                                const key = radioHistoryStationKey(station);
-                                const playable = station.platform === directoryPlatform;
-                                return (
-                                    <div key={key}>
-                                        <button
-                                            type="button"
-                                            onClick={() => void chooseHistoryStation(station)}
-                                        >
-                                            <strong>{station.title}</strong>
-                                            <span>
-                                                {playable
-                                                    ? station.artist
-                                                    : t('radio.favorite_lookup_missing')}
-                                            </span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            aria-label={t('radio.remove_history')}
-                                            title={t('radio.remove_history')}
-                                            onClick={() => void removeFromRadioHistory(station)}
-                                        >
-                                            <X size={13} />
-                                        </button>
-                                    </div>
-                                );
-                            })}
+                            {historyList.map((station) => (
+                                <div key={stationKey(station)}>
+                                    <button
+                                        type="button"
+                                        onClick={() => chooseExternalStation(station)}
+                                    >
+                                        <strong>{station.title}</strong>
+                                        <span>{station.artist}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-label={t('radio.remove_history')}
+                                        title={t('radio.remove_history')}
+                                        onClick={() => void removeFromRadioHistory(station)}
+                                    >
+                                        <X size={13} />
+                                    </button>
+                                </div>
+                            ))}
                         </div>
                     )}
                 </aside>
@@ -1211,36 +1098,24 @@ export default function RadioPage() {
                         <p>{t('radio.favorites_empty')}</p>
                     ) : (
                         <div className="p-radio-explorer__favorite-list">
-                            {favorites.map((station) => {
-                                const key = stationKey(station);
-                                const lookup = favoriteLookup?.key === key ? favoriteLookup : null;
-                                const detail = lookup
-                                    ? t(FAVORITE_LOOKUP_LABELS[lookup.status])
-                                    : station.platform !== directoryPlatform
-                                      ? t('radio.favorite_legacy_domestic')
-                                      : stationRegion(station);
-                                return (
-                                    <div key={key}>
-                                        <button
-                                            type="button"
-                                            onClick={() => void chooseFavorite(station)}
-                                        >
-                                            <strong>{station.title}</strong>
-                                            <span aria-live="polite">{detail}</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            aria-label={t('radio.remove_favorite')}
-                                            onClick={() => {
-                                                if (lookup) cancelFavoriteLookup();
-                                                musicSheet.removeRadioFavorite(station);
-                                            }}
-                                        >
-                                            <X size={13} />
-                                        </button>
-                                    </div>
-                                );
-                            })}
+                            {favorites.map((station) => (
+                                <div key={stationKey(station)}>
+                                    <button
+                                        type="button"
+                                        onClick={() => chooseExternalStation(station)}
+                                    >
+                                        <strong>{station.title}</strong>
+                                        <span>{stationRegion(station)}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-label={t('radio.remove_favorite')}
+                                        onClick={() => void removeRadioFavorite(station)}
+                                    >
+                                        <X size={13} />
+                                    </button>
+                                </div>
+                            ))}
                         </div>
                     )}
                 </aside>

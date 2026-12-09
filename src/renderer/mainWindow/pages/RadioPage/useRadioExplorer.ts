@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RequestStatus } from '@common/constant';
 import type { IRadioStation, RadioMode } from '@common/radioBrowser';
-import type { IDomesticRadioDirectory } from '@infra/radio/domestic';
 import {
     filterDomesticStations,
     getDomesticSeedStations,
@@ -22,7 +21,6 @@ interface IExploreState {
 
 interface IRadioExplorer {
     stations: IRadioStation[];
-    domesticFavoriteCandidates?: IRadioStation[];
     status: RequestStatus;
     cachedAt?: number;
     hasDirectory: boolean;
@@ -99,7 +97,7 @@ function useDomesticExplorer(
     const onlineEnabled = enabled && usesDomesticOnlineDirectory(region, category);
     const [directory, setDirectory] = useState<{
         category: DomesticRadioFilter;
-        result?: IDomesticRadioDirectory;
+        result?: IRadioStation[];
         status: RequestStatus;
     }>();
     const requestRef = useRef<AbortController | null>(null);
@@ -141,7 +139,7 @@ function useDomesticExplorer(
     }, [onlineEnabled, retry]);
 
     const current = onlineEnabled && directory?.category === category ? directory : undefined;
-    const onlineStations = current?.result?.stations;
+    const onlineStations = current?.result;
     // 网络台是内置目录，不受设置里的地区筛选影响。
     const stationRegion = category === 'network' ? '' : region;
     const stations = useMemo(
@@ -156,7 +154,6 @@ function useDomesticExplorer(
     );
     return {
         stations,
-        domesticFavoriteCandidates: current?.result?.favoriteCandidates,
         hasDirectory: !onlineEnabled || !!onlineStations || stations.length > 0,
         status: onlineEnabled ? (current?.status ?? RequestStatus.Pending) : RequestStatus.Done,
         retry,

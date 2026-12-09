@@ -51,13 +51,13 @@ interface _IAppConfig {
     /** 本地歌曲无封面时自动联网搜索匹配 */
     'playMusic.autoMatchCover': boolean;
 
-    /** 电台：目录模式，旧配置没有该值时默认国内 */
+    /** 电台：默认全球电台，沿用配置值 international */
     'radio.mode': RadioMode;
-    /** 国内电台：省份或网络台；空为全国 */
+    /** 国内精选：省份或网络台；空为全国 */
     'radio.domesticRegion': string;
-    /** 国际电台：筛选码率 */
+    /** 全球电台：筛选码率 */
     'radio.bitrate': 'all' | '128' | '192' | '320';
-    /** 国际电台：独立的国家与语言偏好，不继承旧版的国内筛选 */
+    /** 全球电台：保留原配置键，不继承国内精选的地区筛选 */
     'radio.internationalCountryCode': string;
     'radio.internationalLanguage': string;
 

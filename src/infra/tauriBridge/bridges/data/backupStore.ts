@@ -7,10 +7,8 @@
  */
 import { WEBDAV_BACKUP_PATH, WEBDAV_SYNC_META_STORAGE_KEY } from '@infra/backup/common/constant';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
-import {
-    DEFAULT_FAVORITE_SHEET_ID,
-    RADIO_FAVORITE_SHEET_ID,
-} from '@infra/musicSheet/common/constant';
+import { DEFAULT_FAVORITE_SHEET_ID } from '@infra/musicSheet/common/constant';
+import { withoutRadioInBackup } from '@infra/musicSheet/common/backupSheets';
 import { compositeKey } from '@common/mediaKey';
 import type {
     IBackupData,
@@ -78,18 +76,12 @@ function mergeBackupSheets(
         );
         if (byId >= 0) return byId;
 
-        // 默认收藏与电台收藏仅按固定 ID 匹配；普通用户歌单兜底按同名匹配
-        if (
-            localSheet.id === DEFAULT_FAVORITE_SHEET_ID ||
-            localSheet.id === RADIO_FAVORITE_SHEET_ID
-        ) {
-            return -1;
-        }
+        // 默认收藏仅按固定 ID 匹配；普通用户歌单兜底按同名匹配。
+        if (localSheet.id === DEFAULT_FAVORITE_SHEET_ID) return -1;
         return remoteSheets.findIndex(
             (remote, idx) =>
                 !usedRemoteIndexes.has(idx) &&
                 remote.id !== DEFAULT_FAVORITE_SHEET_ID &&
-                remote.id !== RADIO_FAVORITE_SHEET_ID &&
                 remote.title === localSheet.title,
         );
     };
@@ -515,20 +507,27 @@ class BackupStore {
                 ...creds,
                 path: WEBDAV_BACKUP_PATH,
             });
+            const remoteData = raw == null ? null : parseBackupData(raw);
+            const remoteSheets = remoteData ? withoutRadioInBackup(remoteData.musicSheets) : [];
 
             let finalSheets: IBackupSheet[];
             let finalHash: string;
             let direction: WebDavSyncDirection;
 
-            if (raw == null) {
-                // 远端尚无备份文件：直接推送本地歌单
-                await this.putBackupData(creds, localData);
+            if (!remoteData || (!remoteSheets.length && remoteData.musicSheets.length > 0)) {
+                // 远端只剩旧电台收藏、且本地无歌曲数据时，不上传空歌单覆盖旧备份。
+                const keepLegacyBackup =
+                    !!remoteData &&
+                    localData.musicSheets.every(
+                        (sheet) =>
+                            sheet.id === DEFAULT_FAVORITE_SHEET_ID && !sheet.musicList.length,
+                    );
+                if (!keepLegacyBackup) await this.putBackupData(creds, localData);
                 finalSheets = localData.musicSheets;
                 finalHash = localHash;
-                direction = 'push';
+                direction = keepLegacyBackup ? 'noop' : 'push';
             } else {
-                const remoteData = parseBackupData(raw);
-                const remoteHash = computeSheetsHash(remoteData.musicSheets);
+                const remoteHash = computeSheetsHash(remoteSheets);
 
                 if (localHash === remoteHash) {
                     finalSheets = localData.musicSheets;
@@ -536,12 +535,16 @@ class BackupStore {
                     direction = 'noop';
                 } else if (baseHash && localHash === baseHash) {
                     // 本地自上次同步未变动，远端已更新：拉取远端
-                    await musicSheetStore.applySyncedSheets(remoteData.musicSheets);
-                    finalSheets = remoteData.musicSheets;
+                    await musicSheetStore.applySyncedSheets(remoteSheets);
+                    finalSheets = remoteSheets;
                     finalHash = remoteHash;
                     direction = 'pull';
-                } else if (baseHash && remoteHash === baseHash) {
-                    // 远端自上次同步未变动，本地已更新：推送本地
+                } else if (
+                    baseHash &&
+                    (remoteHash === baseHash ||
+                        computeSheetsHash(remoteData.musicSheets) === baseHash)
+                ) {
+                    // 兼容还含电台条目的旧同步基线，避免把未变动的远端当作冲突。
                     await this.putBackupData(creds, localData);
                     finalSheets = localData.musicSheets;
                     finalHash = localHash;
@@ -553,16 +556,13 @@ class BackupStore {
                     );
                     if (!baseHash && localData.musicSheets.length <= 1 && localSongCount === 0) {
                         // 全新空端首次开启同步：直接拉取远端
-                        await musicSheetStore.applySyncedSheets(remoteData.musicSheets);
-                        finalSheets = remoteData.musicSheets;
+                        await musicSheetStore.applySyncedSheets(remoteSheets);
+                        finalSheets = remoteSheets;
                         finalHash = remoteHash;
                         direction = 'pull';
                     } else {
                         // 首次双端都有数据或双方离线均有变更：合并两边歌单与歌曲后再回写
-                        const mergedSheets = mergeBackupSheets(
-                            localData.musicSheets,
-                            remoteData.musicSheets,
-                        );
+                        const mergedSheets = mergeBackupSheets(localData.musicSheets, remoteSheets);
                         const mergedHash = computeSheetsHash(mergedSheets);
                         if (mergedHash !== localHash) {
                             await musicSheetStore.applySyncedSheets(mergedSheets);
@@ -624,7 +624,7 @@ class BackupStore {
         });
     }
 
-    /** 组装备份数据（导出全部非 system 歌单及电台收藏的全量 raw） */
+    /** 组装备份数据（仅导出歌曲歌单） */
     private async buildBackupData(): Promise<IBackupData> {
         const sheets = await musicSheetStore.getExportableSheets();
         const musicSheets: IBackupSheet[] = [];

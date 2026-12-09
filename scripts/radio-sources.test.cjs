@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { dirname, resolve } = require('node:path');
 const test = require('node:test');
@@ -16,12 +17,14 @@ function loadModule(path, stubs = {}, loaded = new Map()) {
     }).outputText;
     const importModule = (name) => {
         if (Object.hasOwn(stubs, name)) return stubs[name];
-        if (name.startsWith('@common/')) {
-            return loadModule(resolve(src, 'common', `${name.slice(8)}.ts`), stubs, loaded);
+        if (/^@(common|infra|renderer)\//.test(name)) {
+            return loadModule(resolve(src, `${name.slice(1)}.ts`), stubs, loaded);
         }
         if (name.startsWith('.')) {
             return loadModule(resolve(dirname(path), `${name}.ts`), stubs, loaded);
         }
+        if (['jotai/vanilla', 'jotai/react', 'nanoid', 'react'].includes(name))
+            return require(name);
         throw new Error(`Unexpected import: ${name}`);
     };
     runInThisContext(`(function (module, exports, require) { ${compiled}\n})`, {
@@ -30,8 +33,9 @@ function loadModule(path, stubs = {}, loaded = new Map()) {
     return module.exports;
 }
 
-const load = (file, stubs) => loadModule(resolve(src, `${file}.ts`), stubs);
+const load = (file, stubs, loaded) => loadModule(resolve(src, `${file}.ts`), stubs, loaded);
 const { isRadioStation, normalizeRadioMode, snapshotRadioStation } = load('common/radioBrowser');
+const { default: defaultAppConfig } = load('infra/appConfig/common/defaultAppConfig');
 const {
     DOMESTIC_RADIO_CATEGORIES,
     DOMESTIC_RADIO_SEED,
@@ -39,8 +43,6 @@ const {
     getDomesticDirectoryCategoryId,
     getDomesticPresetStreams,
     getDomesticSeedStations,
-    isLegacyDomesticRadioFavorite,
-    matchLegacyDomesticRadioFavorite,
     mergeDomesticStations,
     parseDomesticDirectory,
     parseDomesticStreams,
@@ -50,9 +52,70 @@ const { createForwardedHlsLoader, createQingtingHlsLoader } = load('infra/radio/
 const { RadioPlaybackError, tryRadioLines } = load('infra/radio/playbackAttempts');
 const { normalizeRadioBrowserMirror, raceRadioBrowserMirrors } = load('infra/radioBrowser/mirrors');
 
-test('国内模式默认启用，内置网络台可离线浏览并按来源 ID 直接生成线路', () => {
-    assert.equal(normalizeRadioMode(undefined), 'domestic');
+function radioStorageFixture(values = {}, overrides = {}) {
+    return {
+        '@renderer/common/kvStore': {
+            asyncKV: {
+                get: async (key) => structuredClone(values[key]),
+                set: async (key, value) => {
+                    values[key] = structuredClone(value);
+                },
+                setMany: async (entries, remove = []) => {
+                    Object.assign(values, structuredClone(Object.fromEntries(entries)));
+                    for (const key of remove) delete values[key];
+                },
+                ...overrides,
+            },
+        },
+        '@infra/logger/renderer': { default: { warn() {} } },
+    };
+}
+
+function radioStationPair() {
+    const domestic = DOMESTIC_RADIO_SEED.find(({ id }) => id === 'wyfm:7');
+    const global = {
+        ...domestic,
+        platform: 'radio-browser',
+        id: '720badae-9797-449a-95a7-22b06d480001',
+        radioBrowser: { ...domestic.radioBrowser, country: 'China', countryCode: 'CN' },
+    };
+    return { domestic, global };
+}
+
+function musicSheetFixture(sheets) {
+    const data = { sheets: [], relations: [], items: {}, starred: [] };
+    for (const [sheetId, entries] of Object.entries(sheets)) {
+        data.sheets.push({ id: sheetId, title: sheetId, type: 'user' });
+        for (const [sortOrder, item] of entries.entries()) {
+            data.relations.push({ sheetId, platform: item.platform, musicId: item.id, sortOrder });
+            data.items[`${item.platform}\0${item.id}`] = { ...item, raw: JSON.stringify(item) };
+        }
+    }
+    const stubs = {
+        './jsonFile': {
+            JsonFileStore: class {
+                load = async () => data;
+                get = () => data;
+                isLoaded = () => true;
+                scheduleSave() {}
+            },
+        },
+        './tauriFs': { getUserDataFile: (path) => path },
+    };
+    return { data, stubs };
+}
+
+test('未保存电台偏好时默认全球电台、中国、中文和不限码率', () => {
+    assert.equal(defaultAppConfig['radio.mode'], 'international');
+    assert.equal(defaultAppConfig['radio.internationalCountryCode'], 'CN');
+    assert.equal(defaultAppConfig['radio.internationalLanguage'], 'chinese');
+    assert.equal(defaultAppConfig['radio.bitrate'], 'all');
+    assert.equal(normalizeRadioMode(undefined), defaultAppConfig['radio.mode']);
+    assert.equal(normalizeRadioMode('domestic'), 'domestic');
     assert.equal(normalizeRadioMode('international'), 'international');
+});
+
+test('国内精选的内置网络台可离线浏览并按来源 ID 直接生成线路', () => {
     assert.ok(DOMESTIC_RADIO_SEED.every(isRadioStation));
     const network = filterDomesticStations(DOMESTIC_RADIO_SEED, '网络台');
     assert.equal(network.length, 20);
@@ -148,13 +211,9 @@ test('国内分类使用上游分类参数并完整翻页，不按台名猜分�
             },
         },
     });
-    assert.deepEqual(await loadDomesticDirectory('bilingual', controller.signal), { stations: [] });
+    assert.deepEqual(await loadDomesticDirectory('bilingual', controller.signal), []);
     assert.equal(calls.length, 0);
-    const { stations, favoriteCandidates } = await loadDomesticDirectory(
-        'traffic',
-        controller.signal,
-    );
-    assert.equal(favoriteCandidates, undefined);
+    const stations = await loadDomesticDirectory('traffic', controller.signal);
     assert.deepEqual(calls, [
         ['3', '0', '-1'],
         ['3', '31', '81'],
@@ -165,37 +224,16 @@ test('国内分类使用上游分类参数并完整翻页，不按台名猜分�
     );
 });
 
-test('旧国内收藏只接受唯一规范化同名候选，保留候选的国内来源 ID', async () => {
+test('同名中国电台仍按各自来源 ID 解析直播，不跨目录换台', async () => {
     const domestic = DOMESTIC_RADIO_SEED.find(({ id }) => id === 'wyfm:7');
-    const legacy = {
+    const global = {
         ...domestic,
         platform: 'radio-browser',
         id: '00000000-0000-0000-0000-000000000001',
-        title: ' 上海 动感１０１ ',
         radioBrowser: { ...domestic.radioBrowser, country: 'China', countryCode: 'CN' },
     };
-    const overseas = { ...legacy, radioBrowser: { ...legacy.radioBrowser, countryCode: 'US' } };
-    const unknown = {
-        ...legacy,
-        radioBrowser: { ...legacy.radioBrowser, countryCode: '', country: '' },
-    };
-    assert.equal(isLegacyDomesticRadioFavorite(legacy), true);
-    assert.equal(isLegacyDomesticRadioFavorite(overseas), false);
-    assert.equal(isLegacyDomesticRadioFavorite(unknown), false);
-    assert.deepEqual(matchLegacyDomesticRadioFavorite(overseas, [domestic]), { status: 'missing' });
-    assert.deepEqual(
-        matchLegacyDomesticRadioFavorite(legacy, [
-            legacy,
-            { ...domestic, title: '上海动感101二台' },
-        ]),
-        { status: 'missing' },
-    );
-    assert.deepEqual(
-        matchLegacyDomesticRadioFavorite(legacy, [domestic, { ...domestic, id: 'wyfm:81' }]),
-        { status: 'ambiguous' },
-    );
-    const match = matchLegacyDomesticRadioFavorite(legacy, [overseas, domestic, { ...domestic }]);
-    assert.deepEqual(match, { status: 'matched', station: domestic });
+    const globalStream = { url: 'https://example.invalid/global.mp3', isHls: false };
+    let browserCalls = 0;
 
     const { resolveStationStreams } = load('infra/radio/streams', {
         './request': {
@@ -213,17 +251,21 @@ test('旧国内收藏只接受唯一规范化同名候选，保留候选的国�
             },
         },
         '@infra/radioBrowser/renderer': {
-            resolveRadioStreams() {
-                assert.fail('国内收藏不能回退到国际取流');
+            resolveRadioStreams(id) {
+                assert.equal(id, global.id);
+                browserCalls++;
+                return [globalStream];
             },
         },
     });
-    assert.deepEqual(await resolveStationStreams(match.station), [
+    assert.deepEqual(await resolveStationStreams(domestic), [
         { url: 'https://lhttp.qtfm.cn/live/274/64k.mp3', isHls: false },
     ]);
+    assert.equal(browserCalls, 0);
+    assert.deepEqual(await resolveStationStreams(global), [globalStream]);
 });
 
-test('全国目录收藏匹配保留展示列表省略的同名频道', async () => {
+test('国内精选全国目录按地区和名称去重展示', async () => {
     const { loadDomesticDirectory } = load('infra/radio/domestic', {
         './request': {
             async requestRadioJson(url) {
@@ -245,9 +287,8 @@ test('全国目录收藏匹配保留展示列表省略的同名频道', async ()
             },
         },
     });
-    const result = await loadDomesticDirectory('all', new AbortController().signal);
-    assert.equal(result.stations.filter(({ title }) => title === '示例音乐台').length, 1);
-    assert.equal(result.favoriteCandidates.filter(({ title }) => title === '示例音乐台').length, 2);
+    const stations = await loadDomesticDirectory('all', new AbortController().signal);
+    assert.equal(stations.filter(({ title }) => title === '示例音乐台').length, 1);
 });
 
 test('国内目录按原始末条推进，丢弃非广播、无效及非内置网络台，不写入上游资源', () => {
@@ -568,7 +609,7 @@ test('主节点慢或失败时切备用，取消后不接受在途结果', async
     await assert.rejects(pending, /station changed/);
 });
 
-test('国际首屏只请求 100 条，目录不持久化直播地址，内存命中才跳过 UUID 查询', async () => {
+test('全球首屏只请求 100 条并包含中国台，内存命中才跳过 UUID 查询', async () => {
     const calls = [];
     const id = '835070cd-bf45-4e48-88a4-e9f9a0d7dd9e';
     const stream = 'https://example.invalid/live.m3u8';
@@ -583,6 +624,7 @@ test('国际首屏只请求 100 条，目录不持久化直播地址，内存命
     const domesticRow = {
         ...row,
         stationuuid: '10000000-0000-0000-0000-000000000002',
+        name: '测试国内台',
         countrycode: 'CN',
     };
     let canCache = true;
@@ -611,7 +653,7 @@ test('国际首屏只请求 100 条，目录不持久化直播地址，内存命
     assert.equal(calls[0]?.startsWith('/json/stations/search?'), true);
     assert.deepEqual(
         data.map(({ id }) => id),
-        [id],
+        [id, domesticRow.stationuuid],
     );
     assert.equal(JSON.stringify(data).includes(stream), false);
     assert.deepEqual(await radio.resolveRadioStreams(id), [{ url: stream, isHls: true }]);
@@ -624,4 +666,362 @@ test('国际首屏只请求 100 条，目录不持久化直播地址，内存命
     await radio.resolveRadioStreams(id);
     assert.equal(calls.filter((path) => path.includes('/byuuid/')).length, 1);
     assert.equal(isRadioStation(data[0]), true);
+});
+
+test('全球搜索不复用排除中国台的旧缓存，默认中国和中文时仍能搜到目标台', async () => {
+    const query = '相声';
+    const searchPath = `/json/stations/search?${new URLSearchParams({
+        hidebroken: 'true',
+        name: query,
+        order: 'clickcount',
+        reverse: 'true',
+        offset: '0',
+        limit: '40',
+    })}`;
+    const oldKey = createHash('sha256').update(`international:${searchPath}`).digest('hex');
+    let persisted = JSON.stringify([
+        { key: oldKey, savedAt: Date.now(), data: [], nextOffset: null },
+    ]);
+    const domestic = {
+        stationuuid: '10000000-0000-0000-0000-000000000003',
+        name: '听云相声台',
+        countrycode: 'CN',
+        language: 'chinese',
+        bitrate: 0,
+        lastcheckok: 1,
+        url_resolved: 'https://example.invalid/live.mp3',
+    };
+    const overseas = {
+        ...domestic,
+        stationuuid: '10000000-0000-0000-0000-000000000004',
+        name: '海外相声台',
+        countrycode: 'US',
+    };
+    const english = {
+        ...domestic,
+        stationuuid: '10000000-0000-0000-0000-000000000005',
+        name: '国内英语台',
+        language: 'english',
+    };
+    const searches = [];
+    const radio = load('infra/radioBrowser/renderer', {
+        '@infra/radio/request': {
+            async requestRadioJson(url) {
+                const { pathname, searchParams } = new URL(url);
+                if (pathname === '/json/servers') {
+                    return { data: [{ name: 'de1.api.radio-browser.info' }], canCache: true };
+                }
+                if (pathname === '/json/countries') {
+                    return {
+                        data: [domestic, overseas].map(({ countrycode }) => ({
+                            iso_3166_1: countrycode,
+                            stationcount: 1,
+                        })),
+                        canCache: true,
+                    };
+                }
+                if (pathname === '/json/languages') return { data: [], canCache: true };
+                assert.equal(pathname, '/json/stations/search');
+                assert.equal(searchParams.get('name'), query);
+                const countryCode = searchParams.get('countrycode');
+                const language = searchParams.get('language');
+                searches.push([countryCode, language]);
+                return {
+                    data: [domestic, overseas, english].filter(
+                        (station) =>
+                            (!countryCode || station.countrycode === countryCode) &&
+                            (!language || station.language === language),
+                    ),
+                    canCache: true,
+                };
+            },
+        },
+        '@renderer/common/kvStore': {
+            asyncKV: {
+                get: async () => persisted,
+                set: async (_key, value) => {
+                    persisted = value;
+                },
+            },
+        },
+    });
+    const worldwide = await radio.searchStations({ query }, 0);
+    assert.deepEqual(
+        worldwide.data.map(({ title }) => title),
+        [domestic.name, overseas.name, english.name],
+    );
+    const cached = await radio.searchStations({ query }, 0);
+    assert.deepEqual(cached.data, worldwide.data);
+    assert.ok(cached.cachedAt);
+    assert.ok(!persisted.includes(domestic.url_resolved));
+    const china = await radio.searchStations(
+        {
+            query,
+            countryCode: defaultAppConfig['radio.internationalCountryCode'],
+            language: defaultAppConfig['radio.internationalLanguage'],
+        },
+        0,
+    );
+    assert.deepEqual(
+        china.data.map(({ title }) => title),
+        [domestic.name],
+    );
+    assert.deepEqual(searches, [
+        [null, null],
+        ['CN', 'chinese'],
+    ]);
+    assert.ok((await radio.getFacets()).countries.some(({ value }) => value === 'CN'));
+});
+
+test('混合历史按来源迁移：写入失败保留原记录，清空与删除只作用于指定目录', async () => {
+    const { domestic, global } = radioStationPair();
+    const recent = { ...domestic, id: 'wyfm:901', title: '最近收听' };
+    const secretUrl = 'https://example.invalid/not-for-storage';
+    const legacy = [
+        { ...global, url: secretUrl, radioBrowser: { ...global.radioBrowser, url: secretUrl } },
+        recent,
+        domestic,
+        { ...global, title: '重复旧记录' },
+        { ...global, id: '坏 ID' },
+    ];
+    const values = { radioHistory: legacy, recentlyPlayed: [{ id: 'music-kept' }] };
+    const stubs = radioStorageFixture(values);
+    const { asyncKV } = stubs['@renderer/common/kvStore'];
+    const persist = asyncKV.setMany;
+    let attempts = 0;
+    asyncKV.setMany = async (entries, remove) => {
+        if (++attempts === 1) throw new Error('事务失败');
+        return persist(entries, remove);
+    };
+    const history = load('renderer/mainWindow/pages/RadioPage/services/radioHistory', stubs);
+    const later = { ...global, id: '720badae-9797-449a-95a7-22b06d480002', title: '稍后收听' };
+
+    await history.addToRadioHistory(later);
+    assert.deepEqual(values.radioHistory, legacy);
+    assert.equal(values.globalRadioHistory, undefined);
+    assert.equal(values.domesticRadioHistory, undefined);
+
+    await Promise.all([history.addToRadioHistory(later), history.addToRadioHistory(domestic)]);
+    assert.equal(attempts, 2);
+    assert.equal(values.radioHistory, undefined);
+    assert.deepEqual(values.globalRadioHistory, [
+        snapshotRadioStation(later),
+        snapshotRadioStation(global),
+    ]);
+    assert.deepEqual(
+        values.domesticRadioHistory.map(({ id }) => id),
+        [domestic.id, recent.id],
+    );
+    await history.clearRadioHistory(domestic.platform);
+    assert.deepEqual(values.domesticRadioHistory, []);
+    assert.equal(values.globalRadioHistory.length, 2);
+    await history.removeFromRadioHistory(later);
+    assert.deepEqual(values.globalRadioHistory, [snapshotRadioStation(global)]);
+    assert.deepEqual(values.recentlyPlayed, [{ id: 'music-kept' }]);
+    assert.ok(!JSON.stringify(values).includes(secretUrl));
+});
+
+test('旧混合历史残留时尊重已清空的目录，不重新导入', async () => {
+    const { domestic, global } = radioStationPair();
+    const values = { radioHistory: [domestic, global], domesticRadioHistory: [] };
+    const history = load(
+        'renderer/mainWindow/pages/RadioPage/services/radioHistory',
+        radioStorageFixture(values),
+    );
+    await history.addToRadioHistory(global);
+    assert.deepEqual(values.domesticRadioHistory, []);
+    assert.deepEqual(values.globalRadioHistory, [snapshotRadioStation(global)]);
+    assert.equal(values.radioHistory, undefined);
+});
+
+test('旧电台收藏按来源迁入本机列表，写入失败不清理，重启不恢复已取消的收藏', async () => {
+    const { domestic, global } = radioStationPair();
+    const oldDefault = { ...global, id: '720badae-9797-449a-95a7-22b06d480003', title: '旧版收藏' };
+    const song = { platform: 'wy', id: '123', title: '我的歌曲', artist: '', album: '' };
+    const oldSheets = {
+        __radio_favorite__: [{ ...global, url: 'https://example.invalid/no-persist' }],
+        favorite: [song, oldDefault, global],
+    };
+    const fixture = musicSheetFixture(oldSheets);
+    const values = { domesticRadioFavorites: [domestic] };
+    const stubs = { ...radioStorageFixture(values), ...fixture.stubs };
+    const { asyncKV } = stubs['@renderer/common/kvStore'];
+    const persist = asyncKV.setMany;
+    let attempts = 0;
+    asyncKV.setMany = async (entries) => {
+        if (++attempts === 1) throw new Error('事务失败');
+        return persist(entries);
+    };
+    const loaded = new Map();
+    const { musicSheetStore } = load(
+        'infra/tauriBridge/bridges/data/musicSheetStore',
+        stubs,
+        loaded,
+    );
+    const favorites = load('infra/radio/favorites', stubs, loaded);
+    let mutations = 0;
+    musicSheetStore.onUserSheetsMutated(() => mutations++);
+
+    await assert.rejects(musicSheetStore.migrateLegacyRadioFavorites(), /事务失败/);
+    assert.equal(values.radioFavoritesMigrated, undefined);
+    assert.equal(fixture.data.relations.length, 4);
+    assert.deepEqual(await musicSheetStore.getSheetMusicRaw('favorite'), [song]);
+    assert.deepEqual(await musicSheetStore.getExportableSheets(), [
+        { id: 'favorite', title: 'favorite' },
+    ]);
+
+    await Promise.all([
+        favorites.loadRadioFavorites(domestic.platform),
+        favorites.loadRadioFavorites(global.platform),
+    ]);
+    assert.equal(attempts, 2);
+    assert.equal(values.radioFavoritesMigrated, true);
+    assert.deepEqual(values.globalRadioFavorites, [
+        snapshotRadioStation(global),
+        snapshotRadioStation(oldDefault),
+    ]);
+    assert.deepEqual(values.domesticRadioFavorites, [snapshotRadioStation(domestic)]);
+    assert.equal(favorites.isRadioFavorite(global), true);
+    assert.equal(favorites.isRadioFavorite(domestic), true);
+    assert.deepEqual(
+        fixture.data.relations.map(({ musicId }) => musicId),
+        [song.id],
+    );
+    assert.equal(
+        fixture.data.sheets.some(({ id }) => id === '__radio_favorite__'),
+        false,
+    );
+
+    await favorites.removeRadioFavorite(global);
+    assert.equal(favorites.isRadioFavorite(global), false);
+    assert.equal(favorites.isRadioFavorite(domestic), true);
+    const newStation = { ...global, id: '720badae-9797-449a-95a7-22b06d480004' };
+    const identity = { platform: newStation.platform, id: newStation.id };
+    await favorites.toggleRadioFavorite(identity, async () => domestic);
+    assert.equal(favorites.isRadioFavorite(newStation), false);
+    await favorites.toggleRadioFavorite(identity, async () => newStation);
+    assert.equal(favorites.isRadioFavorite(newStation), true);
+    assert.equal(mutations, 0);
+
+    // 模拟本机旧文件尚未落盘清理就退出；迁移标记必须防止旧收藏复活。
+    const stale = musicSheetFixture(oldSheets);
+    const restarted = load('infra/radio/favorites', {
+        ...radioStorageFixture(values),
+        ...stale.stubs,
+    });
+    await restarted.loadRadioFavorites(global.platform);
+    assert.equal(restarted.isRadioFavorite(global), false);
+    assert.equal(restarted.isRadioFavorite(newStation), true);
+    assert.deepEqual(
+        stale.data.relations.map(({ musicId }) => musicId),
+        [song.id],
+    );
+});
+
+test('文件备份、恢复和 WebDAV 合并不携带电台条目，仍正常保留歌曲', async (t) => {
+    const { domestic, global } = radioStationPair();
+    const localSong = { platform: 'wy', id: '123', title: '本地歌曲', artist: '', album: '' };
+    const remoteSong = { ...localSong, id: '456', title: '云端歌曲' };
+    const fixture = musicSheetFixture({
+        favorite: [localSong, global],
+        __radio_favorite__: [global],
+    });
+    const values = { domesticRadioFavorites: [domestic], globalRadioFavorites: [global] };
+    const radioOnly = { id: '__radio_favorite__', title: '旧电台收藏', musicList: [global] };
+    const cloud = { id: 'cloud-music', title: '云端歌单', musicList: [domestic, remoteSong] };
+    const payload = (musicSheets) => JSON.stringify({ version: 1, createdAt: 0, musicSheets });
+    const uploads = [];
+    let exported;
+    let restorePayload = payload([radioOnly]);
+    const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: {
+            '@infra/app-config': {
+                syncConfig: async () => ({
+                    'backup.webdav.url': 'https://example.invalid/dav',
+                    'backup.webdav.username': 'test',
+                    'backup.webdav.password': 'unused',
+                }),
+            },
+        },
+    });
+    t.after(() => {
+        if (windowDescriptor) Object.defineProperty(globalThis, 'window', windowDescriptor);
+        else delete globalThis.window;
+    });
+    const loaded = new Map();
+    const stubs = {
+        ...radioStorageFixture(values),
+        ...fixture.stubs,
+        './tauriFs': {
+            ...fixture.stubs['./tauriFs'],
+            writeTextFile: async (_path, content) => {
+                exported = JSON.parse(content);
+                return true;
+            },
+            readTextFile: async () => restorePayload,
+        },
+        '../../ipc': {
+            async tauriInvoke(command, args) {
+                if (command === 'webdav_get') return payload([radioOnly, cloud]);
+                assert.equal(command, 'webdav_put');
+                uploads.push(JSON.parse(args.content));
+            },
+        },
+    };
+    const { backupStore } = load('infra/tauriBridge/bridges/data/backupStore', stubs, loaded);
+    const { musicSheetStore } = load(
+        'infra/tauriBridge/bridges/data/musicSheetStore',
+        stubs,
+        loaded,
+    );
+    assert.deepEqual(await backupStore.backupToFile('test.json'), {
+        success: true,
+        sheetsCount: 1,
+        songsCount: 1,
+    });
+    assert.deepEqual(exported.musicSheets, [
+        { id: 'favorite', title: 'favorite', musicList: [localSong] },
+    ]);
+
+    assert.deepEqual(await backupStore.restoreFromFile('test.json', 'overwrite'), {
+        success: true,
+        sheetsCount: 0,
+        songsCount: 0,
+    });
+    assert.deepEqual(await musicSheetStore.getSheetMusicRaw('favorite'), [localSong]);
+    restorePayload = payload([radioOnly, cloud]);
+    assert.deepEqual(await backupStore.restoreFromFile('test.json', 'append'), {
+        success: true,
+        sheetsCount: 1,
+        songsCount: 1,
+    });
+    const result = await backupStore.syncWebDAV();
+    assert.equal(result.success, true);
+    assert.equal(result.direction, 'merge');
+    assert.equal(uploads.length, 1);
+    assert.deepEqual(
+        uploads[0].musicSheets.flatMap(({ musicList }) => musicList),
+        [localSong, remoteSong],
+    );
+    assert.equal(
+        uploads[0].musicSheets.some(({ id }) => id === radioOnly.id),
+        false,
+    );
+    assert.deepEqual(values.domesticRadioFavorites, [domestic]);
+    assert.deepEqual(values.globalRadioFavorites, [global]);
+
+    const empty = musicSheetFixture({});
+    const emptyBackup = load('infra/tauriBridge/bridges/data/backupStore', {
+        ...stubs,
+        './jsonFile': empty.stubs['./jsonFile'],
+        '../../ipc': {
+            async tauriInvoke(command) {
+                assert.equal(command, 'webdav_get');
+                return payload([radioOnly]);
+            },
+        },
+    }).backupStore;
+    assert.equal((await emptyBackup.syncWebDAV()).direction, 'noop');
 });

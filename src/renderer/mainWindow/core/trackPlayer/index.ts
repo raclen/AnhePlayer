@@ -11,7 +11,13 @@ import { isSameMedia } from '@common/mediaKey';
 import musicItemToSlim from '@common/musicItemToSlim';
 import delay from '@common/delay';
 import throttle from '@common/throttle';
-import { isRadioMedia, type IRadioStation } from '@common/radioBrowser';
+import { isRadioMedia, isRadioPlatform, type IRadioStation } from '@common/radioBrowser';
+import {
+    isRadioFavorite,
+    loadRadioFavorites,
+    subscribeRadioFavoriteChange,
+    toggleRadioFavorite,
+} from '@infra/radio/favorites';
 import { resolveStationStreams } from '@infra/radio/streams';
 import musicSheet from '@infra/musicSheet/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
@@ -75,14 +81,15 @@ function setupAppSyncBridge(): void {
     const getIsFavorite = () => {
         const music = store.get(currentMusicAtom);
         if (!music) return false;
-        return isRadioMedia(music)
-            ? musicSheet.isRadioFavorite(music)
-            : musicSheet.isFavoriteMusic(music);
+        return isRadioMedia(music) ? isRadioFavorite(music) : musicSheet.isFavoriteMusic(music);
     };
 
     store.sub(currentMusicAtom, () => {
+        const musicItem = store.get(currentMusicAtom);
+        const platform = musicItem?.platform;
+        if (isRadioPlatform(platform)) void loadRadioFavorites(platform);
         appSync.syncAppState({
-            musicItem: store.get(currentMusicAtom),
+            musicItem,
             isFavorite: getIsFavorite(),
         });
     });
@@ -111,7 +118,7 @@ function setupAppSyncBridge(): void {
     musicSheet.subscribeFavoriteChange(() => {
         appSync.syncAppState({ isFavorite: getIsFavorite() });
     });
-    musicSheet.subscribeRadioFavoriteChange(() => {
+    subscribeRadioFavoriteChange(() => {
         appSync.syncAppState({ isFavorite: getIsFavorite() });
     });
 
@@ -704,8 +711,7 @@ class TrackPlayer {
             const music = store.get(currentMusicAtom);
             if (!music) return;
             if (isRadioMedia(music)) {
-                if (musicSheet.isRadioFavorite(music)) musicSheet.removeRadioFavorite(music);
-                else musicSheet.addRadioFavorite(music);
+                void toggleRadioFavorite(music, () => this.getPlayableMusicItem(music));
             } else if (musicSheet.isFavoriteMusic(music)) {
                 musicSheet.removeMusicFromFavorite(music);
             } else {

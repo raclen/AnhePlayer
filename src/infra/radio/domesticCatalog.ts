@@ -1,6 +1,5 @@
 import {
     DOMESTIC_RADIO_PLATFORM,
-    RADIO_BROWSER_PLATFORM,
     isDomesticRadioId,
     type IRadioStation,
     type IRadioStream,
@@ -204,46 +203,6 @@ export function getDomesticSeedStations(category: DomesticRadioFilter): IRadioSt
 
 function normalizeSearch(value: string) {
     return value.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-}
-
-const LEGACY_MAINLAND_NAMES = new Set(['china', 'mainlandchina', '中国', '中国大陆', '中国内地']);
-
-/** 只尝试迁移明确标记为国内的旧收藏，不凭台名猜测所属地区。 */
-export function isLegacyDomesticRadioFavorite(station: IRadioStation): boolean {
-    if (station.platform !== RADIO_BROWSER_PLATFORM) return false;
-    const { countryCode, country } = station.radioBrowser;
-    const code = countryCode.trim().toUpperCase();
-    if (code) return code === 'CN';
-    return (
-        LEGACY_MAINLAND_NAMES.has(normalizeSearch(country)) || !!normalizeDomesticRegion(country)
-    );
-}
-
-export type DomesticFavoriteMatch =
-    | { status: 'matched'; station: IRadioStation }
-    | { status: 'missing' | 'ambiguous' };
-
-export function matchLegacyDomesticRadioFavorite(
-    favorite: IRadioStation,
-    catalog: readonly IRadioStation[],
-): DomesticFavoriteMatch {
-    if (!isLegacyDomesticRadioFavorite(favorite)) return { status: 'missing' };
-    const name = normalizeSearch(favorite.title);
-    if (!name) return { status: 'missing' };
-
-    let match: IRadioStation | undefined;
-    for (const station of catalog) {
-        if (
-            station.platform !== DOMESTIC_RADIO_PLATFORM ||
-            !isDomesticRadioId(station.id) ||
-            normalizeSearch(station.title) !== name
-        ) {
-            continue;
-        }
-        if (match && match.id !== station.id) return { status: 'ambiguous' };
-        match ??= station;
-    }
-    return match ? { status: 'matched', station: match } : { status: 'missing' };
 }
 
 export function mergeDomesticStations(

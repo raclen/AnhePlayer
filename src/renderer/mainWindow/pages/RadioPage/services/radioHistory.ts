@@ -1,106 +1,92 @@
-/**
- * RadioHistory — 电台收听历史记录服务
- *
- * 存储层：IndexedDB（通过 asyncKV），只保存频道标识和展示元数据。
- * 内存层：jotai atom，驱动 UI 实时响应。
- * 首次加载会清空换源前的旧历史一次，此后只写入当前来源的可播放频道。
- */
 import { useEffect } from 'react';
-import { atom, getDefaultStore } from 'jotai';
 import { useAtomValue } from 'jotai/react';
-import { compositeKey } from '@common/mediaKey';
-import { isRadioStation, snapshotRadioStation, type IRadioStation } from '@common/radioBrowser';
-import { asyncKV, syncKV } from '@renderer/common/kvStore';
+import {
+    DOMESTIC_RADIO_PLATFORM,
+    RADIO_BROWSER_PLATFORM,
+    isRadioStation,
+    snapshotRadioStation,
+    snapshotRadioStationList,
+    type IRadioStation,
+    type RadioPlatform,
+} from '@common/radioBrowser';
 import logger from '@infra/logger/renderer';
+import { createLocalRadioStationList } from '@infra/radio/localStationList';
+import { asyncKV, type IAsyncKVEntry } from '@renderer/common/kvStore';
 
-const HISTORY_KEY = 'radioHistory';
-const HISTORY_CLEARED_KEY = 'radio.historyCleared';
 const HARD_LIMIT = 200;
-const store = getDefaultStore();
-export const radioHistoryAtom = atom<IRadioStation[]>([]);
+const HISTORY_KEYS = {
+    [DOMESTIC_RADIO_PLATFORM]: 'domesticRadioHistory',
+    [RADIO_BROWSER_PLATFORM]: 'globalRadioHistory',
+} as const;
 
-let loadPromise: Promise<void> | null = null;
+let migration: Promise<void> | undefined;
 
-async function clearLegacyHistoryOnce(): Promise<void> {
-    if (syncKV.get(HISTORY_CLEARED_KEY)) return;
-    await asyncKV.remove(HISTORY_KEY);
-    syncKV.set(HISTORY_CLEARED_KEY, true);
-}
-
-function ensureLoaded(): Promise<void> {
-    if (!loadPromise) {
-        loadPromise = (async () => {
-            await clearLegacyHistoryOnce();
-            const list = await asyncKV.get(HISTORY_KEY);
-            const stations = Array.isArray(list)
-                ? list.filter(isRadioStation).map(snapshotRadioStation)
-                : [];
-            store.set(radioHistoryAtom, stations.slice(0, HARD_LIMIT));
-            if (Array.isArray(list) && stations.length !== list.length) {
-                void asyncKV.set(HISTORY_KEY, stations).catch((error) => {
-                    logger.warn('[radioHistory] 清理无效历史记录失败', error);
-                });
+function migrateHistory(): Promise<void> {
+    return (migration ??= (async () => {
+        const legacy = await asyncKV.get('radioHistory');
+        if (legacy === undefined) return;
+        const entries: IAsyncKVEntry[] = [];
+        for (const platform of [DOMESTIC_RADIO_PLATFORM, RADIO_BROWSER_PLATFORM] as const) {
+            const key = HISTORY_KEYS[platform];
+            // 已存在的空列表也算迁移完成，避免旧记录在清空后被恢复。
+            if ((await asyncKV.get(key)) === undefined) {
+                entries.push([key, snapshotRadioStationList(legacy, platform, HARD_LIMIT)]);
             }
-        })().catch((error) => {
-            loadPromise = null;
-            logger.warn('[radioHistory] 读取历史记录失败', error);
-        });
-    }
-    return loadPromise;
+        }
+        await asyncKV.setMany(entries, ['radioHistory']);
+    })().catch((error: unknown) => {
+        migration = undefined;
+        throw error;
+    }));
 }
 
-function stationKey(station: Pick<IRadioStation, 'platform' | 'id'>): string {
-    return compositeKey(station.platform, String(station.id));
+function createHistory(platform: RadioPlatform) {
+    const key = HISTORY_KEYS[platform];
+    return createLocalRadioStationList(key, platform, {
+        async read() {
+            await migrateHistory();
+            return asyncKV.get(key);
+        },
+        limit: HARD_LIMIT,
+    });
 }
 
-/** 添加电台到历史记录。去重 + 队首插入 + 截断。 */
+const histories = {
+    [DOMESTIC_RADIO_PLATFORM]: createHistory(DOMESTIC_RADIO_PLATFORM),
+    [RADIO_BROWSER_PLATFORM]: createHistory(RADIO_BROWSER_PLATFORM),
+};
+
+function reportStorageFailure(error: unknown) {
+    logger.warn(
+        '[radioHistory] 访问本机收听历史失败',
+        error instanceof Error ? error.name : '未知',
+    );
+}
+
 export async function addToRadioHistory(station: IRadioStation): Promise<void> {
     if (!isRadioStation(station)) return;
-
-    await ensureLoaded();
-
-    const targetKey = stationKey(station);
-    const current = store.get(radioHistoryAtom);
-    const filtered = current.filter((item) => stationKey(item) !== targetKey);
-    const next = [snapshotRadioStation(station), ...filtered].slice(0, HARD_LIMIT);
-
-    store.set(radioHistoryAtom, next);
-    void asyncKV.set(HISTORY_KEY, next).catch((error) => {
-        logger.warn('[radioHistory] 保存历史记录失败', error);
-    });
+    const snapshot = snapshotRadioStation(station);
+    await histories[station.platform]
+        .update((current) =>
+            [snapshot, ...current.filter(({ id }) => id !== snapshot.id)].slice(0, HARD_LIMIT),
+        )
+        .catch(reportStorageFailure);
 }
 
-/** 从电台历史记录中移除指定电台。 */
-export async function removeFromRadioHistory(
-    station: Pick<IRadioStation, 'platform' | 'id'>,
-): Promise<void> {
-    await ensureLoaded();
-
-    const targetKey = stationKey(station);
-    const current = store.get(radioHistoryAtom);
-    const next = current.filter((item) => stationKey(item) !== targetKey);
-
-    store.set(radioHistoryAtom, next);
-    void asyncKV.set(HISTORY_KEY, next).catch((error) => {
-        logger.warn('[radioHistory] 删除历史记录失败', error);
-    });
+export function removeFromRadioHistory(station: Pick<IRadioStation, 'platform' | 'id'>) {
+    return histories[station.platform]
+        .update((current) => current.filter(({ id }) => id !== station.id))
+        .catch(reportStorageFailure);
 }
 
-/** 清空电台历史记录。 */
-export async function clearRadioHistory(): Promise<void> {
-    await ensureLoaded();
-    store.set(radioHistoryAtom, []);
-    void asyncKV.remove(HISTORY_KEY).catch((error) => {
-        logger.warn('[radioHistory] 清空历史记录失败', error);
-    });
+export function clearRadioHistory(platform: RadioPlatform): Promise<void> {
+    return histories[platform].update(() => []).catch(reportStorageFailure);
 }
 
-/** React Hook：获取电台历史记录列表。 */
-export function useRadioHistory(): IRadioStation[] {
+export function useRadioHistory(platform: RadioPlatform): IRadioStation[] {
+    const history = histories[platform];
     useEffect(() => {
-        void ensureLoaded();
-    }, []);
-    return useAtomValue(radioHistoryAtom);
+        void history.load().catch(reportStorageFailure);
+    }, [history]);
+    return useAtomValue(history.listAtom);
 }
-
-export { stationKey as radioHistoryStationKey };

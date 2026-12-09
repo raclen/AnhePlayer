@@ -13,14 +13,22 @@
 import { nanoid } from 'nanoid';
 import { INTERNAL_SLIM_KEY } from '@common/constant';
 import { compositeKey } from '@common/mediaKey';
-import { RADIO_BROWSER_PLATFORM } from '@common/radioBrowser';
+import {
+    DOMESTIC_RADIO_PLATFORM,
+    RADIO_BROWSER_PLATFORM,
+    isRadioMedia,
+    isRadioPlatform,
+    isRadioStation,
+    snapshotRadioStationList,
+} from '@common/radioBrowser';
+import { withoutRadioInBackup } from '@infra/musicSheet/common/backupSheets';
 import {
     DEFAULT_FAVORITE_SHEET_ID,
     DOWNLOADED_SHEET_ID,
+    LEGACY_RADIO_FAVORITE_SHEET_ID,
     MAX_MUSIC_PER_SHEET,
     MAX_QUEUE_SIZE,
     PLAY_QUEUE_SHEET_ID,
-    RADIO_FAVORITE_SHEET_ID,
     type IMusicSheetEvent,
 } from '@infra/musicSheet/common/constant';
 import type {
@@ -32,6 +40,7 @@ import type {
     IUpdateSheetParams,
 } from '@appTypes/infra/musicSheet';
 import type { IBackupSheet, RestoreMode } from '@appTypes/infra/backup';
+import { asyncKV } from '@renderer/common/kvStore';
 import { JsonFileStore } from './jsonFile';
 import { getUserDataFile } from './tauriFs';
 
@@ -89,6 +98,13 @@ function relKeyOf(sheetId: string, platform: string, musicId: string): string {
     return `${sheetId}\u0000${platform}\u0000${musicId}`;
 }
 
+function isLegacyRadioFavorite(relation: IStoredRelation): boolean {
+    return (
+        relation.sheetId === LEGACY_RADIO_FAVORITE_SHEET_ID ||
+        (relation.sheetId === DEFAULT_FAVORITE_SHEET_ID && isRadioPlatform(relation.platform))
+    );
+}
+
 function createDefaultData(): IMusicSheetData {
     const now = Date.now();
     return {
@@ -126,17 +142,6 @@ function createDefaultData(): IMusicSheetData {
                 createdAt: now,
                 updatedAt: now,
             },
-            {
-                id: RADIO_FAVORITE_SHEET_ID,
-                title: '电台收藏',
-                artwork: null,
-                description: null,
-                type: 'system',
-                folderPath: null,
-                sortOrder: -997,
-                createdAt: now,
-                updatedAt: now,
-            },
         ],
         relations: [],
         items: {},
@@ -158,6 +163,16 @@ class MusicSheetStore {
     private listeners = new Set<SheetEventListener>();
     private mutationListeners = new Set<() => void>();
     private orphanCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+    private radioFavoritesMigration?: Promise<void>;
+
+    public migrateLegacyRadioFavorites(): Promise<void> {
+        return (this.radioFavoritesMigration ??= this.moveLegacyRadioFavorites().catch(
+            (error: unknown) => {
+                this.radioFavoritesMigration = undefined;
+                throw error;
+            },
+        ));
+    }
 
     // ─── 基础设施 ───
 
@@ -174,29 +189,6 @@ class MusicSheetStore {
                 }
             }
 
-            // 将旧版本误放入「我喜欢」的电台幂等迁移到专属系统歌单。
-            const migratedKeys = new Set(
-                data.relations
-                    .filter((relation) => relation.sheetId === RADIO_FAVORITE_SHEET_ID)
-                    .map((relation) => compositeKey(relation.platform, relation.musicId)),
-            );
-            const nextRelations: IStoredRelation[] = [];
-            for (const relation of data.relations) {
-                const isLegacyRadio =
-                    relation.sheetId === DEFAULT_FAVORITE_SHEET_ID &&
-                    relation.platform === RADIO_BROWSER_PLATFORM;
-                if (!isLegacyRadio) {
-                    nextRelations.push(relation);
-                    continue;
-                }
-                const key = compositeKey(relation.platform, relation.musicId);
-                if (!migratedKeys.has(key)) {
-                    nextRelations.push({ ...relation, sheetId: RADIO_FAVORITE_SHEET_ID });
-                    migratedKeys.add(key);
-                }
-                changed = true;
-            }
-            data.relations = nextRelations;
             if (changed) this.file.scheduleSave();
         }
         return data;
@@ -204,6 +196,75 @@ class MusicSheetStore {
 
     private save(): void {
         this.file.scheduleSave();
+    }
+
+    private async moveLegacyRadioFavorites(): Promise<void> {
+        const data = await this.init();
+        const relations = data.relations.filter(isLegacyRadioFavorite);
+        if (
+            !relations.length &&
+            !data.sheets.some(({ id }) => id === LEGACY_RADIO_FAVORITE_SHEET_ID)
+        ) {
+            return;
+        }
+
+        if (relations.length && (await asyncKV.get('radioFavoritesMigrated')) !== true) {
+            const [domestic, global] = await Promise.all([
+                asyncKV.get('domesticRadioFavorites'),
+                asyncKV.get('globalRadioFavorites'),
+            ]);
+            const stations = relations
+                .sort((a, b) =>
+                    a.sheetId === b.sheetId
+                        ? a.sortOrder - b.sortOrder
+                        : a.sheetId === LEGACY_RADIO_FAVORITE_SHEET_ID
+                          ? -1
+                          : 1,
+                )
+                .flatMap((relation) => {
+                    const item = data.items[compositeKey(relation.platform, relation.musicId)];
+                    if (!item?.raw) return [];
+                    try {
+                        const station: unknown = JSON.parse(item.raw);
+                        return isRadioStation(station) &&
+                            station.platform === relation.platform &&
+                            station.id === relation.musicId
+                            ? [station]
+                            : [];
+                    } catch {
+                        return [];
+                    }
+                });
+            // 先原子保存两个来源的收藏与标记，再清理旧歌单；写盘失败时可重试。
+            await asyncKV.setMany([
+                [
+                    'domesticRadioFavorites',
+                    snapshotRadioStationList(
+                        [...(Array.isArray(domestic) ? domestic : []), ...stations],
+                        DOMESTIC_RADIO_PLATFORM,
+                    ),
+                ],
+                [
+                    'globalRadioFavorites',
+                    snapshotRadioStationList(
+                        [...(Array.isArray(global) ? global : []), ...stations],
+                        RADIO_BROWSER_PLATFORM,
+                    ),
+                ],
+                ['radioFavoritesMigrated', true],
+            ]);
+        }
+
+        data.relations = data.relations.filter((relation) => !isLegacyRadioFavorite(relation));
+        data.sheets = data.sheets.filter(({ id }) => id !== LEGACY_RADIO_FAVORITE_SHEET_ID);
+        const retained = new Set(
+            data.relations.map(({ platform, musicId }) => compositeKey(platform, musicId)),
+        );
+        for (const { platform, musicId } of relations) {
+            const key = compositeKey(platform, musicId);
+            if (!retained.has(key)) delete data.items[key];
+        }
+        this.save();
     }
 
     public onMusicSheetEvent(cb: SheetEventListener): () => void {
@@ -222,7 +283,11 @@ class MusicSheetStore {
     }
 
     private notifyUserSheetsMutated(sheetId?: string): void {
-        if (sheetId === PLAY_QUEUE_SHEET_ID || sheetId === DOWNLOADED_SHEET_ID) {
+        if (
+            sheetId === PLAY_QUEUE_SHEET_ID ||
+            sheetId === DOWNLOADED_SHEET_ID ||
+            sheetId === LEGACY_RADIO_FAVORITE_SHEET_ID
+        ) {
             return;
         }
         for (const listener of [...this.mutationListeners]) {
@@ -309,7 +374,9 @@ class MusicSheetStore {
     }
 
     private toSheetMeta(data: IMusicSheetData, sheet: IStoredSheet): ILocalSheetMeta {
-        const relations = data.relations.filter((r) => r.sheetId === sheet.id);
+        const relations = data.relations.filter(
+            (r) => r.sheetId === sheet.id && !isLegacyRadioFavorite(r),
+        );
         let latestArtwork: string | null = null;
         if (sheet.artwork == null) {
             let bestAddedAt = -Infinity;
@@ -338,7 +405,7 @@ class MusicSheetStore {
 
     private slimListOf(data: IMusicSheetData, sheetId: string): IMusicItemSlim[] {
         return data.relations
-            .filter((r) => r.sheetId === sheetId)
+            .filter((r) => r.sheetId === sheetId && !isLegacyRadioFavorite(r))
             .sort((a, b) => a.sortOrder - b.sortOrder)
             .map((r) => {
                 const item = data.items[compositeKey(r.platform, r.musicId)];
@@ -352,12 +419,13 @@ class MusicSheetStore {
     public async getAllSheets(): Promise<ILocalSheetMeta[]> {
         const data = await this.init();
         return data.sheets
-            .filter((s) => s.type !== 'system')
+            .filter((s) => s.type !== 'system' && s.id !== LEGACY_RADIO_FAVORITE_SHEET_ID)
             .map((s) => this.toSheetMeta(data, s))
             .sort((a, b) => a.sortOrder - b.sortOrder || b.createdAt - a.createdAt);
     }
 
     public async getSheetDetail(sheetId: string): Promise<ILocalSheetDetail | null> {
+        if (sheetId === LEGACY_RADIO_FAVORITE_SHEET_ID) return null;
         const data = await this.init();
         const sheet = data.sheets.find((s) => s.id === sheetId);
         if (!sheet) return null;
@@ -395,7 +463,7 @@ class MusicSheetStore {
         if (
             sheetId === PLAY_QUEUE_SHEET_ID ||
             sheetId === DOWNLOADED_SHEET_ID ||
-            sheetId === RADIO_FAVORITE_SHEET_ID
+            sheetId === LEGACY_RADIO_FAVORITE_SHEET_ID
         ) {
             throw new Error('无法删除系统歌单');
         }
@@ -426,7 +494,9 @@ class MusicSheetStore {
 
     public async clearSheet(sheetId: string): Promise<void> {
         const data = await this.init();
-        data.relations = data.relations.filter((r) => r.sheetId !== sheetId);
+        data.relations = data.relations.filter(
+            (r) => r.sheetId !== sheetId || isLegacyRadioFavorite(r),
+        );
         this.scheduleOrphanCleanup();
         this.save();
         this.broadcast({ origin: 'user', sheetId });
@@ -439,16 +509,19 @@ class MusicSheetStore {
         sheetId: string,
         musicItems: Array<IMusic.IMusicItem | IMusicItemSlim>,
     ): Promise<{ added: number; truncated: number }> {
+        if (sheetId === LEGACY_RADIO_FAVORITE_SHEET_ID) return { added: 0, truncated: 0 };
+        const songs = musicItems.filter((item) => !isRadioMedia(item));
+        if (!songs.length) return { added: 0, truncated: 0 };
         const data = await this.init();
         const currentCount = data.relations.reduce(
-            (acc, r) => acc + (r.sheetId === sheetId ? 1 : 0),
+            (acc, r) => acc + (r.sheetId === sheetId && !isLegacyRadioFavorite(r) ? 1 : 0),
             0,
         );
         const remaining = MAX_MUSIC_PER_SHEET - currentCount;
         if (remaining <= 0) {
             throw new Error(`歌单歌曲数量已达上限（${MAX_MUSIC_PER_SHEET}）`);
         }
-        const toAdd = musicItems.slice(0, remaining);
+        const toAdd = songs.slice(0, remaining);
 
         const relSet = new Set(
             data.relations.map((r) => relKeyOf(r.sheetId, r.platform, r.musicId)),
@@ -484,14 +557,16 @@ class MusicSheetStore {
         this.save();
         this.broadcast({ origin: 'user', sheetId });
         this.notifyUserSheetsMutated(sheetId);
-        return { added: toAdd.length, truncated: musicItems.length - toAdd.length };
+        return { added: toAdd.length, truncated: songs.length - toAdd.length };
     }
 
     public async removeMusic(sheetId: string, musicBases: IMedia.IMediaBase[]): Promise<void> {
         const data = await this.init();
         const kill = new Set(musicBases.map((b) => relKeyOf('', b.platform, String(b.id))));
         data.relations = data.relations.filter(
-            (r) => !(r.sheetId === sheetId && kill.has(relKeyOf('', r.platform, r.musicId))),
+            (r) =>
+                isLegacyRadioFavorite(r) ||
+                !(r.sheetId === sheetId && kill.has(relKeyOf('', r.platform, r.musicId))),
         );
         this.scheduleOrphanCleanup();
         this.save();
@@ -504,7 +579,9 @@ class MusicSheetStore {
         const kill = new Set(musicBases.map((b) => relKeyOf('', b.platform, String(b.id))));
         data.relations = data.relations.filter(
             (r) =>
-                r.sheetId === PLAY_QUEUE_SHEET_ID || !kill.has(relKeyOf('', r.platform, r.musicId)),
+                r.sheetId === PLAY_QUEUE_SHEET_ID ||
+                isLegacyRadioFavorite(r) ||
+                !kill.has(relKeyOf('', r.platform, r.musicId)),
         );
         this.scheduleOrphanCleanup();
         this.save();
@@ -763,26 +840,28 @@ class MusicSheetStore {
         this.broadcast({ origin: 'internal', sheetId: DOWNLOADED_SHEET_ID });
     }
 
-    /** 所有可导出歌单（包含隐藏的电台收藏系统歌单） */
+    /** 所有可导出的歌曲歌单；电台收藏不参与备份与同步。 */
     public async getExportableSheets(): Promise<Array<{ id: string; title: string }>> {
         const data = await this.init();
         return data.sheets
-            .filter((s) => s.type !== 'system' || s.id === RADIO_FAVORITE_SHEET_ID)
+            .filter((s) => s.type !== 'system' && s.id !== LEGACY_RADIO_FAVORITE_SHEET_ID)
             .map((s) => ({ id: s.id, title: s.title }));
     }
 
     /** 歌单内全量 raw 数据（导出用，跳过无 raw 的条目） */
     public async getSheetMusicRaw(sheetId: string): Promise<IMusic.IMusicItem[]> {
+        if (sheetId === LEGACY_RADIO_FAVORITE_SHEET_ID) return [];
         const data = await this.init();
         const results: IMusic.IMusicItem[] = [];
         const relations = data.relations
-            .filter((r) => r.sheetId === sheetId)
+            .filter((r) => r.sheetId === sheetId && !isRadioPlatform(r.platform))
             .sort((a, b) => a.sortOrder - b.sortOrder);
         for (const rel of relations) {
             const item = data.items[compositeKey(rel.platform, rel.musicId)];
             if (item?.raw) {
                 try {
-                    results.push(JSON.parse(item.raw));
+                    const song = JSON.parse(item.raw) as IMusic.IMusicItem;
+                    if (song && !isRadioMedia(song)) results.push(song);
                 } catch {
                     /* 跳过损坏数据 */
                 }
@@ -791,17 +870,19 @@ class MusicSheetStore {
         return results;
     }
 
-    private resetExportableSheets(data: IMusicSheetData, sheets: IBackupSheet[]): void {
+    private resetExportableSheets(data: IMusicSheetData): void {
         const userSheets = data.sheets.filter(
-            (s) => s.type !== 'system' && s.id !== DEFAULT_FAVORITE_SHEET_ID,
+            (s) =>
+                s.type !== 'system' &&
+                s.id !== DEFAULT_FAVORITE_SHEET_ID &&
+                s.id !== LEGACY_RADIO_FAVORITE_SHEET_ID,
         );
         const killedIds = new Set(userSheets.map((s) => s.id));
-        const restoreRadioFavorites = sheets.some((sheet) => sheet.id === RADIO_FAVORITE_SHEET_ID);
         data.relations = data.relations.filter(
             (relation) =>
-                !killedIds.has(relation.sheetId) &&
-                relation.sheetId !== DEFAULT_FAVORITE_SHEET_ID &&
-                !(restoreRadioFavorites && relation.sheetId === RADIO_FAVORITE_SHEET_ID),
+                isLegacyRadioFavorite(relation) ||
+                (!killedIds.has(relation.sheetId) &&
+                    relation.sheetId !== DEFAULT_FAVORITE_SHEET_ID),
         );
         data.sheets = data.sheets.filter((s) => !killedIds.has(s.id));
     }
@@ -813,13 +894,12 @@ class MusicSheetStore {
         sortOrder: number,
     ): string {
         if (sheet.id === DEFAULT_FAVORITE_SHEET_ID) return DEFAULT_FAVORITE_SHEET_ID;
-        if (sheet.id === RADIO_FAVORITE_SHEET_ID) return RADIO_FAVORITE_SHEET_ID;
 
         const reserved = new Set([
             DEFAULT_FAVORITE_SHEET_ID,
             PLAY_QUEUE_SHEET_ID,
             DOWNLOADED_SHEET_ID,
-            RADIO_FAVORITE_SHEET_ID,
+            LEGACY_RADIO_FAVORITE_SHEET_ID,
         ]);
         const existingIds = new Set(data.sheets.map((s) => s.id));
         const targetSheetId =
@@ -857,12 +937,6 @@ class MusicSheetStore {
         );
         const now = Date.now();
         for (const item of musicList) {
-            if (
-                targetSheetId === RADIO_FAVORITE_SHEET_ID &&
-                item.platform !== RADIO_BROWSER_PLATFORM
-            ) {
-                continue;
-            }
             this.toStoredItem(data, item);
             const key = relKeyOf(targetSheetId, item.platform, String(item.id));
             if (!relSet.has(key)) {
@@ -886,18 +960,20 @@ class MusicSheetStore {
         mode: RestoreMode,
         onProgress?: (current: number, total: number, sheetTitle: string) => void,
     ): Promise<{ sheetsCount: number; songsCount: number }> {
+        const eligible = withoutRadioInBackup(sheets);
+        if (!eligible.length && sheets.length) return { sheetsCount: 0, songsCount: 0 };
         const data = await this.init();
 
         if (mode === 'overwrite') {
-            this.resetExportableSheets(data, sheets);
+            this.resetExportableSheets(data);
         }
 
         let totalSongs = 0;
         let sheetsCount = 0;
 
-        for (let i = 0; i < sheets.length; i++) {
-            const sheet = sheets[i];
-            onProgress?.(i + 1, sheets.length, sheet.title);
+        for (let i = 0; i < eligible.length; i++) {
+            const sheet = eligible[i];
+            onProgress?.(i + 1, eligible.length, sheet.title);
             // 让出事件循环，保证大量导入时进度 UI 可刷新
             await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -916,12 +992,14 @@ class MusicSheetStore {
     public async applySyncedSheets(
         sheets: IBackupSheet[],
     ): Promise<{ sheetsCount: number; songsCount: number }> {
+        const eligible = withoutRadioInBackup(sheets);
+        if (!eligible.length && sheets.length) return { sheetsCount: 0, songsCount: 0 };
         const data = await this.init();
-        this.resetExportableSheets(data, sheets);
+        this.resetExportableSheets(data);
 
         let totalSongs = 0;
-        for (let i = 0; i < sheets.length; i++) {
-            const sheet = sheets[i];
+        for (let i = 0; i < eligible.length; i++) {
+            const sheet = eligible[i];
             const targetSheetId = this.resolveImportSheetId(data, sheet, true, i);
             totalSongs += this.appendSheetRelations(data, targetSheetId, sheet.musicList ?? []);
         }
@@ -929,7 +1007,7 @@ class MusicSheetStore {
         this.scheduleOrphanCleanup();
         this.save();
         this.broadcast({ origin: 'internal' });
-        return { sheetsCount: sheets.length, songsCount: totalSongs };
+        return { sheetsCount: eligible.length, songsCount: totalSongs };
     }
 
     /** 供 lyricAdapter 等外部模块复用的 provider（与 IMod.getRawMusicItem 等价） */

@@ -4,7 +4,7 @@ import {
     type IRadioStream,
     isRadioStationId,
     isSafeRadioRemoteUrl,
-    normalizeInternationalCountryCode,
+    normalizeRadioCountryCode,
 } from '@common/radioBrowser';
 import { requestRadioJson } from '@infra/radio/request';
 import { loadRadioDirectory, type IRadioDirectoryLoadOptions } from './directoryCache';
@@ -24,6 +24,8 @@ const MAX_STREAM_CACHE = 512;
 const EXPLORE_LIMIT = 100;
 const SEARCH_PAGE_SIZE = 40;
 const MAX_SEARCH_OFFSET = 8000;
+// 旧国际目录的快照排除了国内台，不可复用。
+const GLOBAL_DIRECTORY_CACHE_PREFIX = 'global:';
 
 interface IRadioResponse<T> {
     data: T;
@@ -373,7 +375,7 @@ function buildStationSearchPath(
     return buildPath('/json/stations/search', {
         hidebroken: 'true',
         name: filters.query?.trim().slice(0, 120),
-        countrycode: normalizeInternationalCountryCode(filters.countryCode),
+        countrycode: normalizeRadioCountryCode(filters.countryCode),
         language: filters.language?.trim().toLowerCase(),
         tag: filters.tag?.trim().toLowerCase(),
         bitrateMin: filters.bitrateMin,
@@ -392,7 +394,7 @@ export function getExploreStations(
         limit: EXPLORE_LIMIT,
     });
     return loadRadioDirectory(
-        { key: `international:${path}`, limit: EXPLORE_LIMIT },
+        { key: `${GLOBAL_DIRECTORY_CACHE_PREFIX}${path}`, limit: EXPLORE_LIMIT },
         async () => {
             const { data: rows, canCache } = await requestJson(path, validateStationRows);
             return {
@@ -411,7 +413,6 @@ function mapStations(
 ): IRadioBrowserMusicItem[] {
     const stations = new Map<string, IRadioBrowserMusicItem>();
     for (const row of rows.slice(0, limit)) {
-        if (normalizeText(row?.countrycode).toUpperCase() === 'CN') continue;
         const station = mapStation(row, canCache);
         if (station && !stations.has(station.id)) stations.set(station.id, station);
     }
@@ -435,7 +436,7 @@ export function searchStations(
     const next = offset + SEARCH_PAGE_SIZE;
     const nextOffset = next <= MAX_SEARCH_OFFSET ? next : undefined;
     return loadRadioDirectory(
-        { key: `international:${path}`, limit: SEARCH_PAGE_SIZE, nextOffset },
+        { key: `${GLOBAL_DIRECTORY_CACHE_PREFIX}${path}`, limit: SEARCH_PAGE_SIZE, nextOffset },
         async () => {
             const { data: rows, canCache } = await requestJson(path, validateStationRows);
             return {
@@ -484,7 +485,7 @@ async function loadFacets(): Promise<IRadioBrowserFacets> {
 
     return {
         countries: mapFacets(valueOrEmpty(results[0]), 'iso_3166_1', 250).filter((country) =>
-            normalizeInternationalCountryCode(country.value),
+            normalizeRadioCountryCode(country.value),
         ),
         languages: mapFacets(valueOrEmpty(results[1]), 'name', 100),
         partial: results.some((result) => result.status === 'rejected'),

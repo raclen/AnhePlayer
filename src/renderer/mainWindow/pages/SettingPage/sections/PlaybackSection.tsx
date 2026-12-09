@@ -6,7 +6,7 @@ import { Select } from '@renderer/mainWindow/components/ui/Select';
 import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import appConfig from '@infra/appConfig/renderer';
-import { normalizeInternationalCountryCode, normalizeRadioMode } from '@common/radioBrowser';
+import { normalizeRadioCountryCode, normalizeRadioMode } from '@common/radioBrowser';
 import { DOMESTIC_RADIO_REGIONS, normalizeDomesticRegion } from '@infra/radio/domesticCatalog';
 import type { IRadioBrowserFacets } from '@infra/radioBrowser/renderer';
 import { formatCountryName, formatLanguageName } from '../../RadioPage/utils/geoLanguageMap';
@@ -38,7 +38,7 @@ export function PlaybackSection() {
     const [countryCodeConfig, setRadioCountryCode] = useConfigValue(
         'radio.internationalCountryCode',
     );
-    const radioCountryCode = normalizeInternationalCountryCode(countryCodeConfig);
+    const radioCountryCode = normalizeRadioCountryCode(countryCodeConfig);
     const [radioLanguage, setRadioLanguage] = useConfigValue('radio.internationalLanguage');
 
     const [facets, setFacets] = useState<IRadioBrowserFacets>({
@@ -306,8 +306,8 @@ export function PlaybackSection() {
                             value={radioMode}
                             onChange={(value) => setRadioMode(normalizeRadioMode(value))}
                             options={[
-                                { value: 'domestic', label: t('radio.domestic') },
-                                { value: 'international', label: t('radio.international') },
+                                { value: 'domestic', label: t('radio.domestic_curated') },
+                                { value: 'international', label: t('radio.global_directory') },
                             ]}
                         />
                     }

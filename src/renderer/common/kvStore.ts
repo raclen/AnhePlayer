@@ -27,8 +27,6 @@ export interface ISyncKVSchema {
     'search.history': string[];
     /** 用户选择跳过的软件更新版本号 */
     'update.skipVersion': string;
-    /** 电台历史因换源只清空一次旧数据，此后保留正常收听历史 */
-    'radio.historyCleared': boolean;
     /** 旧版数据迁移是否已完成（无论用户选择迁移或跳过，均标记为 true） */
     'migration.v1Completed': boolean;
 }
@@ -37,13 +35,22 @@ export interface ISyncKVSchema {
 export interface IAsyncKVSchema {
     /** 最近播放列表（完整 IMusicItem，按时间倒序） */
     recentlyPlayed: IMusic.IMusicItem[];
-    /** 电台收听历史（仅频道标识和展示元数据，按时间倒序） */
+    /** 旧版混合电台历史，仅用于迁移 */
     radioHistory: IRadioStation[];
-    /** 国内电台收藏独立保存，不进入旧版跨端电台歌单。 */
+    /** 电台历史和收藏按来源独立存储，仅保存在本机 */
+    domesticRadioHistory: IRadioStation[];
+    globalRadioHistory: IRadioStation[];
     domesticRadioFavorites: IRadioStation[];
+    globalRadioFavorites: IRadioStation[];
+    /** 收藏已从旧歌单迁入；防止旧文件残留时重新导入已取消的收藏 */
+    radioFavoritesMigrated: boolean;
     /** 电台目录快照，不属于用户备份数据 */
     'radio.directory.v1': string;
 }
+
+export type IAsyncKVEntry = {
+    [K in keyof IAsyncKVSchema]: [key: K, value: IAsyncKVSchema[K]];
+}[keyof IAsyncKVSchema];
 
 // ═══════════════════════════════════════════════════════
 // syncKV
@@ -109,7 +116,28 @@ export const asyncKV = {
             const tx = db.transaction(STORE_NAME, 'readwrite');
             tx.objectStore(STORE_NAME).put(value, key as string);
             tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
+        });
+    },
+
+    /** 迁移涉及的多个值必须一起提交，事务失败时全部保留原状。 */
+    async setMany(
+        entries: readonly IAsyncKVEntry[],
+        remove: readonly (keyof IAsyncKVSchema)[] = [],
+    ): Promise<void> {
+        const db = await openDB();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            const store = tx.objectStore(STORE_NAME);
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error);
+            try {
+                for (const [key, value] of entries) store.put(value, key);
+                for (const key of remove) store.delete(key);
+            } catch (error) {
+                tx.abort();
+                reject(error);
+            }
         });
     },
 
@@ -119,7 +147,7 @@ export const asyncKV = {
             const tx = db.transaction(STORE_NAME, 'readwrite');
             tx.objectStore(STORE_NAME).delete(key as string);
             tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
         });
     },
 };
