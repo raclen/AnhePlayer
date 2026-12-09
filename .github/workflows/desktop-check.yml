@@ -48,10 +48,13 @@ jobs:
             - name: Install dependencies
               run: pnpm install --frozen-lockfile
 
-            # 仓库里还有两处历史未格式化文件；这里只静态检查本轮托盘改动涉及的文件，
+            # 仓库里还有历史未格式化文件；这里只静态检查已覆盖的原生模块，
             # skip_children 避免 rustfmt 递归到未改动模块。
             - name: Check Rust formatting
-              run: rustfmt --edition 2021 --check --config skip_children=true src-tauri/src/lib.rs src-tauri/src/commands/mod.rs src-tauri/src/commands/tray.rs
+              run: >-
+                  rustfmt --edition 2021 --check --config skip_children=true
+                  src-tauri/src/lib.rs src-tauri/src/commands/mod.rs src-tauri/src/commands/tray.rs
+                  src-tauri/src/commands/download.rs src-tauri/src/commands/local_meta.rs
 
             - name: Run non-UI regression tests
               run: >-
@@ -59,6 +62,7 @@ jobs:
                   scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs
                   scripts/plugin-manager-rollback.test.cjs scripts/radio-sources.test.cjs
                   scripts/sheet-source-binding.test.cjs scripts/song-table-selection.test.cjs
+                  scripts/backup-restore.test.cjs scripts/local-music-scan.test.cjs
 
             - name: Check renderer types
               run: pnpm exec tsc --noEmit
@@ -69,3 +73,8 @@ jobs:
             # 只做编译检查，不打包、不签名、不创建 Release。
             - name: Check Rust compile
               run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+
+            - name: Run native scan and download regressions
+              run: >-
+                  cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --
+                  commands::download::tests commands::local_meta::scan_tests

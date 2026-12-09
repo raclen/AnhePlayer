@@ -82,8 +82,8 @@ function radioStationPair() {
     return { domestic, global };
 }
 
-function musicSheetFixture(sheets) {
-    const data = { sheets: [], relations: [], items: {}, starred: [] };
+function musicSheetFixture(sheets, beforeReplace) {
+    let data = { sheets: [], relations: [], items: {}, starred: [] };
     for (const [sheetId, entries] of Object.entries(sheets)) {
         data.sheets.push({ id: sheetId, title: sheetId, type: 'user' });
         for (const [sortOrder, item] of entries.entries()) {
@@ -98,11 +98,20 @@ function musicSheetFixture(sheets) {
                 get = () => data;
                 isLoaded = () => true;
                 scheduleSave() {}
+                async replaceData(next) {
+                    await beforeReplace?.();
+                    data = next;
+                }
             },
         },
         './tauriFs': { getUserDataFile: (path) => path },
     };
-    return { data, stubs };
+    return {
+        get data() {
+            return data;
+        },
+        stubs,
+    };
 }
 
 test('未保存电台偏好时默认全球电台、中国、中文和不限码率', () => {
@@ -922,10 +931,13 @@ test('文件备份、恢复和 WebDAV 合并不携带电台条目，仍正常保
     const { domestic, global } = radioStationPair();
     const localSong = { platform: 'wy', id: '123', title: '本地歌曲', artist: '', album: '' };
     const remoteSong = { ...localSong, id: '456', title: '云端歌曲' };
-    const fixture = musicSheetFixture({
-        favorite: [localSong, global],
-        __radio_favorite__: [global],
-    });
+    let failWrite = false;
+    const fixture = musicSheetFixture(
+        { favorite: [localSong, global], __radio_favorite__: [global] },
+        () => {
+            if (failWrite) throw new Error('模拟写盘失败');
+        },
+    );
     const values = { domesticRadioFavorites: [domestic], globalRadioFavorites: [global] };
     const radioOnly = { id: '__radio_favorite__', title: '旧电台收藏', musicList: [global] };
     const cloud = { id: 'cloud-music', title: '云端歌单', musicList: [domestic, remoteSong] };
@@ -933,6 +945,7 @@ test('文件备份、恢复和 WebDAV 合并不携带电台条目，仍正常保
     const uploads = [];
     let exported;
     let restorePayload = payload([radioOnly]);
+    let remotePayload = payload([radioOnly, cloud]);
     const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
     Object.defineProperty(globalThis, 'window', {
         configurable: true,
@@ -964,7 +977,7 @@ test('文件备份、恢复和 WebDAV 合并不携带电台条目，仍正常保
         },
         '../../ipc': {
             async tauriInvoke(command, args) {
-                if (command === 'webdav_get') return payload([radioOnly, cloud]);
+                if (command === 'webdav_get') return remotePayload;
                 assert.equal(command, 'webdav_put');
                 uploads.push(JSON.parse(args.content));
             },
@@ -991,6 +1004,23 @@ test('文件备份、恢复和 WebDAV 合并不携带电台条目，仍正常保
         songsCount: 0,
     });
     assert.deepEqual(await musicSheetStore.getSheetMusicRaw('favorite'), [localSong]);
+
+    restorePayload = payload([cloud, { id: 'broken', title: '坏歌单', musicList: null }]);
+    assert.equal((await backupStore.restoreFromFile('test.json', 'overwrite')).success, false);
+    assert.deepEqual(await musicSheetStore.getSheetMusicRaw('favorite'), [localSong]);
+
+    restorePayload = payload([cloud]);
+    failWrite = true;
+    assert.equal((await backupStore.restoreFromFile('test.json', 'overwrite')).success, false);
+    assert.deepEqual(await musicSheetStore.getSheetMusicRaw('favorite'), [localSong]);
+    failWrite = false;
+
+    remotePayload = payload([{ ...cloud, musicList: [remoteSong, { title: '缺少曲目标识' }] }]);
+    assert.equal((await backupStore.syncWebDAV()).success, false);
+    assert.equal(uploads.length, 0);
+    assert.deepEqual(await musicSheetStore.getSheetMusicRaw('favorite'), [localSong]);
+    remotePayload = payload([radioOnly, cloud]);
+
     restorePayload = payload([radioOnly, cloud]);
     assert.deepEqual(await backupStore.restoreFromFile('test.json', 'append'), {
         success: true,

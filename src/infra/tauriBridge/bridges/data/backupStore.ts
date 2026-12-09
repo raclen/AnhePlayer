@@ -6,6 +6,7 @@
  * - 进度与同步状态事件：本地监听器广播
  */
 import { WEBDAV_BACKUP_PATH, WEBDAV_SYNC_META_STORAGE_KEY } from '@infra/backup/common/constant';
+import { parseBackupData, type IParsedBackup } from '@infra/backup/common/restoreValidation';
 import { CONTEXT_BRIDGE_KEY as APP_CONFIG_KEY } from '@infra/appConfig/common/constant';
 import { DEFAULT_FAVORITE_SHEET_ID } from '@infra/musicSheet/common/constant';
 import { withoutRadioInBackup } from '@infra/musicSheet/common/backupSheets';
@@ -150,25 +151,6 @@ function writeSyncMeta(meta: IStoredSyncMeta): void {
     } catch {
         /* localStorage 不可用时忽略 */
     }
-}
-
-/** 解析备份数据（兼容旧版无 version 字段的格式） */
-function parseBackupData(raw: string): IBackupData {
-    const data = JSON.parse(raw);
-
-    if (!data.version && Array.isArray(data.musicSheets)) {
-        return {
-            version: 1,
-            createdAt: Date.now(),
-            musicSheets: data.musicSheets,
-        };
-    }
-
-    if (data.version === 1) {
-        return data as IBackupData;
-    }
-
-    throw new Error('不支持的备份文件格式');
 }
 
 class BackupStore {
@@ -500,15 +482,19 @@ class BackupStore {
             const prevMeta = readSyncMeta();
             const baseHash = prevMeta?.serverKey === serverKey ? prevMeta.lastSyncHash : null;
 
-            const localData = await this.buildBackupData();
-            const localHash = computeSheetsHash(localData.musicSheets);
-
             const raw = await tauriInvoke<string | null>('webdav_get', {
                 ...creds,
                 path: WEBDAV_BACKUP_PATH,
             });
-            const remoteData = raw == null ? null : parseBackupData(raw);
+            const remote = raw == null ? null : parseBackupData(raw);
+            if (remote?.skippedSongsCount) {
+                // 自动同步不能把有损清洗当作远端主动删除，也不能把清洗结果回写到远端。
+                throw new Error(`WebDAV 备份含 ${remote.skippedSongsCount} 条无效曲目，请手动恢复`);
+            }
+            const remoteData = remote?.data ?? null;
             const remoteSheets = remoteData ? withoutRadioInBackup(remoteData.musicSheets) : [];
+            const localData = await this.buildBackupData();
+            const localHash = computeSheetsHash(localData.musicSheets);
 
             let finalSheets: IBackupSheet[];
             let finalHash: string;
@@ -642,7 +628,10 @@ class BackupStore {
         };
     }
 
-    private async importWithProgress(data: IBackupData, mode: RestoreMode): Promise<IBackupResult> {
+    private async importWithProgress(
+        { data, skippedSongsCount }: IParsedBackup,
+        mode: RestoreMode,
+    ): Promise<IBackupResult> {
         const importResult = await musicSheetStore.importSheets(
             data.musicSheets,
             mode,
@@ -654,6 +643,7 @@ class BackupStore {
             success: true,
             sheetsCount: importResult.sheetsCount,
             songsCount: importResult.songsCount,
+            ...(skippedSongsCount > 0 ? { skippedSongsCount } : {}),
         };
     }
 }

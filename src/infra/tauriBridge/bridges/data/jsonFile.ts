@@ -14,6 +14,7 @@ export class JsonFileStore<T extends object> {
     private loadPromise: Promise<T> | null = null;
     private saveTimer: ReturnType<typeof setTimeout> | null = null;
     private dirty = false;
+    private pendingWrite = Promise.resolve();
 
     constructor(
         private readonly resolvePath: () => string,
@@ -29,6 +30,21 @@ export class JsonFileStore<T extends object> {
             });
         }
         return this.loadPromise;
+    }
+
+    /** 等待旧写入结束并原子落盘成功后，才切换到准备好的新数据。调用方须暂停并发修改。 */
+    async replaceData(next: T): Promise<void> {
+        this.get();
+        return this.queueWrite(async () => {
+            await this.writeData(next);
+            this.data = next;
+            this.loadPromise = null;
+            this.dirty = false;
+            if (this.saveTimer) {
+                clearTimeout(this.saveTimer);
+                this.saveTimer = null;
+            }
+        });
     }
 
     private async doLoad(): Promise<T> {
@@ -75,15 +91,29 @@ export class JsonFileStore<T extends object> {
 
     async flush(): Promise<void> {
         if (!this.data || !this.dirty) return;
+        return this.queueWrite(async () => {
+            if (!this.data || !this.dirty) return;
+            this.dirty = false;
+            try {
+                await this.writeData(this.data);
+            } catch {
+                this.dirty = true;
+            }
+        });
+    }
+
+    private queueWrite(write: () => Promise<void>): Promise<void> {
+        const run = this.pendingWrite.then(write);
+        this.pendingWrite = run.catch(() => {});
+        return run;
+    }
+
+    private async writeData(data: T): Promise<void> {
         const path = this.resolvePath();
-        if (!path) return;
-        this.dirty = false;
-        try {
-            await ensureDir(dirnameOf(path));
-            const ok = await writeTextFile(path, JSON.stringify(this.data));
-            if (!ok) this.dirty = true;
-        } catch {
-            this.dirty = true;
+        if (!path) throw new Error('用户数据目录尚未就绪');
+        await ensureDir(dirnameOf(path));
+        if (!(await writeTextFile(path, JSON.stringify(data)))) {
+            throw new Error('写入数据文件失败');
         }
     }
 }

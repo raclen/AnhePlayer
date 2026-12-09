@@ -3,7 +3,8 @@
  *
  * 存储：<userData>/anhe-player-data/local-music.json
  * - 增量扫描：Rust local_scan_dir 递归发现 → 与曲库 diff（mtime + size）→
- *   Rust local_parse_meta 解析新增/变更文件 → 写库；磁盘缺失文件删除记录
+ *   Rust local_parse_meta 解析新增/变更文件 → 写库；仅在扫描确定完整的范围内
+ *   删除磁盘缺失文件的记录（读取失败/深度截断的目录保留，失败扫描不当空列表）
  * - 扫描串行队列（全局同一时刻最多一个 scanFolder）
  * - 下载反查：命中 mediaMeta.download_path 时复用原始 platform + id
  * - 启动后 60s 空闲静默 rescan
@@ -23,6 +24,7 @@ import type {
 import type { IAppConfig } from '@appTypes/infra/appConfig';
 import { JsonFileStore } from './jsonFile';
 import { mediaMetaStore } from './mediaMetaStore';
+import { diffScannedFolder, parseScanDirResponse } from './localMusicScan';
 import { baseNameNoExt, dirnameOf, fileUrlFromPath, pathKey } from './pathUtils';
 import { getUserDataFile } from './tauriFs';
 import { tauriInvoke } from '../../ipc';
@@ -46,12 +48,6 @@ function hashPath(input: string): string {
         h2 = Math.imul(h2 ^ code, 0x85ebca6b) >>> 0;
     }
     return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
-}
-
-interface IRustFileInfo {
-    path: string;
-    size: number;
-    mtime: number;
 }
 
 interface IRustAudioMeta {
@@ -263,37 +259,29 @@ class LocalMusicStore {
         try {
             // Phase 1: 发现文件（Rust 侧递归，不跟随符号链接）
             this.broadcastScanProgress({ phase: 'discovering', scanned: 0, total: 0 });
-            const diskFiles =
-                (await tauriInvoke<IRustFileInfo[]>('local_scan_dir', {
+            // 无效/失败响应直接抛错，绝不能降级成空列表
+            const scan = parseScanDirResponse(
+                await tauriInvoke<unknown>('local_scan_dir', {
                     folderPath,
                     excludedPaths,
                     extensions: [...SUPPORTED_AUDIO_EXTS],
-                })) ?? [];
+                }),
+            );
+            const diskFiles = scan.files;
 
             // Phase 2: 与曲库 diff
             this.broadcastScanProgress({ phase: 'diffing', scanned: 0, total: diskFiles.length });
             const data = await this.init();
             const dbRows = data.items.filter((i) => i.scanFolderId === folderId);
-            const dbMap = new Map(dbRows.map((r) => [r.filePath, r]));
-            const diskSet = new Set(diskFiles.map((f) => f.path));
-
-            const added: IRustFileInfo[] = [];
-            const changed: IRustFileInfo[] = [];
-            let unchanged = 0;
-            for (const file of diskFiles) {
-                const existing = dbMap.get(file.path);
-                if (!existing) {
-                    added.push(file);
-                } else if (
-                    existing.fileSize !== file.size ||
-                    existing.fileMtime !== Math.floor(file.mtime)
-                ) {
-                    changed.push(file);
-                } else {
-                    unchanged += 1;
-                }
-            }
-            const removed = dbRows.filter((r) => !diskSet.has(r.filePath)).map((r) => r.filePath);
+            const diff = diffScannedFolder({
+                folderPath,
+                diskFiles,
+                incompletePaths: scan.incompletePaths,
+                complete: scan.complete,
+                dbRows,
+            });
+            const { added, changed, unchanged } = diff;
+            const removed = diff.removed.map((r) => r.filePath);
 
             // Phase 3: 解析新增/变更文件并写库
             const toProcess = [...added, ...changed];
@@ -306,8 +294,18 @@ class LocalMusicStore {
                         file.mtime,
                         folderId,
                     );
-                    const idx = data.items.findIndex((it) => it.filePath === file.path);
+                    // Windows 大小写不敏感：同一文件换大小写时原地更新，避免重复记录
+                    const fileKey = pathKey(file.path);
+                    const idx = data.items.findIndex((it) => pathKey(it.filePath) === fileKey);
                     if (idx >= 0) {
+                        const previous = data.items[idx];
+                        if (
+                            previous.platform === LOCAL_PLUGIN_NAME &&
+                            item.platform === previous.platform
+                        ) {
+                            // 更新路径拼法时保留原哈希 ID，避免旧歌单里的本地曲目引用失效。
+                            item.id = previous.id;
+                        }
                         data.items[idx] = item;
                     } else {
                         data.items.push(item);
@@ -331,8 +329,11 @@ class LocalMusicStore {
 
             // Phase 4: 删除已不存在的文件记录
             if (removed.length > 0) {
-                const removedSet = new Set(removed);
-                data.items = data.items.filter((i) => !removedSet.has(i.filePath));
+                const removedSet = new Set(removed.map((p) => pathKey(p)));
+                data.items = data.items.filter(
+                    (item) =>
+                        item.scanFolderId !== folderId || !removedSet.has(pathKey(item.filePath)),
+                );
             }
 
             this.file.scheduleSave();

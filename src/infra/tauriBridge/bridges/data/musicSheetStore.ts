@@ -172,6 +172,7 @@ class MusicSheetStore {
     private mutationListeners = new Set<() => void>();
     private orphanCleanupTimer: ReturnType<typeof setTimeout> | null = null;
     private radioFavoritesMigration?: Promise<void>;
+    private pendingImport: Promise<void> | null = null;
 
     public migrateLegacyRadioFavorites(): Promise<void> {
         return (this.radioFavoritesMigration ??= this.moveLegacyRadioFavorites().catch(
@@ -185,6 +186,17 @@ class MusicSheetStore {
     // ─── 基础设施 ───
 
     private async init(): Promise<IMusicSheetData> {
+        for (;;) {
+            if (this.pendingImport) {
+                await this.pendingImport;
+                continue;
+            }
+            await this.loadData();
+            if (!this.pendingImport) return this.file.get();
+        }
+    }
+
+    private async loadData(): Promise<IMusicSheetData> {
         const data = await this.file.load();
         if (!data.bindings || typeof data.bindings !== 'object') {
             data.bindings = {};
@@ -210,11 +222,11 @@ class MusicSheetStore {
     }
 
     private async moveLegacyRadioFavorites(): Promise<void> {
-        const data = await this.init();
-        const relations = data.relations.filter(isLegacyRadioFavorite);
+        const initial = await this.init();
+        const relations = initial.relations.filter(isLegacyRadioFavorite);
         if (
             !relations.length &&
-            !data.sheets.some(({ id }) => id === LEGACY_RADIO_FAVORITE_SHEET_ID)
+            !initial.sheets.some(({ id }) => id === LEGACY_RADIO_FAVORITE_SHEET_ID)
         ) {
             return;
         }
@@ -233,7 +245,7 @@ class MusicSheetStore {
                           : 1,
                 )
                 .flatMap((relation) => {
-                    const item = data.items[compositeKey(relation.platform, relation.musicId)];
+                    const item = initial.items[compositeKey(relation.platform, relation.musicId)];
                     if (!item?.raw) return [];
                     try {
                         const station: unknown = JSON.parse(item.raw);
@@ -266,6 +278,7 @@ class MusicSheetStore {
             ]);
         }
 
+        const data = await this.init();
         data.relations = data.relations.filter((relation) => !isLegacyRadioFavorite(relation));
         data.sheets = data.sheets.filter(({ id }) => id !== LEGACY_RADIO_FAVORITE_SHEET_ID);
         const retained = new Set(
@@ -331,7 +344,7 @@ class MusicSheetStore {
     }
 
     private async flushNow(): Promise<void> {
-        const data = this.file.get();
+        const data = await this.init();
         const referenced = new Set<string>();
         for (const rel of data.relations) {
             referenced.add(compositeKey(rel.platform, rel.musicId));
@@ -1154,54 +1167,68 @@ class MusicSheetStore {
         mode: RestoreMode,
         onProgress?: (current: number, total: number, sheetTitle: string) => void,
     ): Promise<{ sheetsCount: number; songsCount: number }> {
-        const eligible = withoutRadioInBackup(sheets);
-        if (!eligible.length && sheets.length) return { sheetsCount: 0, songsCount: 0 };
-        const data = await this.init();
-
-        if (mode === 'overwrite') {
-            this.resetExportableSheets(data);
-        }
-
-        let totalSongs = 0;
-        let sheetsCount = 0;
-
-        for (let i = 0; i < eligible.length; i++) {
-            const sheet = eligible[i];
-            onProgress?.(i + 1, eligible.length, sheet.title);
-            // 让出事件循环，保证大量导入时进度 UI 可刷新
-            await new Promise((resolve) => setTimeout(resolve, 0));
-
-            const targetSheetId = this.resolveImportSheetId(data, sheet, mode === 'overwrite', 0);
-            totalSongs += this.appendSheetRelations(data, targetSheetId, sheet.musicList ?? []);
-            sheetsCount += 1;
-        }
-
-        this.scheduleOrphanCleanup();
-        this.save();
-        this.broadcast({ origin: 'internal' });
-        return { sheetsCount, songsCount: totalSongs };
+        return this.commitImportedSheets(sheets, mode === 'overwrite', false, onProgress);
     }
 
     /** 应用远程同步后的完整歌单快照（保留歌单 ID 与排序，不触发回声上传） */
     public async applySyncedSheets(
         sheets: IBackupSheet[],
     ): Promise<{ sheetsCount: number; songsCount: number }> {
+        return this.commitImportedSheets(sheets, true, true);
+    }
+
+    private async commitImportedSheets(
+        sheets: IBackupSheet[],
+        overwrite: boolean,
+        preserveOrder: boolean,
+        onProgress?: (current: number, total: number, sheetTitle: string) => void,
+    ): Promise<{ sheetsCount: number; songsCount: number }> {
         const eligible = withoutRadioInBackup(sheets);
         if (!eligible.length && sheets.length) return { sheetsCount: 0, songsCount: 0 };
-        const data = await this.init();
-        this.resetExportableSheets(data);
 
-        let totalSongs = 0;
-        for (let i = 0; i < eligible.length; i++) {
-            const sheet = eligible[i];
-            const targetSheetId = this.resolveImportSheetId(data, sheet, true, i);
-            totalSongs += this.appendSheetRelations(data, targetSheetId, sheet.musicList ?? []);
+        // 准备快照期间排队其它歌单操作，避免半成品被读到，或旧防抖写覆盖恢复结果。
+        const run = (this.pendingImport ?? Promise.resolve()).then(async () => {
+            const current = await this.loadData();
+            // 导入只增删集合、替换行，不会就地修改已有行。
+            const next: IMusicSheetData = {
+                ...current,
+                sheets: [...current.sheets],
+                relations: [...current.relations],
+                items: { ...current.items },
+                bindings: { ...current.bindings },
+            };
+            if (overwrite) this.resetExportableSheets(next);
+
+            let songsCount = 0;
+            for (const [index, sheet] of eligible.entries()) {
+                if (onProgress) {
+                    onProgress(index + 1, eligible.length, sheet.title);
+                    await new Promise((resolve) => setTimeout(resolve, 0));
+                }
+                const id = this.resolveImportSheetId(
+                    next,
+                    sheet,
+                    overwrite,
+                    preserveOrder ? index : 0,
+                );
+                songsCount += this.appendSheetRelations(next, id, sheet.musicList);
+            }
+
+            await this.file.replaceData(next);
+            this.scheduleOrphanCleanup();
+            this.broadcast({ origin: 'internal' });
+            return { sheetsCount: eligible.length, songsCount };
+        });
+        const barrier = run.then(
+            () => {},
+            () => {},
+        );
+        this.pendingImport = barrier;
+        try {
+            return await run;
+        } finally {
+            if (this.pendingImport === barrier) this.pendingImport = null;
         }
-
-        this.scheduleOrphanCleanup();
-        this.save();
-        this.broadcast({ origin: 'internal' });
-        return { sheetsCount: eligible.length, songsCount: totalSongs };
     }
 
     /** 供 lyricAdapter 等外部模块复用的 provider（与 IMod.getRawMusicItem 等价） */

@@ -1,6 +1,8 @@
 // 本地音乐：目录递归扫描 + 音频标签解析（lofty）。
 //
-// - local_scan_dir：递归发现音频文件（不跟随符号链接，天然防循环），返回 path/size/mtime(ms)
+// - local_scan_dir：递归发现音频文件（不跟随符号链接，天然防循环），返回 path/size/mtime(ms)，
+//   并把「无法确认枚举完整」的目录/路径一并带回：读目录失败、遍历中途出错、
+//   metadata 读取失败、超过递归深度上限等，都不能被前端当成「文件已不存在」
 // - local_parse_meta：解析标题/歌手/专辑/时长（不做 CJK 编码修正与封面读取）
 // - local_export_cover：按需把内嵌封面导出为缓存文件，返回本地路径（前端转 asset URL）
 // - local_read_lyric：按需读取内嵌歌词文本
@@ -27,6 +29,17 @@ pub struct LocalFileInfo {
     pub mtime: u64,
 }
 
+/// `local_scan_dir` 的返回。
+///
+/// `incomplete_paths` 的每一项都是「前缀范围」：该目录/路径自身及其后代都可能还有
+/// 未枚举到的文件，前端只能在该范围之外判定记录已从磁盘消失。
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanDirResult {
+    pub files: Vec<LocalFileInfo>,
+    pub incomplete_paths: Vec<String>,
+}
+
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioMetaResult {
@@ -42,7 +55,7 @@ pub fn local_scan_dir(
     folder_path: String,
     excluded_paths: Option<Vec<String>>,
     extensions: Option<Vec<String>>,
-) -> Result<Vec<LocalFileInfo>, String> {
+) -> Result<ScanDirResult, String> {
     let excluded: Vec<String> = excluded_paths
         .unwrap_or_default()
         .iter()
@@ -55,9 +68,9 @@ pub fn local_scan_dir(
         .map(|e| e.to_lowercase())
         .collect();
 
-    let mut out = Vec::new();
-    walk_dir(Path::new(&folder_path), &excluded, &exts, &mut out, 0);
-    Ok(out)
+    let mut result = ScanDirResult::default();
+    walk_dir(Path::new(&folder_path), &excluded, &exts, &mut result, 0);
+    Ok(result)
 }
 
 fn scan_path_key(path: &str) -> String {
@@ -82,33 +95,63 @@ fn is_excluded(normalized_path: &str, excluded: &[String]) -> bool {
     })
 }
 
+/// 单次扫描的最大递归深度；超限目录必须记入 incomplete，不能当作空目录。
+const MAX_SCAN_DEPTH: u32 = 16;
+
 fn walk_dir(
     dir: &Path,
     excluded: &[String],
     exts: &[String],
-    out: &mut Vec<LocalFileInfo>,
+    result: &mut ScanDirResult,
     depth: u32,
 ) {
-    if depth > 16 {
+    if depth > MAX_SCAN_DEPTH {
+        result
+            .incomplete_paths
+            .push(dir.to_string_lossy().to_string());
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => {
+            // 根目录或子目录读失败（权限、设备离线、路径失效等）：整棵子树都不可信
+            result
+                .incomplete_paths
+                .push(dir.to_string_lossy().to_string());
+            return;
+        }
     };
 
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                // 目录项枚举中途失败：当前目录无法确认完整
+                result
+                    .incomplete_paths
+                    .push(dir.to_string_lossy().to_string());
+                continue;
+            }
+        };
         let path = entry.path();
         if !excluded.is_empty() && is_excluded(&scan_path_key(&path.to_string_lossy()), excluded) {
             continue;
         }
 
         // DirEntry::metadata 不跟随符号链接，天然避免循环
-        let Ok(meta) = entry.metadata() else {
-            continue;
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(_) => {
+                // 连是文件还是目录都无法确认，不能假定它不存在
+                result
+                    .incomplete_paths
+                    .push(path.to_string_lossy().to_string());
+                continue;
+            }
         };
 
         if meta.is_dir() {
-            walk_dir(&path, excluded, exts, out, depth + 1);
+            walk_dir(&path, excluded, exts, result, depth + 1);
         } else if meta.is_file() {
             let name = path
                 .file_name()
@@ -127,7 +170,7 @@ fn walk_dir(
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
-            out.push(LocalFileInfo {
+            result.files.push(LocalFileInfo {
                 path: path.to_string_lossy().to_string(),
                 size: meta.len(),
                 mtime,
@@ -431,4 +474,75 @@ fn read_lyric_inner(file_path: &str) -> Result<Option<String>, String> {
         .map(|s| s.to_string());
 
     Ok(text.filter(|s| !s.trim().is_empty()))
+}
+
+/// 扫描完整性回归：只用临时目录，不触碰用户曲库，也不做真实扫描。
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("anhe-scan-{tag}-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn scan(dir: &Path) -> ScanDirResult {
+        local_scan_dir(
+            dir.to_string_lossy().to_string(),
+            None,
+            Some(vec![".flac".into()]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn complete_scan_has_no_incomplete_paths() {
+        let dir = temp_dir("complete");
+        fs::write(dir.join("a.flac"), b"1").unwrap();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/b.flac"), b"22").unwrap();
+
+        let result = scan(&dir);
+        assert_eq!(result.files.len(), 2);
+        assert!(result.incomplete_paths.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_root_is_incomplete_not_empty() {
+        let dir = temp_dir("missing");
+        let missing = dir.join("gone");
+        let result = scan(&missing);
+        assert!(result.files.is_empty());
+        assert_eq!(result.incomplete_paths.len(), 1);
+        assert_eq!(Path::new(&result.incomplete_paths[0]), missing);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn depth_truncation_marks_directory_incomplete() {
+        let dir = temp_dir("depth");
+        let mut deep = dir.clone();
+        for i in 0..18 {
+            deep.push(format!("d{i}"));
+        }
+        fs::create_dir_all(&deep).unwrap();
+
+        let result = scan(&dir);
+        assert!(result.files.is_empty());
+        assert!(!result.incomplete_paths.is_empty());
+        // 被标记的目录必须是深层文件的祖先，前端才能据此保住整棵子树的记录
+        assert!(deep.starts_with(Path::new(&result.incomplete_paths[0])));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

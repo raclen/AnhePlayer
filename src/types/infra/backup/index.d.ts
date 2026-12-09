@@ -31,6 +31,8 @@ export interface IBackupResult {
     error?: string;
     sheetsCount?: number;
     songsCount?: number;
+    /** 手动恢复跳过的无效曲目数；没有跳过时省略。 */
+    skippedSongsCount?: number;
 }
 
 /** WebDAV 自动同步状态阶段 */
