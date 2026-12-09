@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@common/cn';
 import { RequestStatus } from '@common/constant';
 import { useCurrentMusic } from '../../../core/trackPlayer/hooks';
+import { Button } from '../../ui/Button';
 import { ListFooter } from '../../ui/ListFooter';
 import { StatusPlaceholder } from '../../ui/StatusPlaceholder';
 import './index.scss';
@@ -32,6 +33,14 @@ import { isSameMedia } from '@common/mediaKey';
 import formatDuration from '@common/formatDuration';
 import appConfig from '@infra/appConfig/renderer';
 import trackPlayer from '../../../core/trackPlayer';
+import {
+    collectVisibleSelectionKeys,
+    countVisibleSelectedItems,
+    getSongSelectionKey,
+    resolveSelectedVisibleItems,
+    selectRangeKeys,
+    toggleSelectionKey,
+} from './selection';
 
 // ────────────────────────────────────────────────────────────────────────────
 // Types
@@ -75,11 +84,16 @@ export interface SongTableProps {
     onLoadMoreRetry?: () => void;
 
     // ── 选择 ──
-    /** 是否启用键盘多选 (ctrl/shift/ctrl+a) @default false */
+    /** 是否启用多选（行内复选框、工具条、ctrl/shift/ctrl+a） @default false */
     enableSelection?: boolean;
-    /** 当前选中项 ID 集合（受控） */
+    /**
+     * 当前选中项键集合（受控）。
+     *
+     * 键为 platform + id 的复合键，不能当作原始歌曲 id 使用；
+     * 消费侧只需原样保存并回传。
+     */
     selectedIds?: Set<string>;
-    /** 选中项变更回调 */
+    /** 选中项键集合变更回调（键含义同 selectedIds） */
     onSelectionChange?: (ids: Set<string>) => void;
 
     // ── 拖拽排序 ──
@@ -156,6 +170,8 @@ const DND_MODIFIERS = [restrictToVerticalAxis];
 const DEFAULT_ROW_HEIGHT = 48;
 /** 全局滚动容器选择器 */
 const SCROLL_CONTAINER_SELECTOR = '.l-app-shell__content';
+/** 非多选模式下保持稳定引用，避免 itemContent 因内部单选状态变化而重建 */
+const EMPTY_SELECTION_KEYS: ReadonlySet<string> = new Set<string>();
 
 // ────────────────────────────────────────────────────────────────────────────
 // Helpers
@@ -262,7 +278,7 @@ function DragOverlayContent({ dragCount }: { dragCount: number }) {
  * SongTable — 歌曲虚拟列表表格（业务组件）
  *
  * 基于 react-virtuoso TableVirtuoso，支持全局滚动、多选拖拽排序、
- * Ctrl/Shift 多选、右键菜单、滚动加载更多、可选状态列。
+ * 可见多选工具条、行内复选框、Ctrl/Shift 多选、右键菜单、滚动加载更多、可选状态列。
  *
  * 固定列：序号 (56px) | 标题 (auto) | 歌手 (18%) | 专辑 (16%) | 时长 (80px) | 来源 (88px)
  * 可通过 hideColumns 隐藏部分列；标题列始终可见。
@@ -316,6 +332,8 @@ export function SongTable({
     const { t } = useTranslation();
     const currentMusic = useCurrentMusic();
     const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
+    const [multiSelectOpen, setMultiSelectOpen] = useState(false);
+    const showSelectionControls = enableSelection && multiSelectOpen;
     const virtuosoRef = useRef<TableVirtuosoHandle>(null);
 
     const scrollParent = useMemo(() => {
@@ -444,6 +462,7 @@ export function SongTable({
     const colGroup = useMemo(
         () => (
             <colgroup>
+                {showSelectionControls && <col key="__selection" style={{ width: '40px' }} />}
                 {hasStatusColumn && (
                     <col key="__status" style={{ width: `${statusColumnWidth}px` }} />
                 )}
@@ -464,7 +483,7 @@ export function SongTable({
                 ))}
             </colgroup>
         ),
-        [columns, hasStatusColumn, statusColumnWidth],
+        [columns, showSelectionControls, hasStatusColumn, statusColumnWidth],
     );
 
     // ── 外部回调 ref（避免 useCallback 依赖外部函数引用） ──
@@ -479,59 +498,82 @@ export function SongTable({
     const onLoadMoreRetryRef = useRef(onLoadMoreRetry);
     onLoadMoreRetryRef.current = onLoadMoreRetry;
 
-    // ── 辅助：根据 selectedIds 从 data 中解析出选中项列表 ──
+    // ── 选中态提交：同时同步 ref，保证同一事件内后续读取的是最新选区 ──
+    const commitSelectedIds = useCallback(
+        (next: Set<string>) => {
+            selectedIdsRef.current = next;
+            setSelectedIds(next);
+        },
+        [setSelectedIds],
+    );
+
+    // ── 辅助：根据选择键从当前可见 data 中解析出选中项列表 ──
     const resolveSelectedItems = useCallback(
-        (ids: Set<string>): IMusic.IMusicItemBase[] => dataRef.current.filter((d) => ids.has(d.id)),
+        (ids: Set<string>): IMusic.IMusicItemBase[] =>
+            resolveSelectedVisibleItems(dataRef.current, ids),
         [],
     );
     const resolveSelectedItemsRef = useRef(resolveSelectedItems);
     resolveSelectedItemsRef.current = resolveSelectedItems;
+
+    // ── 当前可见选中数量 / 是否已全选当前可见项 ──
+    // 非多选模式不订阅 selectedIds 变化，避免单选/右键导致可见行重建。
+    const selectionSnapshot = enableSelection ? selectedIds : EMPTY_SELECTION_KEYS;
+    const visibleSelectedCount = useMemo(
+        () => (enableSelection ? countVisibleSelectedItems(data, selectedIds) : 0),
+        [data, enableSelection, selectedIds],
+    );
+    const allVisibleSelected =
+        enableSelection && data.length > 0 && visibleSelectedCount === data.length;
+
+    // ── 工具条：全选可见 / 清除 ──
+    const handleSelectAllVisible = useCallback(() => {
+        commitSelectedIds(collectVisibleSelectionKeys(dataRef.current));
+    }, [commitSelectedIds]);
+
+    const handleClearSelection = useCallback(() => {
+        lastClickIndexRef.current = -1;
+        commitSelectedIds(new Set<string>());
+    }, [commitSelectedIds]);
+
+    // ── 行内复选框：只切换该项，不触发行点击/双击/拖拽 ──
+    const handleToggleSelection = useCallback(
+        (key: string, index: number) => {
+            lastClickIndexRef.current = index;
+            commitSelectedIds(toggleSelectionKey(selectedIdsRef.current, key));
+        },
+        [commitSelectedIds],
+    );
 
     // ── 行点击选中逻辑 ──
     const handleRowClick = useCallback(
         (item: IMusic.IMusicItemBase, index: number, e: ReactMouseEvent) => {
             let nextIds: Set<string>;
             if (enableSelection) {
-                const id = item.id;
+                const key = getSongSelectionKey(item);
                 if (e.ctrlKey || e.metaKey) {
                     // Ctrl+Click: toggle 单个
-                    nextIds = new Set(selectedIdsRef.current);
-                    if (nextIds.has(id)) {
-                        nextIds.delete(id);
-                    } else {
-                        nextIds.add(id);
-                    }
+                    nextIds = toggleSelectionKey(selectedIdsRef.current, key);
                     lastClickIndexRef.current = index;
                 } else if (e.shiftKey && lastClickIndexRef.current >= 0) {
-                    // Shift+Click: 范围选中
-                    const start = Math.min(lastClickIndexRef.current, index);
-                    const end = Math.max(lastClickIndexRef.current, index);
-                    // Ctrl+Shift: 追加到现有选区；Shift 单独: 替换
-                    nextIds =
-                        e.ctrlKey || e.metaKey
-                            ? new Set(selectedIdsRef.current)
-                            : new Set<string>();
-                    const currentData = dataRef.current;
-                    for (let i = start; i <= end; i++) {
-                        nextIds.add(currentData[i].id);
-                    }
+                    // Shift+Click: 只按当前可见列表的索引范围选中
+                    nextIds = selectRangeKeys(dataRef.current, lastClickIndexRef.current, index);
                 } else {
                     // 普通点击: 单选
-                    nextIds = new Set([id]);
+                    nextIds = new Set([key]);
                     lastClickIndexRef.current = index;
                 }
             } else {
-                nextIds = new Set([item.id]);
+                nextIds = new Set([getSongSelectionKey(item)]);
                 lastClickIndexRef.current = index;
             }
-            selectedIdsRef.current = nextIds;
-            setSelectedIds(nextIds);
+            commitSelectedIds(nextIds);
             externalOnRowClickRef.current?.(
                 { item, index, selectedItems: resolveSelectedItems(nextIds) },
                 e,
             );
         },
-        [enableSelection, setSelectedIds, resolveSelectedItems],
+        [enableSelection, commitSelectedIds, resolveSelectedItems],
     );
     handleRowClickRef.current = handleRowClick;
 
@@ -542,14 +584,15 @@ export function SongTable({
                 e.preventDefault();
             }
 
+            const key = getSongSelectionKey(item);
             let effectiveIds: Set<string>;
-            if (selectedIdsRef.current.has(item.id)) {
+            if (selectedIdsRef.current.has(key)) {
                 // 右键项已在选区内 → 保留多选
                 effectiveIds = selectedIdsRef.current;
             } else {
                 // 右键项不在选区内 → 替换选区为该项
-                effectiveIds = new Set([item.id]);
-                setSelectedIds(effectiveIds);
+                effectiveIds = new Set([key]);
+                commitSelectedIds(effectiveIds);
                 lastClickIndexRef.current = index;
             }
             externalOnRowContextMenuRef.current?.(
@@ -557,7 +600,7 @@ export function SongTable({
                 e,
             );
         },
-        [setSelectedIds, resolveSelectedItems],
+        [commitSelectedIds, resolveSelectedItems],
     );
     handleRowContextMenuRef.current = handleRowContextMenu;
 
@@ -568,14 +611,14 @@ export function SongTable({
         return tinykeys(containerEl, {
             '$mod+a': (e) => {
                 e.preventDefault();
-                setSelectedIds(new Set(dataRef.current.map((d) => d.id)));
+                handleSelectAllVisible();
             },
         });
-    }, [enableSelection, setSelectedIds, containerEl]);
+    }, [enableSelection, handleSelectAllVisible, containerEl]);
 
     // ── DnD ──
     const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
-    const sortableIds = useMemo(() => data.map((d) => d.id), [data]);
+    const sortableIds = useMemo(() => data.map(getSongSelectionKey), [data]);
 
     const handleDragStart = useCallback(
         (event: DragStartEvent) => {
@@ -584,10 +627,10 @@ export function SongTable({
 
             // 如果拖拽项不在选中集合中，先选中它
             if (enableSelection && !selectedIdsRef.current.has(activeId)) {
-                setSelectedIds(new Set([activeId]));
+                commitSelectedIds(new Set([activeId]));
             }
         },
-        [enableSelection, setSelectedIds],
+        [enableSelection, commitSelectedIds],
     );
 
     const handleDragEnd = useCallback((event: DragEndEvent) => {
@@ -597,16 +640,18 @@ export function SongTable({
         if (!over || active.id === over.id) return;
 
         const currentData = dataRef.current;
-        const overIndex = currentData.findIndex((d) => d.id === over.id);
+        const overKey = String(over.id);
+        const overIndex = currentData.findIndex((d) => getSongSelectionKey(d) === overKey);
         if (overIndex === -1) return;
 
         // 收集被拖拽的项索引（选中集合或仅拖拽项）
-        const draggedIds = selectedIdsRef.current.has(String(active.id))
+        const activeKey = String(active.id);
+        const draggedIds = selectedIdsRef.current.has(activeKey)
             ? selectedIdsRef.current
-            : new Set([String(active.id)]);
+            : new Set([activeKey]);
 
         const fromIndices = currentData
-            .map((d, i) => (draggedIds.has(d.id) ? i : -1))
+            .map((d, i) => (draggedIds.has(getSongSelectionKey(d)) ? i : -1))
             .filter((i) => i !== -1)
             .sort((a, b) => a - b);
 
@@ -622,7 +667,7 @@ export function SongTable({
     // 当前拖拽项信息（DragOverlay 使用）
     const activeDragItem = useMemo(() => {
         if (!activeDragId) return null;
-        return data.find((d) => d.id === activeDragId) ?? null;
+        return data.find((d) => getSongSelectionKey(d) === activeDragId) ?? null;
     }, [activeDragId, data]);
 
     // ── 加载更多 ──
@@ -635,6 +680,12 @@ export function SongTable({
     const fixedHeaderContent = useCallback(
         () => (
             <tr className="song-table__header-row">
+                {showSelectionControls && (
+                    <th
+                        key="__selection"
+                        className="song-table__header-cell song-table__header-cell--selection"
+                    />
+                )}
                 {hasStatusColumn && (
                     <th key="__status" className="song-table__header-cell">
                         {statusColumnHeader}
@@ -653,13 +704,31 @@ export function SongTable({
                 ))}
             </tr>
         ),
-        [columns, hasStatusColumn, statusColumnHeader],
+        [columns, showSelectionControls, hasStatusColumn, statusColumnHeader],
     );
 
     // ── Virtuoso: 单元格内容 ──
     const itemContent = useCallback(
         (index: number, item: IMusic.IMusicItemBase) => (
             <>
+                {showSelectionControls && (
+                    <td key="__selection" className="song-table__cell song-table__cell--selection">
+                        <div className="song-table__cell-content">
+                            <input
+                                type="checkbox"
+                                className="song-table__row-checkbox"
+                                checked={selectionSnapshot.has(getSongSelectionKey(item))}
+                                onChange={() =>
+                                    handleToggleSelection(getSongSelectionKey(item), index)
+                                }
+                                onClick={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                aria-label={item.title}
+                            />
+                        </div>
+                    </td>
+                )}
                 {statusColumnRef.current && (
                     <td key="__status" className="song-table__cell song-table__cell--status">
                         <div className="song-table__cell-content">
@@ -681,7 +750,7 @@ export function SongTable({
                 ))}
             </>
         ),
-        [columns],
+        [columns, showSelectionControls, handleToggleSelection, selectionSnapshot],
     );
 
     // ── Virtuoso: components（仅依赖稳定值，ref 读取最新状态） ──
@@ -710,7 +779,8 @@ export function SongTable({
             const isActive = showActiveIndicator
                 ? isSameMedia(item, currentMusicRef.current)
                 : false;
-            const isSelected = selectedIdsRef.current.has(item.id);
+            const itemKey = getSongSelectionKey(item);
+            const isSelected = selectedIdsRef.current.has(itemKey);
 
             const onClick = (e: ReactMouseEvent) => handleRowClickRef.current(item, index, e);
             const onDblClick = (e: ReactMouseEvent) => {
@@ -738,14 +808,14 @@ export function SongTable({
                 const dragId = activeDragIdRef.current;
                 const isDragGhost =
                     dragId != null &&
-                    dragId !== item.id &&
+                    dragId !== itemKey &&
                     selectedIdsRef.current.has(dragId) &&
                     isSelected;
 
                 return (
                     <DraggableTableRow
                         {...trProps}
-                        id={item.id}
+                        id={itemKey}
                         isActive={isActive}
                         isSelected={isSelected}
                         isDragEnabled
@@ -778,7 +848,8 @@ export function SongTable({
         return { Table, TableHead, TableRow };
     }, [colGroup, enableDragSort, rowHeight, showActiveIndicator]);
 
-    const totalColumnCount = columns.length + (statusColumn ? 1 : 0);
+    const totalColumnCount =
+        columns.length + (statusColumn ? 1 : 0) + (showSelectionControls ? 1 : 0);
 
     // ── 底部 Footer ──
     const FooterComponent = useMemo(() => {
@@ -828,6 +899,56 @@ export function SongTable({
             className={cn('song-table', className)}
             tabIndex={enableSelection ? 0 : undefined}
         >
+            {enableSelection && data.length > 0 && (
+                <div
+                    className="song-table__selection-toolbar"
+                    role="toolbar"
+                    aria-label={t('playlist.multi_select')}
+                >
+                    <div className="song-table__selection-actions">
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-pressed={showSelectionControls}
+                            onClick={() => setMultiSelectOpen((value) => !value)}
+                        >
+                            {t(
+                                showSelectionControls
+                                    ? 'playlist.collapse_multi_select'
+                                    : 'playlist.multi_select',
+                            )}
+                        </Button>
+                        {showSelectionControls && (
+                            <>
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={handleSelectAllVisible}
+                                    disabled={allVisibleSelected}
+                                >
+                                    {t('playlist.select_all_visible')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={handleClearSelection}
+                                    disabled={selectedIds.size === 0}
+                                >
+                                    {t('playlist.clear_selection')}
+                                </Button>
+                            </>
+                        )}
+                    </div>
+                    {(showSelectionControls || visibleSelectedCount > 1) && (
+                        <span className="song-table__selection-count">
+                            {t('playlist.selected_count', { count: visibleSelectedCount })}
+                        </span>
+                    )}
+                </div>
+            )}
             <TableVirtuoso
                 ref={virtuosoRef}
                 data={data}
@@ -857,7 +978,11 @@ export function SongTable({
                 <DragOverlay dropAnimation={null}>
                     {activeDragItem && (
                         <DragOverlayContent
-                            dragCount={selectedIds.has(activeDragId!) ? selectedIds.size : 1}
+                            dragCount={
+                                selectedIds.has(activeDragId!)
+                                    ? Math.max(visibleSelectedCount, 1)
+                                    : 1
+                            }
                         />
                     )}
                 </DragOverlay>

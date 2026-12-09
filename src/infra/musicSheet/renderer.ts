@@ -17,7 +17,11 @@ import type {
     ILocalSheetMeta,
     ILocalSheetDetail,
     IMusicItemSlim,
+    IAppendMusicFromSourceParams,
+    IAppendMusicFromSourceResult,
     ICreateSheetParams,
+    ICreateSheetFromSourceParams,
+    ISheetSourceBinding,
     IUpdateSheetParams,
     IStarredSheetItem,
 } from '@appTypes/infra/musicSheet';
@@ -38,6 +42,8 @@ interface IMod {
     getAllSheets(): Promise<ILocalSheetMeta[]>;
     getSheetDetail(sheetId: string): Promise<ILocalSheetDetail | null>;
     createSheet(params: ICreateSheetParams): Promise<ILocalSheetMeta>;
+    createSheetFromSource(params: ICreateSheetFromSourceParams): Promise<ILocalSheetMeta>;
+    getSheetSourceBinding(sheetId: string): Promise<ISheetSourceBinding | null>;
     deleteSheet(sheetId: string): Promise<void>;
     updateSheet(params: IUpdateSheetParams): Promise<void>;
     clearSheet(sheetId: string): Promise<void>;
@@ -45,6 +51,9 @@ interface IMod {
         sheetId: string,
         musicItems: IMusic.IMusicItem[],
     ): Promise<{ added: number; truncated: number }>;
+    appendMusicFromSource(
+        params: IAppendMusicFromSourceParams,
+    ): Promise<IAppendMusicFromSourceResult>;
     removeMusic(sheetId: string, musicBases: IMedia.IMediaBase[]): Promise<void>;
     removeFromAllSheets(musicBases: IMedia.IMediaBase[]): Promise<void>;
     updateMusicOrder(sheetId: string, orderedKeys: IMedia.IMediaBase[]): Promise<void>;
@@ -179,6 +188,36 @@ class MusicSheetRenderer {
         const sheet = await mod.createSheet({ title });
         store.set(sheetsAtom, await mod.getAllSheets());
         return sheet;
+    }
+
+    /** 从公开目录创建歌单；成功后该歌单会带本机来源绑定。 */
+    async createSheetFromSource(params: ICreateSheetFromSourceParams): Promise<ILocalSheetMeta> {
+        const sheet = await mod.createSheetFromSource(params);
+        store.set(sheetsAtom, await mod.getAllSheets());
+        return sheet;
+    }
+
+    getSheetSourceBinding(sheetId: string): Promise<ISheetSourceBinding | null> {
+        return mod.getSheetSourceBinding(sheetId);
+    }
+
+    async getSheetDetail(sheetId: string): Promise<ILocalSheetDetail | null> {
+        return mod.getSheetDetail(sheetId);
+    }
+
+    /** 只追加来源新增歌曲；数据层会再次校验绑定和容量。 */
+    async appendMusicFromSource(
+        params: IAppendMusicFromSourceParams,
+    ): Promise<IAppendMusicFromSourceResult> {
+        const result = await mod.appendMusicFromSource(params);
+        store.set(sheetsAtom, await mod.getAllSheets());
+        if (this.currentSheetId === params.sheetId) {
+            const detail = await mod.getSheetDetail(params.sheetId);
+            if (this.currentSheetId === params.sheetId && detail) {
+                store.set(musicListAtom, detail.musicList);
+            }
+        }
+        return result;
     }
 
     // NOTE: 双重拉取，见 addSheet 注释

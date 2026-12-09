@@ -16,9 +16,12 @@ import { compare } from 'compare-versions';
 import { LOCAL_PLUGIN_HASH } from '@common/constant';
 import {
     CONTEXT_BRIDGE_KEY,
+    PLUGIN_BACKUP_DIR_NAME,
     PLUGIN_DIR_NAME,
     PLUGIN_CACHE_FILE_NAME,
     PLUGIN_META_FILE_NAME,
+    PLUGIN_ROLLBACK_FILE_NAME,
+    PLUGIN_STAGING_DIR_NAME,
 } from '@infra/pluginManager/common/constant';
 import { CONTEXT_BRIDGE_KEY as META_KEY } from '@infra/mediaMeta/common/constant';
 import { CONTEXT_BRIDGE_KEY as SHEET_KEY } from '@infra/musicSheet/common/constant';
@@ -50,6 +53,21 @@ import { getLyricAdapterWeb } from './pluginManager/lyricAdapter';
 import { findMatchingMusicOnPlugin } from './pluginManager/trackMatcher';
 import localPluginDefine, { configureLocalPluginDeps } from './pluginManager/localPlugin';
 import { resolveLxSourceName } from '@infra/pluginManager/common/lxSourceNameResolver';
+import {
+    createEmptyRollbackManifest,
+    extractPluginMetaForSourceGroup,
+    isSafeRollbackFileName,
+    migratePluginMetaForSourceGroup,
+    parseRollbackManifest,
+    PLUGIN_ROLLBACK_BACKUP_EXTENSION,
+    removeRollbackEntry,
+    restorePluginMetaForSourceGroup,
+    serializeRollbackManifest,
+    withRollbackEntry,
+    type IPluginRollbackEntry,
+    type IPluginRollbackInfo,
+    type IPluginRollbackManifest,
+} from '@infra/pluginManager/common/pluginRollback';
 
 /** localStorage 首帧缓存键 */
 const PLUGIN_CACHE_STORAGE_KEY = 'anhe-player-plugin-cache';
@@ -91,12 +109,28 @@ async function fsRemove(path: string): Promise<void> {
     }
 }
 
+async function fsRemoveStrict(path: string): Promise<void> {
+    await tauriInvoke('fs_remove', { path });
+}
+
 async function fsReadDir(path: string): Promise<string[]> {
     try {
         return (await tauriInvoke<string[] | null>('fs_read_dir', { path })) ?? [];
     } catch {
         return [];
     }
+}
+
+async function fsIsFile(path: string): Promise<boolean> {
+    try {
+        return await tauriInvoke<boolean>('fs_is_file', { path });
+    } catch {
+        return false;
+    }
+}
+
+async function fsRename(src: string, dest: string): Promise<void> {
+    await tauriInvoke('fs_rename', { src, dest });
 }
 
 async function fsMkdir(path: string): Promise<void> {
@@ -182,6 +216,9 @@ class TauriPluginManagerService {
     private changeListeners = new Set<(plugins: IPlugin.IPluginDelegate[]) => void>();
     private updateAlertListeners = new Set<UpdateAlertListener>();
 
+    /** 串行化所有会改写插件文件、meta、回退清单或激活音源的路径。 */
+    private mutationQueue: Promise<void> = Promise.resolve();
+
     /** 插件目录路径 */
     private pluginBasePath = '';
 
@@ -191,6 +228,18 @@ class TauriPluginManagerService {
     /** meta 文件路径 */
     private metaPath = '';
 
+    /** 上一版脚本备份目录 */
+    private backupBasePath = '';
+
+    /** 更新候选暂存目录 */
+    private stagingBasePath = '';
+
+    /** 单代回退清单路径 */
+    private rollbackManifestPath = '';
+
+    /** 单代回退清单（当前源文件哈希 → 上一版） */
+    private rollbackManifest: IPluginRollbackManifest = createEmptyRollbackManifest();
+
     /** 异步初始化完成的 Promise */
     private pluginsReadyPromise: Promise<void>;
 
@@ -198,6 +247,19 @@ class TauriPluginManagerService {
         this.pluginsReadyPromise = this.initialize().catch((err) => {
             console.error('[PluginManager] Initialization failed:', err);
         });
+    }
+
+    /**
+     * 所有插件变更串行执行。
+     * 队列本身吞掉失败，保证一次失败不会卡死后续卸载/设置/更新。
+     */
+    private runMutation<T>(task: () => Promise<T>): Promise<T> {
+        const run = this.mutationQueue.then(task, task);
+        this.mutationQueue = run.then<void, void>(
+            () => undefined,
+            () => undefined,
+        );
+        return run;
     }
 
     // ─── 初始化 ───
@@ -222,12 +284,19 @@ class TauriPluginManagerService {
         }
 
         this.pluginBasePath = joinPath(userData, PLUGIN_DIR_NAME);
+        this.backupBasePath = joinPath(this.pluginBasePath, PLUGIN_BACKUP_DIR_NAME);
+        this.stagingBasePath = joinPath(this.pluginBasePath, PLUGIN_STAGING_DIR_NAME);
+        this.rollbackManifestPath = joinPath(this.backupBasePath, PLUGIN_ROLLBACK_FILE_NAME);
         this.cachePath = joinPath(userData, PLUGIN_CACHE_FILE_NAME);
         this.metaPath = joinPath(userData, PLUGIN_META_FILE_NAME);
 
         await fsMkdir(this.pluginBasePath);
+        await fsMkdir(this.backupBasePath);
+        await fsMkdir(this.stagingBasePath);
 
         await this.loadMeta();
+        await this.loadRollbackManifest();
+        await this.cleanupStagingFiles();
 
         // 注册内建「本地」插件，并注入封面自动匹配依赖
         configureLocalPluginDeps({
@@ -255,7 +324,7 @@ class TauriPluginManagerService {
         await this.loadAllPlugins();
 
         // 为没有 order 的插件分配默认值，避免更新后 hash 变化导致顺序乱掉
-        this.assignDefaultOrder();
+        await this.assignDefaultOrder();
 
         try {
             const savedActiveHash = await this.getConfigByKey('plugin.activeSourceHash');
@@ -335,8 +404,10 @@ class TauriPluginManagerService {
     /** 从磁盘加载全部插件 */
     private async loadAllPlugins(): Promise<void> {
         try {
-            const files = (await fsReadDir(this.pluginBasePath)).filter((f) =>
-                f.toLowerCase().endsWith('.js'),
+            // 只扫描插件根目录下的普通 .js 文件；备份/暂存都放在隐藏子目录，
+            // 且备份文件使用 .lxbackup 扩展名，不能被启动扫描当成音源执行。
+            const files = (await fsReadDir(this.pluginBasePath)).filter(
+                (f) => !f.startsWith('.') && f.toLowerCase().endsWith('.js'),
             );
             const loadedHashes = new Set<string>(this.plugins.keys()); // 包含已注册的内建插件
 
@@ -503,6 +574,12 @@ class TauriPluginManagerService {
 
     /** 安装洛雪插件：支持 URL（http/https）或本地 .js 文件 */
     public async installPlugin(urlOrPath: string): Promise<{ success: boolean; message?: string }> {
+        return this.runMutation(() => this.installPluginInternal(urlOrPath));
+    }
+
+    private async installPluginInternal(
+        urlOrPath: string,
+    ): Promise<{ success: boolean; message?: string }> {
         await this.pluginsReadyPromise;
 
         if (!urlOrPath) {
@@ -533,6 +610,12 @@ class TauriPluginManagerService {
 
     /** 直接以代码内容安装（WebView2 拖拽无真实路径时的入口） */
     public async installPluginFromCode(
+        code: string,
+    ): Promise<{ success: boolean; message?: string }> {
+        return this.runMutation(() => this.installPluginFromCodeInternal(code));
+    }
+
+    private async installPluginFromCodeInternal(
         code: string,
     ): Promise<{ success: boolean; message?: string }> {
         await this.pluginsReadyPromise;
@@ -601,6 +684,7 @@ class TauriPluginManagerService {
 
             // 先摘除旧实例并终止 Worker，再异步删文件；同名替换之间不留并发注册的间隙。
             for (const group of this.groupPluginsBySource(sameNamedEntries)) {
+                await this.removeRollbackForSourceHash(group[0].sourceHash);
                 void this.removePluginFile(group[0]);
                 for (const loaded of group) {
                     this.plugins.delete(loaded.hash);
@@ -633,6 +717,12 @@ class TauriPluginManagerService {
     public async uninstallPlugin(
         hashOrSourceHash: string,
     ): Promise<{ success: boolean; message?: string }> {
+        return this.runMutation(() => this.uninstallPluginInternal(hashOrSourceHash));
+    }
+
+    private async uninstallPluginInternal(
+        hashOrSourceHash: string,
+    ): Promise<{ success: boolean; message?: string }> {
         await this.pluginsReadyPromise;
 
         let loaded = this.plugins.get(hashOrSourceHash);
@@ -650,17 +740,28 @@ class TauriPluginManagerService {
             return { success: false, message: 'Cannot uninstall builtin plugin' };
         }
 
-        // 删除文件 + 终止 Worker
-        await this.removePluginFile(loaded);
+        // 先把文件移出扫描目录；移动/删除都失败时保持当前插件不变。
+        try {
+            await this.retirePluginFile(loaded.filePath);
+        } catch (err) {
+            console.error('[PluginManager] Failed to remove plugin file:', err);
+            return { success: false, message: 'Failed to remove plugin file' };
+        }
+        this.terminateSourceGroupHosts(sourceGroup);
+        await this.removeRollbackForSourceHash(loaded.sourceHash);
 
+        const nextMeta = { ...this.pluginMeta };
         for (const item of sourceGroup) {
             // 清除 meta
-            delete this.pluginMeta[item.hash];
+            delete nextMeta[item.hash];
 
             // 移除记录
             this.plugins.delete(item.hash);
         }
-        await this.saveMeta();
+        this.pluginMeta = nextMeta;
+        await this.writeMetaOrThrow(nextMeta).catch((err) => {
+            console.error('[PluginManager] Failed to save plugin meta:', err);
+        });
 
         // 如果卸载的是当前激活音源，自动切换到下一个可用音源
         if ((globalThis as any).__anheActiveSourceHash === loaded.sourceHash) {
@@ -682,6 +783,12 @@ class TauriPluginManagerService {
 
     /** 更新单个插件：先下载验证新版本，成功后再替换旧版本 */
     public async updatePlugin(hash: string): Promise<{ success: boolean; message?: string }> {
+        return this.runMutation(() => this.updatePluginInternal(hash));
+    }
+
+    private async updatePluginInternal(
+        hash: string,
+    ): Promise<{ success: boolean; message?: string }> {
         await this.pluginsReadyPromise;
 
         const loaded = this.plugins.get(hash);
@@ -696,9 +803,13 @@ class TauriPluginManagerService {
         }
 
         let candidateHost: LxPluginHost | null = null;
-        let candidatePath: string | undefined;
+        let candidateStagingPath: string | undefined;
+        let candidateFinalPath: string | undefined;
+        let newBackupPath: string | undefined;
+        let committed = false;
+
         try {
-            // 先下载并验证新版本
+            // 先下载并在隔离沙箱验证新版本
             const newCode = await this.downloadText(this.addRandomHash(srcUrl));
             const newSourceHash = await computeHash(newCode);
 
@@ -706,9 +817,9 @@ class TauriPluginManagerService {
                 return { success: false, message: 'No update available' };
             }
 
-            const fileName = `${nanoid()}.js`;
-            const filePath = joinPath(this.pluginBasePath, fileName);
-            const testPlugins = await this.parsePluginCode(newCode, newSourceHash, filePath);
+            const finalPath = joinPath(this.pluginBasePath, `${nanoid()}.js`);
+            candidateFinalPath = finalPath;
+            const testPlugins = await this.parsePluginCode(newCode, newSourceHash, finalPath);
             if (!testPlugins.length) {
                 return { success: false, message: 'Failed to parse new plugin version' };
             }
@@ -735,9 +846,6 @@ class TauriPluginManagerService {
                 }
             }
 
-            // 新版本验证通过，写入文件
-            candidatePath = filePath;
-            await fsWriteText(filePath, newCode);
             if (
                 this.plugins.get(hash) !== loaded ||
                 this.getPluginsBySourceHash(newSourceHash).length
@@ -745,39 +853,214 @@ class TauriPluginManagerService {
                 return { success: false, message: 'Plugin changed while updating' };
             }
 
-            // 删除旧插件文件（不清除存储和 meta）
-            void this.removePluginFile(sourceGroup[0]);
-            for (const current of sourceGroup) {
-                this.plugins.delete(current.hash);
-            }
+            // 候选先落盘到隐藏暂存目录，避免更新中断时被启动扫描当成已安装音源。
+            await fsMkdir(this.stagingBasePath);
+            const stagingPath = joinPath(this.stagingBasePath, `${nanoid()}.js`);
+            candidateStagingPath = stagingPath;
+            await fsWriteText(stagingPath, newCode);
 
-            // 迁移 meta 到新 hash，保留排序与用户变量
-            for (const next of testPlugins) {
-                const previous = sourceGroup.find(
-                    (current) => current.delegate.platform === next.delegate.platform,
-                );
-                if (previous?.hash && this.pluginMeta[previous.hash]) {
-                    this.pluginMeta[next.hash] = this.pluginMeta[previous.hash];
-                    delete this.pluginMeta[previous.hash];
-                }
-                this.plugins.set(next.hash, next);
-            }
+            // 在切换前保存当前可用版本及其完整 meta，失败时仍可恢复。
+            const snapshot = await this.createRollbackSnapshot(sourceGroup, loaded.sourceHash);
+            newBackupPath = snapshot.backupPath;
+            const replacedRollbackEntry = this.rollbackManifest.entries[loaded.sourceHash];
+            const nextManifest = withRollbackEntry(
+                this.rollbackManifest,
+                newSourceHash,
+                snapshot.entry,
+            );
+
+            const nextMeta = migratePluginMetaForSourceGroup(
+                this.pluginMeta,
+                sourceGroup.map((item) => ({
+                    hash: item.hash,
+                    platform: item.delegate.platform,
+                })),
+                testPlugins.map((item) => ({
+                    hash: item.hash,
+                    platform: item.delegate.platform,
+                })),
+            );
+
+            await this.commitSourceGroupReplacement({
+                currentGroup: sourceGroup,
+                nextGroup: testPlugins,
+                nextSourceHash: newSourceHash,
+                nextMeta,
+                nextManifest,
+                candidateStagingPath: stagingPath,
+                candidateFinalPath: finalPath,
+                wasActive: (globalThis as any).__anheActiveSourceHash === loaded.sourceHash,
+                replacedRollbackEntry,
+            });
+
+            committed = true;
             candidateHost = null;
-            candidatePath = undefined;
-            if ((globalThis as any).__anheActiveSourceHash === loaded.sourceHash) {
-                (globalThis as any).__anheActiveSourceHash = newSourceHash;
-                await this.setConfigByKey('plugin.activeSourceHash', newSourceHash);
-            }
-            await this.saveMeta();
-
-            this.onPluginListChanged();
+            candidateStagingPath = undefined;
             return { success: true };
         } catch (err: any) {
             console.error('[PluginManager] Update failed:', err);
             return { success: false, message: err?.message ?? 'Unknown error' };
         } finally {
             candidateHost?.terminate();
-            if (candidatePath) await fsRemove(candidatePath);
+            if (candidateStagingPath) await fsRemove(candidateStagingPath);
+            if (!committed && candidateFinalPath) {
+                await this.retirePluginFile(candidateFinalPath).catch(() => {});
+            }
+            if (!committed && newBackupPath) await fsRemove(newBackupPath);
+        }
+    }
+
+    /** 查询当前音源是否保留了一代可回退版本。 */
+    public async getPluginRollbackInfo(sourceHash: string): Promise<IPluginRollbackInfo> {
+        await this.pluginsReadyPromise;
+
+        const loaded = this.plugins.get(sourceHash) ?? this.getPluginsBySourceHash(sourceHash)[0];
+        if (!loaded || this.isBuiltinPlugin(loaded)) {
+            return { available: false };
+        }
+
+        const entry = this.rollbackManifest.entries[loaded.sourceHash];
+        if (!entry || !isSafeRollbackFileName(entry.backupFileName)) {
+            return { available: false };
+        }
+
+        const backupPath = joinPath(this.backupBasePath, entry.backupFileName);
+        if (!(await fsIsFile(backupPath))) {
+            return { available: false };
+        }
+
+        return {
+            available: true,
+            sourceHash: entry.previousSourceHash,
+            version: entry.previousVersion,
+        };
+    }
+
+    /** 回退到本地保存的上一版；不发起任何网络下载。 */
+    public async rollbackPlugin(
+        sourceHash: string,
+    ): Promise<{ success: boolean; message?: string; version?: string }> {
+        return this.runMutation(() => this.rollbackPluginInternal(sourceHash));
+    }
+
+    private async rollbackPluginInternal(
+        sourceHash: string,
+    ): Promise<{ success: boolean; message?: string; version?: string }> {
+        await this.pluginsReadyPromise;
+
+        const loaded = this.plugins.get(sourceHash) ?? this.getPluginsBySourceHash(sourceHash)[0];
+        if (!loaded) {
+            return { success: false, message: 'Plugin not found' };
+        }
+
+        const currentGroup = this.getPluginsBySourceHash(loaded.sourceHash);
+        if (currentGroup.some((item) => this.isBuiltinPlugin(item))) {
+            return { success: false, message: 'Cannot rollback builtin plugin' };
+        }
+
+        const entry = this.rollbackManifest.entries[loaded.sourceHash];
+        if (!entry) {
+            return { success: false, message: 'No previous version available' };
+        }
+        if (!isSafeRollbackFileName(entry.backupFileName)) {
+            return { success: false, message: 'Invalid rollback backup' };
+        }
+
+        let candidateHost: LxPluginHost | null = null;
+        let candidateStagingPath: string | undefined;
+        let candidateFinalPath: string | undefined;
+        let newBackupPath: string | undefined;
+        let committed = false;
+
+        try {
+            const backupPath = joinPath(this.backupBasePath, entry.backupFileName);
+            const backupCode = await fsReadText(backupPath);
+            if (backupCode === null) {
+                return { success: false, message: 'Rollback backup is missing' };
+            }
+
+            const restoredSourceHash = await computeHash(backupCode);
+            if (restoredSourceHash !== entry.previousSourceHash) {
+                return { success: false, message: 'Rollback backup checksum mismatch' };
+            }
+            if (this.getPluginsBySourceHash(restoredSourceHash).length > 0) {
+                return { success: false, message: 'Previous version is already installed' };
+            }
+
+            // 备份脚本也必须在隔离沙箱中重新验证，损坏的备份不能替换当前版本。
+            const finalPath = joinPath(this.pluginBasePath, `${nanoid()}.js`);
+            candidateFinalPath = finalPath;
+            const restoredPlugins = await this.parsePluginCode(
+                backupCode,
+                restoredSourceHash,
+                finalPath,
+            );
+            if (!restoredPlugins.length) {
+                return { success: false, message: 'Failed to parse rollback backup' };
+            }
+            candidateHost = restoredPlugins[0].host;
+
+            await fsMkdir(this.stagingBasePath);
+            const stagingPath = joinPath(this.stagingBasePath, `${nanoid()}.js`);
+            candidateStagingPath = stagingPath;
+            await fsWriteText(stagingPath, backupCode);
+
+            // 回退同样保留一代：当前版本成为新的上一版，可再次切回。
+            const snapshot = await this.createRollbackSnapshot(currentGroup, loaded.sourceHash);
+            newBackupPath = snapshot.backupPath;
+            const replacedRollbackEntry = this.rollbackManifest.entries[loaded.sourceHash];
+            const nextManifest = withRollbackEntry(
+                this.rollbackManifest,
+                restoredSourceHash,
+                snapshot.entry,
+            );
+
+            const wasActive = (globalThis as any).__anheActiveSourceHash === loaded.sourceHash;
+            const nextMeta = restorePluginMetaForSourceGroup(
+                this.pluginMeta,
+                currentGroup.map((item) => ({
+                    hash: item.hash,
+                    platform: item.delegate.platform,
+                })),
+                restoredPlugins.map((item) => ({
+                    hash: item.hash,
+                    platform: item.delegate.platform,
+                })),
+                entry.previousMeta,
+                { forceEnabled: wasActive },
+            );
+
+            await this.commitSourceGroupReplacement({
+                currentGroup,
+                nextGroup: restoredPlugins,
+                nextSourceHash: restoredSourceHash,
+                nextMeta,
+                nextManifest,
+                candidateStagingPath: stagingPath,
+                candidateFinalPath: finalPath,
+                wasActive,
+                replacedRollbackEntry,
+            });
+
+            committed = true;
+            candidateHost = null;
+            candidateStagingPath = undefined;
+            return {
+                success: true,
+                version:
+                    restoredPlugins.find((item) => item.delegate.version)?.delegate.version ??
+                    entry.previousVersion,
+            };
+        } catch (err: any) {
+            console.error('[PluginManager] Rollback failed:', err);
+            return { success: false, message: err?.message ?? 'Unknown error' };
+        } finally {
+            candidateHost?.terminate();
+            if (candidateStagingPath) await fsRemove(candidateStagingPath);
+            if (!committed && candidateFinalPath) {
+                await this.retirePluginFile(candidateFinalPath).catch(() => {});
+            }
+            if (!committed && newBackupPath) await fsRemove(newBackupPath);
         }
     }
 
@@ -1086,26 +1369,45 @@ class TauriPluginManagerService {
 
     /** 设置插件 meta */
     public async setPluginMeta(hash: string, meta: Partial<IPlugin.IPluginMeta>): Promise<void> {
+        return this.runMutation(() => this.setPluginMetaInternal(hash, meta));
+    }
+
+    private async setPluginMetaInternal(
+        hash: string,
+        meta: Partial<IPlugin.IPluginMeta>,
+    ): Promise<void> {
         await this.pluginsReadyPromise;
-        this.pluginMeta[hash] = {
-            ...this.pluginMeta[hash],
-            ...meta,
+        const nextMeta = {
+            ...this.pluginMeta,
+            [hash]: {
+                ...this.pluginMeta[hash],
+                ...meta,
+            },
         };
-        await this.saveMeta();
+        await this.writeMetaOrThrow(nextMeta);
+        this.pluginMeta = nextMeta;
     }
 
     /** 批量设置插件 meta（单次落盘） */
     public async batchSetPluginMeta(
         updates: Array<{ hash: string; meta: Partial<IPlugin.IPluginMeta> }>,
     ): Promise<void> {
+        return this.runMutation(() => this.batchSetPluginMetaInternal(updates));
+    }
+
+    private async batchSetPluginMetaInternal(
+        updates: Array<{ hash: string; meta: Partial<IPlugin.IPluginMeta> }>,
+    ): Promise<void> {
         await this.pluginsReadyPromise;
+        const nextMeta = { ...this.pluginMeta };
         for (const { hash, meta } of updates) {
-            this.pluginMeta[hash] = {
-                ...this.pluginMeta[hash],
+            nextMeta[hash] = {
+                ...nextMeta[hash],
                 ...meta,
             };
         }
-        await this.saveMeta();
+        await this.writeMetaOrThrow(nextMeta);
+        this.pluginMeta = nextMeta;
     }
 
     /** 加载 meta */
@@ -1119,17 +1421,46 @@ class TauriPluginManagerService {
         }
     }
 
+    /** 加载单代回退清单；损坏的清单按空处理，不影响正常音源加载。 */
+    private async loadRollbackManifest(): Promise<void> {
+        try {
+            const raw = await fsReadText(this.rollbackManifestPath);
+            this.rollbackManifest = parseRollbackManifest(raw);
+        } catch (err) {
+            console.error('[PluginManager] Failed to load rollback manifest:', err);
+            this.rollbackManifest = createEmptyRollbackManifest();
+        }
+    }
+
+    /** 初始化时清掉上次异常退出留下的候选文件，避免它们占空间或被误加载。 */
+    private async cleanupStagingFiles(): Promise<void> {
+        const files = await fsReadDir(this.stagingBasePath);
+        for (const file of files) {
+            if (file.startsWith('.') || !file.toLowerCase().endsWith('.js')) continue;
+            await fsRemove(joinPath(this.stagingBasePath, file));
+        }
+    }
+
+    /** 回退清单与插件 meta 都走 fs_write_file 的原子写；失败必须让调用方终止切换。 */
+    private async saveRollbackManifestOrThrow(manifest: IPluginRollbackManifest): Promise<void> {
+        await fsWriteText(this.rollbackManifestPath, serializeRollbackManifest(manifest));
+    }
+
+    private async writeMetaOrThrow(meta: IPluginMetaAll): Promise<void> {
+        await fsWriteText(this.metaPath, JSON.stringify(meta));
+    }
+
     /** 保存 meta */
     private async saveMeta(): Promise<void> {
         try {
-            await fsWriteText(this.metaPath, JSON.stringify(this.pluginMeta));
+            await this.writeMetaOrThrow(this.pluginMeta);
         } catch (err) {
             console.error('[PluginManager] Failed to save plugin meta:', err);
         }
     }
 
     /** 为没有 order 的插件分配默认值（按加载顺序递增） */
-    private assignDefaultOrder(): void {
+    private async assignDefaultOrder(): Promise<void> {
         let maxOrder = -1;
         for (const meta of Object.values(this.pluginMeta)) {
             if (meta?.order !== undefined && meta.order > maxOrder) {
@@ -1150,7 +1481,7 @@ class TauriPluginManagerService {
         }
 
         if (needSave) {
-            void this.saveMeta();
+            await this.saveMeta();
         }
     }
 
@@ -1199,13 +1530,252 @@ class TauriPluginManagerService {
 
     // ─── 内部工具 ───
 
-    /** 删除插件文件 + 终止该源文件的 Worker 宿主 */
-    private async removePluginFile(loaded: ILoadedPlugin): Promise<void> {
+    /** 只回滚仍属于本次操作的引用，避免覆盖其他已成功变更。 */
+    private restorePluginStateIfOwned(
+        expected: {
+            plugins?: Map<string, ILoadedPlugin>;
+            meta?: IPluginMetaAll;
+            manifest?: IPluginRollbackManifest;
+        },
+        previous: {
+            plugins: Map<string, ILoadedPlugin>;
+            meta: IPluginMetaAll;
+            manifest: IPluginRollbackManifest;
+        },
+    ): void {
+        if (expected.plugins && this.plugins === expected.plugins) {
+            this.plugins = previous.plugins;
+        }
+        if (expected.meta && this.pluginMeta === expected.meta) {
+            this.pluginMeta = previous.meta;
+        }
+        if (expected.manifest && this.rollbackManifest === expected.manifest) {
+            this.rollbackManifest = previous.manifest;
+        }
+    }
+
+    /** 用新源文件实例替换当前源文件实例，生成新的 Map，避免原地改共享引用。 */
+    private buildReplacedPluginMap(
+        currentGroup: ILoadedPlugin[],
+        nextGroup: ILoadedPlugin[],
+    ): Map<string, ILoadedPlugin> {
+        const nextPlugins = new Map(this.plugins);
+        for (const current of currentGroup) {
+            nextPlugins.delete(current.hash);
+        }
+        for (const next of nextGroup) {
+            nextPlugins.set(next.hash, next);
+        }
+        return nextPlugins;
+    }
+
+    /**
+     * 把旧插件文件移出扫描根目录。
+     * 优先 rename 到隐藏暂存目录，rename 失败再严格删除；两者都失败才抛错。
+     */
+    private async retirePluginFile(filePath: string): Promise<void> {
+        if (!filePath) return;
+
+        await fsMkdir(this.stagingBasePath);
+        const retiredPath = joinPath(this.stagingBasePath, `${nanoid()}.retired.js`);
+        try {
+            await fsRename(filePath, retiredPath);
+        } catch {
+            await fsRemoveStrict(filePath);
+            return;
+        }
+
+        // 已经离开扫描根目录；删除失败时留给下次启动的 staging 清理。
+        await fsRemove(retiredPath);
+    }
+
+    /**
+     * 提交一次源文件替换。
+     *
+     * 候选文件、回退清单、最终 meta 都持久化后才切换内存引用；激活音源配置
+     * 写入失败或旧文件无法移出扫描目录时，只回滚本次替换并恢复旧文件/旧配置。
+     */
+    private async commitSourceGroupReplacement(params: {
+        currentGroup: ILoadedPlugin[];
+        nextGroup: ILoadedPlugin[];
+        nextSourceHash: string;
+        nextMeta: IPluginMetaAll;
+        nextManifest: IPluginRollbackManifest;
+        candidateStagingPath: string;
+        candidateFinalPath: string;
+        wasActive: boolean;
+        replacedRollbackEntry?: IPluginRollbackEntry;
+    }): Promise<void> {
+        const previousPlugins = this.plugins;
+        const previousMeta = this.pluginMeta;
+        const previousManifest = this.rollbackManifest;
+        const previousActive = (globalThis as any).__anheActiveSourceHash ?? '';
+        const nextPlugins = this.buildReplacedPluginMap(params.currentGroup, params.nextGroup);
+        const mergedMeta = { ...previousMeta, ...params.nextMeta };
+        let mergedMetaWritten = false;
+        let manifestWritten = false;
+        let finalMetaWritten = false;
+        let configWritten = false;
+        let renamed = false;
+        let committed = false;
+
+        try {
+            await this.writeMetaOrThrow(mergedMeta);
+            mergedMetaWritten = true;
+            await this.saveRollbackManifestOrThrow(params.nextManifest);
+            manifestWritten = true;
+            await fsRename(params.candidateStagingPath, params.candidateFinalPath);
+            renamed = true;
+
+            this.plugins = nextPlugins;
+            this.pluginMeta = params.nextMeta;
+            this.rollbackManifest = params.nextManifest;
+
+            await this.writeMetaOrThrow(params.nextMeta);
+            finalMetaWritten = true;
+
+            if (params.wasActive) {
+                await this.setConfigByKeyOrThrow('plugin.activeSourceHash', params.nextSourceHash);
+                configWritten = true;
+                (globalThis as any).__anheActiveSourceHash = params.nextSourceHash;
+            }
+
+            // 旧文件必须先离开扫描根目录，之后才允许删除旧的 Worker 与备份记录。
+            await this.retirePluginFile(params.currentGroup[0].filePath);
+            committed = true;
+
+            try {
+                this.terminateSourceGroupHosts(params.currentGroup);
+                await this.removeRollbackBackup(params.replacedRollbackEntry);
+                this.onPluginListChanged();
+            } catch (err) {
+                console.error('[PluginManager] Post-commit cleanup failed:', err);
+            }
+        } catch (err) {
+            if (!committed) {
+                this.restorePluginStateIfOwned(
+                    {
+                        plugins: nextPlugins,
+                        meta: params.nextMeta,
+                        manifest: params.nextManifest,
+                    },
+                    {
+                        plugins: previousPlugins,
+                        meta: previousMeta,
+                        manifest: previousManifest,
+                    },
+                );
+
+                if (configWritten) {
+                    try {
+                        await this.setConfigByKeyOrThrow('plugin.activeSourceHash', previousActive);
+                    } catch (configErr) {
+                        console.error(
+                            '[PluginManager] Failed to restore active source:',
+                            configErr,
+                        );
+                    }
+                    (globalThis as any).__anheActiveSourceHash = previousActive;
+                }
+
+                if (finalMetaWritten || mergedMetaWritten) {
+                    await this.writeMetaOrThrow(previousMeta).catch(() => {});
+                }
+                if (manifestWritten) {
+                    await this.saveRollbackManifestOrThrow(previousManifest).catch(() => {});
+                }
+                if (renamed) {
+                    await this.retirePluginFile(params.candidateFinalPath).catch((cleanupErr) => {
+                        console.error(
+                            '[PluginManager] Failed to retire failed candidate:',
+                            cleanupErr,
+                        );
+                    });
+                }
+            }
+            throw err;
+        }
+    }
+
+    /** 终止同一源文件生成的所有 Worker，不动文件。 */
+    private terminateSourceGroupHosts(group: ILoadedPlugin[]): void {
         const hosts = new Set<LxPluginHost>();
-        for (const item of this.getPluginsBySourceHash(loaded.sourceHash)) {
+        for (const item of group) {
             if (item.host) hosts.add(item.host);
         }
         hosts.forEach((host) => host.terminate());
+    }
+
+    /**
+     * 把当前源文件与 meta 保存为上一版。
+     * 备份文件使用 .lxbackup 扩展名并放在隐藏目录，启动扫描不会执行它。
+     */
+    private async createRollbackSnapshot(
+        sourceGroup: ILoadedPlugin[],
+        sourceHash: string,
+    ): Promise<{ entry: IPluginRollbackEntry; backupPath: string }> {
+        const sourcePath = sourceGroup.find((item) => item.filePath)?.filePath;
+        if (!sourcePath) {
+            throw new Error('Current plugin file is missing');
+        }
+
+        const code = await fsReadText(sourcePath);
+        if (code === null) {
+            throw new Error('Unable to read current plugin file');
+        }
+        const actualHash = await computeHash(code);
+        if (actualHash !== sourceHash) {
+            throw new Error('Current plugin file changed before rollback snapshot');
+        }
+
+        const backupFileName = `${sourceHash.slice(0, 16)}-${nanoid()}${PLUGIN_ROLLBACK_BACKUP_EXTENSION}`;
+        const backupPath = joinPath(this.backupBasePath, backupFileName);
+        await fsMkdir(this.backupBasePath);
+        await fsWriteText(backupPath, code);
+
+        const first = sourceGroup[0];
+        return {
+            backupPath,
+            entry: {
+                previousSourceHash: sourceHash,
+                previousSourceName: first.delegate.sourceName || '自定义音源',
+                previousVersion: first.delegate.version,
+                backupFileName,
+                previousMeta: extractPluginMetaForSourceGroup(
+                    this.pluginMeta,
+                    sourceGroup.map((item) => ({
+                        hash: item.hash,
+                        platform: item.delegate.platform,
+                    })),
+                ),
+                createdAt: Date.now(),
+            },
+        };
+    }
+
+    /** 删除指定当前版本对应的上一版备份与清单记录。 */
+    private async removeRollbackForSourceHash(sourceHash: string): Promise<void> {
+        const { manifest, entry } = removeRollbackEntry(this.rollbackManifest, sourceHash);
+        if (!entry) return;
+
+        this.rollbackManifest = manifest;
+        try {
+            await this.saveRollbackManifestOrThrow(manifest);
+        } catch (err) {
+            console.error('[PluginManager] Failed to save rollback manifest:', err);
+        }
+        await this.removeRollbackBackup(entry);
+    }
+
+    /** 删除回退备份文件；文件名必须通过白名单校验，避免路径穿越。 */
+    private async removeRollbackBackup(entry: IPluginRollbackEntry | undefined): Promise<void> {
+        if (!entry || !isSafeRollbackFileName(entry.backupFileName)) return;
+        await fsRemove(joinPath(this.backupBasePath, entry.backupFileName));
+    }
+
+    /** 删除插件文件 + 终止该源文件的 Worker 宿主 */
+    private async removePluginFile(loaded: ILoadedPlugin): Promise<void> {
+        this.terminateSourceGroupHosts(this.getPluginsBySourceHash(loaded.sourceHash));
 
         if (loaded.filePath) {
             try {
@@ -1261,19 +1831,37 @@ class TauriPluginManagerService {
     }
 
     /** 写入应用配置项 */
+    private async setConfigByKeyOrThrow(key: string, value: any): Promise<void> {
+        await tauriInvoke('app_config_set', {
+            config: {
+                [key]: value,
+            },
+        });
+    }
+
+    /** 写入应用配置项（非关键路径失败只记录日志） */
     private async setConfigByKey(key: string, value: any): Promise<void> {
         try {
-            const mod = (window as any)[APP_CONFIG_KEY];
-            await mod?.setConfigByKey?.(key, value);
-        } catch {
-            /* 忽略写入异常 */
+            await this.setConfigByKeyOrThrow(key, value);
+        } catch (err) {
+            console.error('[PluginManager] Failed to save app config:', err);
         }
     }
 
     /** 设置当前激活的音源源文件哈希 */
     public async setActiveSourceHash(sourceHash: string): Promise<void> {
+        return this.runMutation(() => this.setActiveSourceHashInternal(sourceHash));
+    }
+
+    private async setActiveSourceHashInternal(sourceHash: string): Promise<void> {
+        const previous = (globalThis as any).__anheActiveSourceHash ?? '';
         (globalThis as any).__anheActiveSourceHash = sourceHash;
-        await this.setConfigByKey('plugin.activeSourceHash', sourceHash);
+        try {
+            await this.setConfigByKeyOrThrow('plugin.activeSourceHash', sourceHash);
+        } catch (err) {
+            (globalThis as any).__anheActiveSourceHash = previous;
+            throw err;
+        }
         this.onPluginListChanged();
     }
 
@@ -1298,6 +1886,8 @@ export function registerTauriPluginManagerBridge(): void {
         installPluginFromCode: (code: string) => service.installPluginFromCode(code),
         uninstallPlugin: (hash: string) => service.uninstallPlugin(hash),
         updatePlugin: (hash: string) => service.updatePlugin(hash),
+        getPluginRollbackInfo: (sourceHash: string) => service.getPluginRollbackInfo(sourceHash),
+        rollbackPlugin: (sourceHash: string) => service.rollbackPlugin(sourceHash),
         updateAllPlugins: () => service.updateAllPlugins(),
         getAllPlugins: () => service.getAllPlugins(),
         setActiveSourceHash: (sourceHash: string) => service.setActiveSourceHash(sourceHash),

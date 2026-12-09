@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "anhe-player"
-version = "1.0.75"
+version = "1.0.76"
 dependencies = [
  "dirs 5.0.1",
  "encoding_rs",
@@ -71,6 +71,8 @@ dependencies = [
  "tiny_http",
  "tokio",
  "webkit2gtk",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

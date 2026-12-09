@@ -11,6 +11,8 @@ import ExampleModal from './ExampleModal';
 import ConfirmModal from './ConfirmModal';
 import PluginInstallModal from './PluginModal/PluginInstallModal';
 import PluginImportModal from './PluginModal/PluginImportModal';
+import NeteaseSheetImportModal from './NeteaseSheetImportModal';
+import NeteaseSheetUpdateModal from './NeteaseSheetUpdateModal';
 import PluginUserVariableModal from './PluginModal/PluginUserVariableModal';
 import PluginDescriptionModal from './PluginModal/PluginDescriptionModal';
 import PluginSourceRedirectModal from './PluginModal/PluginSourceRedirectModal';
@@ -30,6 +32,8 @@ export const modalRegistry = {
     ConfirmModal,
     PluginInstallModal,
     PluginImportModal,
+    NeteaseSheetImportModal,
+    NeteaseSheetUpdateModal,
     PluginUserVariableModal,
     PluginDescriptionModal,
     PluginSourceRedirectModal,

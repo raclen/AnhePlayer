@@ -22,6 +22,7 @@ import { tauriInvoke } from '@infra/tauriBridge/ipc';
 import { CONTEXT_BRIDGE_KEY } from '../common/constant';
 import { matchesPluginPlatform } from '../common/mediaUtil';
 import { sortByPluginOrder } from '../common/sortByOrder';
+import type { IPluginRollbackInfo } from '../common/pluginRollback';
 import {
     describeLxFailure,
     withLxTimeout,
@@ -46,6 +47,10 @@ interface IMod {
     installPluginFromCode?(code: string): Promise<{ success: boolean; message?: string }>;
     uninstallPlugin(hash: string): Promise<{ success: boolean; message?: string }>;
     updatePlugin(hash: string): Promise<{ success: boolean; message?: string }>;
+    getPluginRollbackInfo(sourceHash: string): Promise<IPluginRollbackInfo>;
+    rollbackPlugin(
+        sourceHash: string,
+    ): Promise<{ success: boolean; message?: string; version?: string }>;
     updateAllPlugins(): Promise<{ updated: number; failed: number }>;
     getAllPlugins(): Promise<IPlugin.IPluginDelegate[]>;
     setActiveSourceHash?(sourceHash: string): Promise<void>;
@@ -163,6 +168,18 @@ async function uninstallPlugin(hash: string): Promise<{ success: boolean; messag
 /** 更新插件 */
 async function updatePlugin(hash: string): Promise<{ success: boolean; message?: string }> {
     return mod.updatePlugin(hash);
+}
+
+/** 查询是否存在单代上一版 */
+async function getPluginRollbackInfo(sourceHash: string): Promise<IPluginRollbackInfo> {
+    return mod.getPluginRollbackInfo(sourceHash);
+}
+
+/** 回退到本地保存的上一版 */
+async function rollbackPlugin(
+    sourceHash: string,
+): Promise<{ success: boolean; message?: string; version?: string }> {
+    return mod.rollbackPlugin(sourceHash);
 }
 
 /** 批量更新全部插件 */
@@ -678,6 +695,8 @@ const pluginManager = {
     installPluginFromCode,
     uninstallPlugin,
     updatePlugin,
+    getPluginRollbackInfo,
+    rollbackPlugin,
     updateAllPlugins,
     setActiveSourceHash,
     getActiveSourceHash,

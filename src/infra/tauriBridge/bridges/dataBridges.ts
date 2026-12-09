@@ -25,12 +25,15 @@ export function registerDataBridges(): void {
         getAllSheets: () => musicSheetStore.getAllSheets(),
         getSheetDetail: (sheetId: string) => musicSheetStore.getSheetDetail(sheetId),
         createSheet: (params: any) => musicSheetStore.createSheet(params),
+        createSheetFromSource: (params: any) => musicSheetStore.createSheetFromSource(params),
+        getSheetSourceBinding: (sheetId: string) => musicSheetStore.getSheetSourceBinding(sheetId),
         deleteSheet: (sheetId: string) => musicSheetStore.deleteSheet(sheetId),
         updateSheet: (params: any) => musicSheetStore.updateSheet(params),
         clearSheet: (sheetId: string) => musicSheetStore.clearSheet(sheetId),
 
         addMusic: (sheetId: string, musicItems: any[]) =>
             musicSheetStore.addMusic(sheetId, musicItems),
+        appendMusicFromSource: (params: any) => musicSheetStore.appendMusicFromSource(params),
         removeMusic: (sheetId: string, musicBases: any[]) =>
             musicSheetStore.removeMusic(sheetId, musicBases),
         removeFromAllSheets: (musicBases: any[]) => musicSheetStore.removeFromAllSheets(musicBases),

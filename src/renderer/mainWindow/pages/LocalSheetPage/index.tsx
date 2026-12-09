@@ -8,7 +8,7 @@ import {
 } from 'react';
 import { useParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
-import { Heart, ListMusic, FolderPlus } from 'lucide-react';
+import { Heart, ListMusic, FolderPlus, RefreshCw } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
 import { isSameMedia } from '@common/mediaKey';
 import appConfig from '@infra/appConfig/renderer';
@@ -122,6 +122,12 @@ export default function LocalSheetPage() {
             musicItems: filteredList as IMusic.IMusicItem[],
         });
     }, [filteredList]);
+
+    // ── 查看来源更新（仅带本机来源绑定的歌单） ──
+    const handleCheckSourceUpdates = useCallback(() => {
+        if (!id || !sheetMeta?.source) return;
+        showModal('NeteaseSheetUpdateModal', { sheetId: id });
+    }, [id, sheetMeta?.source]);
 
     // ── 双击播放（遵循全局配置） ──
     const handleRowDoubleClick = useCallback(
@@ -237,6 +243,16 @@ export default function LocalSheetPage() {
                     onPlayAll={handlePlayAll}
                     disabled={isEmpty}
                 >
+                    {sheetMeta?.source && (
+                        <Button
+                            variant="secondary"
+                            size="md"
+                            icon={<RefreshCw size={16} />}
+                            onClick={handleCheckSourceUpdates}
+                        >
+                            {t('playlist.source_check_updates')}
+                        </Button>
+                    )}
                     <Button
                         variant="secondary"
                         size="md"

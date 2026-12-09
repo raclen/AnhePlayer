@@ -9,18 +9,27 @@
 // 状态驱动: jotai atom (queueDrawerState.ts)
 // 基础组件: ui/Drawer (提供面板框架、动画、遮罩、键盘关闭)
 
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAtomValue } from 'jotai/react';
-import { Virtuoso } from 'react-virtuoso';
-import { X, Play, ListMusic } from 'lucide-react';
+import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
+import { X, Play, ListMusic, LocateFixed, Search } from 'lucide-react';
 import { cn } from '@common/cn';
 import { isSameMedia } from '@common/mediaKey';
 import { isRadioMedia } from '@common/radioBrowser';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
-import { useCurrentMusic, useMusicQueue } from '@renderer/mainWindow/core/trackPlayer/hooks';
+import {
+    useCurrentMusic,
+    useCurrentQueueIndex,
+    useMusicQueue,
+} from '@renderer/mainWindow/core/trackPlayer/hooks';
+import {
+    filterQueueEntries,
+    type QueueSearchEntry,
+} from '@renderer/mainWindow/core/trackPlayer/queueSearch';
 import Drawer from '../../ui/Drawer';
+import { Input } from '../../ui/Input';
 import { queueDrawerOpenAtom, closeQueueDrawer } from './queueDrawerState';
 import './index.scss';
 import { showContextMenu } from '../../ui/ContextMenu/contextMenuManager';
@@ -40,7 +49,7 @@ interface QueueItemRowProps {
     item: IMusicItemSlim;
     index: number;
     isActive: boolean;
-    onPlay: (index: number) => void;
+    onPlay: (index: number, item: IMusicItemSlim) => void;
     onRemove: (item: IMusicItemSlim) => void;
     onContextMenu: (item: IMusicItemSlim, e: React.MouseEvent) => void;
 }
@@ -54,7 +63,7 @@ const QueueItemRow = React.memo(function QueueItemRow({
     onContextMenu,
 }: QueueItemRowProps) {
     const { t } = useTranslation();
-    const handleDoubleClick = useCallback(() => onPlay(index), [onPlay, index]);
+    const handleDoubleClick = useCallback(() => onPlay(index, item), [onPlay, index, item]);
 
     const handleContextMenu = useCallback(
         (e: React.MouseEvent) => {
@@ -74,11 +83,13 @@ const QueueItemRow = React.memo(function QueueItemRow({
 
     const handleKeyDown = useCallback(
         (e: React.KeyboardEvent) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                onPlay(index);
+                onPlay(index, item);
             }
             if (e.key === 'Delete' || e.key === 'Backspace') {
+                e.preventDefault();
                 onRemove(item);
             }
         },
@@ -152,6 +163,7 @@ const VirtuosoList = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLD
 VirtuosoList.displayName = 'VirtuosoList';
 
 const virtuosoComponents = { List: VirtuosoList };
+const queueItemKey = (_index: number, entry: QueueSearchEntry) => entry.index;
 
 // ────────────────────────────────────────────────────────────────────────────
 // QueueDrawer
@@ -167,27 +179,50 @@ const virtuosoComponents = { List: VirtuosoList };
  * - 支持单曲移除和清空队列操作
  */
 export default function QueueDrawer() {
-    const { t } = useTranslation();
     const open = useAtomValue(queueDrawerOpenAtom);
-    const queue = useMusicQueue();
-    const currentMusic = useCurrentMusic();
-
-    // 计算当前播放的索引
-    const activeIndex = useMemo(() => {
-        if (!currentMusic) return -1;
-        return queue.findIndex((item) => isSameMedia(item, currentMusic));
-    }, [queue, currentMusic]);
-
-    // Drawer 使用 AnimatePresence，关闭时 Virtuoso 会卸载；
-    // 重新打开时 Virtuoso 重新挂载，initialTopMostItemIndex 自然生效。
-    const initialTopMostItemIndex = useMemo(
-        () => (activeIndex >= 0 ? { index: activeIndex, align: 'center' as const } : 0),
-        [activeIndex],
+    return (
+        <Drawer
+            open={open}
+            onClose={closeQueueDrawer}
+            closable={false}
+            showOverlay={false}
+            closeOnClickOutside
+            className="l-queue-drawer"
+        >
+            <QueueBrowser />
+        </Drawer>
     );
+}
+
+function QueueBrowser() {
+    const { t } = useTranslation();
+    const queue = useMusicQueue();
+    const currentIndex = useCurrentQueueIndex();
+    const currentMusic = useCurrentMusic();
+    const [query, setQuery] = useState('');
+    const [scrollRequest, setScrollRequest] = useState<{ locate: boolean } | null>(null);
+    const listRef = useRef<VirtuosoHandle>(null);
+
+    const activeIndex = isSameMedia(queue[currentIndex], currentMusic) ? currentIndex : -1;
+    const filter = query.normalize('NFKC').trim();
+    const entries = useMemo(() => filterQueueEntries(queue, filter), [queue, filter]);
+
+    useEffect(() => {
+        if (!scrollRequest) return;
+        const frame = requestAnimationFrame(() => {
+            if (scrollRequest.locate) {
+                const index = trackPlayer.getPlayQueue().getCurrentIndex();
+                if (index >= 0) listRef.current?.scrollToIndex({ index, align: 'center' });
+            } else {
+                listRef.current?.scrollToIndex({ index: 0 });
+            }
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [scrollRequest]);
 
     // ── Handlers ──
-    const handlePlay = useCallback((index: number) => {
-        trackPlayer.playIndex(index);
+    const handlePlay = useCallback((index: number, item: IMusicItemSlim) => {
+        if (trackPlayer.getPlayQueue().queue[index] === item) void trackPlayer.playIndex(index);
     }, []);
 
     const handleRemove = useCallback((item: IMusicItemSlim) => {
@@ -210,11 +245,12 @@ export default function QueueDrawer() {
 
     const handleClear = useCallback(() => {
         trackPlayer.reset();
+        setQuery('');
     }, []);
 
     // ── Virtuoso: itemContent ──
     const itemContent = useCallback(
-        (index: number, item: IMusicItemSlim) => (
+        (_index: number, { item, index }: QueueSearchEntry) => (
             <QueueItemRow
                 item={item}
                 index={index}
@@ -227,9 +263,8 @@ export default function QueueDrawer() {
         [activeIndex, handlePlay, handleRemove, handleContextMenu],
     );
 
-    // ── Header（覆盖 Drawer 默认 header） ──
-    const header = useMemo(
-        () => (
+    return (
+        <>
             <div className="l-queue-drawer__header">
                 <div className="l-queue-drawer__header-left">
                     <h3 className="l-queue-drawer__title">{t('playback.queue_title')}</h3>
@@ -259,26 +294,46 @@ export default function QueueDrawer() {
                     </button>
                 </div>
             </div>
-        ),
-        [queue.length, handleClear],
-    );
 
-    return (
-        <Drawer
-            open={open}
-            onClose={closeQueueDrawer}
-            closable={false}
-            showOverlay={false}
-            closeOnClickOutside
-            className="l-queue-drawer"
-        >
-            {/* Custom header — Drawer closable=false, 我们自己画 header */}
-            {header}
-
-            {/* Divider */}
+            {queue.length > 0 && (
+                <div className="l-queue-drawer__search">
+                    <div className="l-queue-drawer__search-controls">
+                        <Input
+                            className="l-queue-drawer__search-input"
+                            aria-label={t('playback.queue_search')}
+                            placeholder={t('playback.queue_search')}
+                            prefix={<Search size={14} aria-hidden />}
+                            autoComplete="off"
+                            value={query}
+                            allowClear
+                            onChange={(event) => {
+                                setQuery(event.currentTarget.value);
+                                setScrollRequest({ locate: false });
+                            }}
+                        />
+                        <button
+                            className="l-queue-drawer__locate-btn"
+                            type="button"
+                            aria-label={t('playback.queue_locate_current')}
+                            title={t('playback.queue_locate_current')}
+                            disabled={activeIndex < 0}
+                            onClick={() => {
+                                setQuery('');
+                                setScrollRequest({ locate: true });
+                            }}
+                        >
+                            <LocateFixed size={16} aria-hidden />
+                        </button>
+                    </div>
+                    {filter && (
+                        <div className="l-queue-drawer__count" role="status">
+                            {t('playback.queue_matches', { count: entries.length })}
+                        </div>
+                    )}
+                </div>
+            )}
             <div className="l-queue-drawer__divider" />
 
-            {/* Body */}
             {queue.length === 0 ? (
                 <div className="l-queue-drawer__empty">
                     <ListMusic size={48} strokeWidth={1.5} className="l-queue-drawer__empty-icon" />
@@ -289,11 +344,22 @@ export default function QueueDrawer() {
                         {t('playback.queue_empty_desc')}
                     </div>
                 </div>
+            ) : entries.length === 0 ? (
+                <div className="l-queue-drawer__empty">
+                    <Search size={32} strokeWidth={1.5} className="l-queue-drawer__empty-icon" />
+                    <div className="l-queue-drawer__empty-title">
+                        {t('playback.queue_no_matches')}
+                    </div>
+                </div>
             ) : (
                 <Virtuoso
-                    data={queue}
-                    initialTopMostItemIndex={initialTopMostItemIndex}
+                    ref={listRef}
+                    data={entries}
+                    initialTopMostItemIndex={
+                        !filter && activeIndex >= 0 ? { index: activeIndex, align: 'center' } : 0
+                    }
                     fixedItemHeight={ITEM_HEIGHT}
+                    computeItemKey={queueItemKey}
                     itemContent={itemContent}
                     components={virtuosoComponents}
                     className="l-queue-drawer__list"
@@ -301,6 +367,6 @@ export default function QueueDrawer() {
                     aria-label={t('playback.queue_list_label')}
                 />
             )}
-        </Drawer>
+        </>
     );
 }

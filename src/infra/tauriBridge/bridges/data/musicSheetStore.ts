@@ -33,13 +33,18 @@ import {
 } from '@infra/musicSheet/common/constant';
 import type {
     ICreateSheetParams,
+    ICreateSheetFromSourceParams,
     ILocalSheetDetail,
     ILocalSheetMeta,
     IMusicItemSlim,
+    ISheetSourceBinding,
+    IAppendMusicFromSourceParams,
+    IAppendMusicFromSourceResult,
     IStarredSheetItem,
     IUpdateSheetParams,
 } from '@appTypes/infra/musicSheet';
 import type { IBackupSheet, RestoreMode } from '@appTypes/infra/backup';
+import { mergeSyncedTrackIds } from '@infra/musicSheet/common/sourceBinding';
 import { asyncKV } from '@renderer/common/kvStore';
 import { JsonFileStore } from './jsonFile';
 import { getUserDataFile } from './tauriFs';
@@ -92,6 +97,8 @@ interface IMusicSheetData {
     relations: IStoredRelation[];
     items: Record<string, IStoredMusicItem>;
     starred: IStoredStarred[];
+    /** 仅本机保存的歌单来源绑定，不进入备份 / WebDAV。 */
+    bindings: Record<string, ISheetSourceBinding>;
 }
 
 function relKeyOf(sheetId: string, platform: string, musicId: string): string {
@@ -146,6 +153,7 @@ function createDefaultData(): IMusicSheetData {
         relations: [],
         items: {},
         starred: [],
+        bindings: {},
     };
 }
 
@@ -178,6 +186,9 @@ class MusicSheetStore {
 
     private async init(): Promise<IMusicSheetData> {
         const data = await this.file.load();
+        if (!data.bindings || typeof data.bindings !== 'object') {
+            data.bindings = {};
+        }
         if (!this.ensured) {
             this.ensured = true;
             // 确保内置歌单存在。
@@ -388,6 +399,7 @@ class MusicSheetStore {
                 }
             }
         }
+        const binding = data.bindings[sheet.id];
         return {
             id: sheet.id,
             title: sheet.title,
@@ -400,6 +412,15 @@ class MusicSheetStore {
             updatedAt: sheet.updatedAt,
             worksNum: relations.length,
             latestArtwork,
+            source: binding
+                ? {
+                      platform: binding.platform,
+                      playlistId: binding.playlistId,
+                      sourceVersion: binding.sourceVersion,
+                      sourceTrackCount: binding.sourceTrackCount,
+                      syncedAt: binding.syncedAt,
+                  }
+                : null,
         };
     }
 
@@ -453,7 +474,62 @@ class MusicSheetStore {
         this.save();
         this.broadcast({ origin: 'user' });
         this.notifyUserSheetsMutated();
-        return { ...sheet, worksNum: 0, latestArtwork: null };
+        return { ...sheet, worksNum: 0, latestArtwork: null, source: null };
+    }
+
+    /**
+     * 从公开目录创建歌单，并在同一次落盘里写入来源绑定。
+     *
+     * 只有目录读取和调用方校验都成功后才会走到这里；任何异常都不会留下
+     * 空歌单或半截绑定。
+     */
+    public async createSheetFromSource(
+        params: ICreateSheetFromSourceParams,
+    ): Promise<ILocalSheetMeta> {
+        const data = await this.init();
+        const now = Date.now();
+        const sheet: IStoredSheet = {
+            id: nanoid(),
+            title: params.title,
+            artwork: params.artwork ?? null,
+            description: params.description ?? null,
+            type: 'user',
+            folderPath: null,
+            sortOrder: 0,
+            createdAt: now,
+            updatedAt: now,
+        };
+        data.sheets.push(sheet);
+
+        const items = params.musicItems
+            .filter((item) => item && item.platform && item.id != null && !isRadioMedia(item))
+            .slice(0, MAX_MUSIC_PER_SHEET);
+        this.appendSheetRelationsAtEnd(data, sheet.id, items);
+
+        data.bindings[sheet.id] = {
+            platform: 'wy',
+            playlistId: String(params.binding.playlistId),
+            sourceVersion: params.binding.sourceVersion ?? null,
+            sourceTrackCount: params.binding.sourceTrackCount ?? null,
+            syncedTrackIds: mergeSyncedTrackIds([], params.binding.syncedTrackIds),
+            syncedAt: params.binding.syncedAt || now,
+        };
+
+        this.save();
+        this.broadcast({ origin: 'user', sheetId: sheet.id });
+        this.notifyUserSheetsMutated(sheet.id);
+        return this.toSheetMeta(data, sheet);
+    }
+
+    /** 读取完整的来源绑定（包含大数组，仅在需要预览更新时调用）。 */
+    public async getSheetSourceBinding(sheetId: string): Promise<ISheetSourceBinding | null> {
+        const data = await this.init();
+        const binding = data.bindings[sheetId];
+        if (!binding) return null;
+        return {
+            ...binding,
+            syncedTrackIds: [...binding.syncedTrackIds],
+        };
     }
 
     public async deleteSheet(sheetId: string): Promise<void> {
@@ -470,6 +546,7 @@ class MusicSheetStore {
         const data = await this.init();
         data.relations = data.relations.filter((r) => r.sheetId !== sheetId);
         data.sheets = data.sheets.filter((s) => s.id !== sheetId);
+        delete data.bindings[sheetId];
         this.scheduleOrphanCleanup();
         this.save();
         this.broadcast({ origin: 'user' });
@@ -558,6 +635,75 @@ class MusicSheetStore {
         this.broadcast({ origin: 'user', sheetId });
         this.notifyUserSheetsMutated(sheetId);
         return { added: toAdd.length, truncated: songs.length - toAdd.length };
+    }
+
+    /**
+     * 「查看更新」确认后的唯一写入入口：只追加，不改动、不删除、不重排现有条目。
+     */
+    public async appendMusicFromSource(
+        params: IAppendMusicFromSourceParams,
+    ): Promise<IAppendMusicFromSourceResult> {
+        const data = await this.init();
+        const sheet = data.sheets.find((item) => item.id === params.sheetId);
+        if (!sheet) throw new Error('歌单不存在或已被删除');
+        if (sheet.type === 'system') throw new Error('无法修改系统歌单');
+
+        const current = data.bindings[params.sheetId];
+        if (!current || current.platform !== 'wy') {
+            throw new Error('歌单来源绑定不存在');
+        }
+        if (current.playlistId !== params.binding.playlistId) {
+            throw new Error('歌单来源绑定已变化');
+        }
+        if (params.expectedBinding) {
+            const syncedIdsChanged =
+                JSON.stringify(current.syncedTrackIds) !==
+                JSON.stringify(params.expectedBinding.syncedTrackIds);
+            if (current.playlistId !== params.expectedBinding.playlistId || syncedIdsChanged) {
+                throw new Error('歌单来源状态已变化');
+            }
+        }
+
+        const songs = params.musicItems.filter(
+            (item) => item && item.platform && item.id != null && !isRadioMedia(item),
+        );
+        const currentCount = data.relations.reduce(
+            (count, relation) =>
+                count +
+                (relation.sheetId === params.sheetId && !isLegacyRadioFavorite(relation) ? 1 : 0),
+            0,
+        );
+        if (currentCount + songs.length > MAX_MUSIC_PER_SHEET) {
+            throw new Error(`歌单剩余空间不足（最多 ${MAX_MUSIC_PER_SHEET} 首）`);
+        }
+
+        const result = this.appendSheetRelationsAtEnd(data, params.sheetId, songs);
+        const nextBinding: ISheetSourceBinding = {
+            ...current,
+            sourceVersion: params.binding.sourceVersion ?? current.sourceVersion,
+            sourceTrackCount: params.binding.sourceTrackCount ?? current.sourceTrackCount,
+            syncedTrackIds: mergeSyncedTrackIds(
+                current.syncedTrackIds,
+                params.binding.syncedTrackIds,
+            ),
+            syncedAt: params.binding.syncedAt || Date.now(),
+        };
+        data.bindings[params.sheetId] = nextBinding;
+
+        this.save();
+        this.broadcast({ origin: 'user', sheetId: params.sheetId });
+        this.notifyUserSheetsMutated(params.sheetId);
+        return {
+            added: result.added,
+            skipped: result.skipped,
+            source: {
+                platform: nextBinding.platform,
+                playlistId: nextBinding.playlistId,
+                sourceVersion: nextBinding.sourceVersion,
+                sourceTrackCount: nextBinding.sourceTrackCount,
+                syncedAt: nextBinding.syncedAt,
+            },
+        };
     }
 
     public async removeMusic(sheetId: string, musicBases: IMedia.IMediaBase[]): Promise<void> {
@@ -885,6 +1031,9 @@ class MusicSheetStore {
                     relation.sheetId !== DEFAULT_FAVORITE_SHEET_ID),
         );
         data.sheets = data.sheets.filter((s) => !killedIds.has(s.id));
+        for (const sheetId of killedIds) {
+            delete data.bindings[sheetId];
+        }
     }
 
     private resolveImportSheetId(
@@ -919,6 +1068,51 @@ class MusicSheetStore {
             updatedAt: now,
         });
         return targetSheetId;
+    }
+
+    /**
+     * 严格追加到歌单末尾：保留现有关系与 sortOrder，只跳过已存在的 platform+id。
+     */
+    private appendSheetRelationsAtEnd(
+        data: IMusicSheetData,
+        targetSheetId: string,
+        musicList: IMusic.IMusicItem[],
+    ): { added: number; skipped: number } {
+        const relSet = new Set(
+            data.relations.map((relation) =>
+                relKeyOf(relation.sheetId, relation.platform, relation.musicId),
+            ),
+        );
+        let maxOrder = -1;
+        for (const relation of data.relations) {
+            if (relation.sheetId === targetSheetId && relation.sortOrder > maxOrder) {
+                maxOrder = relation.sortOrder;
+            }
+        }
+
+        let nextOrder = maxOrder + 1;
+        let added = 0;
+        let skipped = 0;
+        const now = Date.now();
+        for (const item of musicList) {
+            const key = relKeyOf(targetSheetId, item.platform, String(item.id));
+            if (relSet.has(key)) {
+                skipped += 1;
+                continue;
+            }
+            this.toStoredItem(data, item);
+            data.relations.push({
+                sheetId: targetSheetId,
+                platform: item.platform,
+                musicId: String(item.id),
+                sortOrder: nextOrder,
+                addedAt: now,
+            });
+            relSet.add(key);
+            nextOrder += 1;
+            added += 1;
+        }
+        return { added, skipped };
     }
 
     private appendSheetRelations(

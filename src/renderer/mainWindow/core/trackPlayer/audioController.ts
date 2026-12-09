@@ -15,6 +15,7 @@ import { isWindowsHost } from '@infra/tauriBridge/bridges/data/pathUtils';
 import { LxRuntimeError } from '@infra/pluginManager/common/lxRuntime';
 import { PlaybackStartError, type PlaybackMediaIssue } from './playbackRecovery';
 import type { IResolvedMediaSource } from './types';
+import { probeAudioStreamSpec, type AudioStreamSpec } from './streamSpec';
 import {
     logPlayback,
     playbackSessionId,
@@ -54,6 +55,7 @@ export interface IAudioController extends EventEmitter<IAudioControllerEvents> {
     setTrackSource(source: IResolvedMediaSource, musicItem: IMusic.IMusicItem): void;
     /** 必须收到 playing 且播放时间推进，才能确认当前线路可用。 */
     playUntilProgress(signal: AbortSignal): Promise<void>;
+    readStreamSpec(signal: AbortSignal): Promise<AudioStreamSpec | null>;
     clearSource(): void;
     pause(): void;
     seekTo(seconds: number): void;
@@ -77,6 +79,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     private _sourceId = 0; // fetch 竞态守卫
     private playRequestId = 0;
     private sourceFetch: AbortController | null = null;
+    private streamProbeUrl: string | null = null;
     private _currentBlobUrl: string | null = null; // 追踪 blob URL 防止内存泄漏
     private playRequested = false;
     private sourceFailed = false;
@@ -185,6 +188,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             );
             if (proxyUrl !== url) {
                 this.logAudio('source-route', { route: 'forwarder', hasHeaders: !!headers });
+                if (!source.publicOnly)
+                    this.streamProbeUrl = requestForwarder.buildProxyUrl(url, headers ?? undefined);
                 this.audio.src = proxyUrl;
                 return;
             }
@@ -327,6 +332,13 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.setMediaSessionState('paused');
     }
 
+    async readStreamSpec(signal: AbortSignal): Promise<AudioStreamSpec | null> {
+        if (!this.streamProbeUrl || !this.confirmedProgress) return null;
+        const sourceId = this._sourceId;
+        const spec = await probeAudioStreamSpec(this.streamProbeUrl, signal);
+        return sourceId === this._sourceId ? spec : null;
+    }
+
     seekTo(seconds: number): void {
         if (!isFinite(seconds)) return;
         this.logAudio('seek-request', { targetTime: seconds });
@@ -362,6 +374,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.stopProgressWatch();
         this.sourceFetch?.abort();
         this.sourceFetch = null;
+        this.streamProbeUrl = null;
         this.destroyHls();
         this.revokeBlobUrl();
         this.audio.pause();

@@ -18,7 +18,7 @@ use commands::{
     webdav::*,
 };
 use tauri::{
-    menu::{CheckMenuItem, Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Listener, Manager, WindowEvent,
 };
@@ -115,6 +115,7 @@ pub fn run() {
             app_config_reset,
             // System Util
             commands::desktop_media::desktop_media_update,
+            commands::tray::tray_sync_playback,
             exit_app,
             restart_app,
             minimize_window,
@@ -209,6 +210,26 @@ pub fn run() {
             // ── 系统托盘 ──
             // Windows 的「最小化到托盘」会隐藏主窗口，必须提供恢复入口。
             let show_item = MenuItem::with_id(app, "tray-show", "显示主窗口", true, None::<&str>)?;
+            let playback_separator = PredefinedMenuItem::separator(app)?;
+            // 播放控制只广播既有 appSync 指令，播放器仍由主窗口 trackPlayer 持有。
+            // 初始禁用，等 renderer 同步真实播放状态后再开放。
+            let play_pause_item = MenuItem::with_id(
+                app,
+                commands::tray::PLAY_PAUSE_ID,
+                "播放/暂停",
+                false,
+                None::<&str>,
+            )?;
+            let previous_item = MenuItem::with_id(
+                app,
+                commands::tray::PREVIOUS_ID,
+                "上一首",
+                false,
+                None::<&str>,
+            )?;
+            let next_item =
+                MenuItem::with_id(app, commands::tray::NEXT_ID, "下一首", false, None::<&str>)?;
+            let lyric_separator = PredefinedMenuItem::separator(app)?;
             // 桌面歌词锁定时整窗鼠标穿透，托盘是唯一可靠的解锁入口
             let lyric_item = CheckMenuItem::with_id(
                 app,
@@ -230,16 +251,37 @@ pub fn run() {
             let exit_item = MenuItem::with_id(app, "tray-exit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&show_item, &lyric_item, &lock_lyric_item, &exit_item],
+                &[
+                    &show_item,
+                    &playback_separator,
+                    &play_pause_item,
+                    &previous_item,
+                    &next_item,
+                    &lyric_separator,
+                    &lyric_item,
+                    &lock_lyric_item,
+                    &exit_item,
+                ],
             )?;
+            app.manage(commands::tray::TrayPlaybackMenu::new(
+                play_pause_item,
+                previous_item,
+                next_item,
+            ));
 
-            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+            let mut tray_builder = TrayIconBuilder::with_id(commands::tray::TRAY_ID)
                 .menu(&menu)
                 // 左键单击恢复窗口，右键才弹出菜单
                 .show_menu_on_left_click(false)
                 .tooltip("AnhePlayer")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "tray-show" => restore_main_window(app),
+                    id if id == commands::tray::PLAY_PAUSE_ID
+                        || id == commands::tray::PREVIOUS_ID
+                        || id == commands::tray::NEXT_ID =>
+                    {
+                        commands::tray::handle_menu_event(app, id);
+                    }
                     // 只写配置，窗口由主窗口控制器统一驱动，避免双驱动
                     "tray-desktop-lyric" => {
                         let next = !app_config::get_config_bool("lyric.enableDesktopLyric", false);

@@ -38,6 +38,7 @@ interface _IAppConfig {
     'playMusic.caseSensitiveInSearch': boolean;
     /** 默认播放音质 */
     'playMusic.defaultQuality': IMusic.IQualityKey;
+    'playMusic.prefetchNextAddress': boolean;
     /** 默认播放音质缺失时 */
     'playMusic.whenQualityMissing': 'higher' | 'lower' | 'skip';
     /** 双击音乐列表时 */

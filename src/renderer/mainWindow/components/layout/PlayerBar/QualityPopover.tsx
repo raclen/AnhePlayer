@@ -1,110 +1,243 @@
-// ============================================================================
-// QualityPopover — 音质选择气泡面板
-// ============================================================================
-//
-// hover 音质按钮时弹出垂直列表面板，展示 4 种音质选项。
-// 点击选项切换当前播放音质，同时更新全局默认音质配置。
-
-import { useCallback, useRef, memo } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@common/cn';
-import { QUALITY_KEYS } from '@common/constant';
+import { LOCAL_PLUGIN_NAME, QUALITY_KEYS } from '@common/constant';
+import { isSameMedia } from '@common/mediaKey';
+import { isRadioMedia } from '@common/radioBrowser';
+import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
-import { useQuality } from '@renderer/mainWindow/core/trackPlayer/hooks';
-import appConfig from '@infra/appConfig/renderer';
+import {
+    useCurrentMusic,
+    usePlaybackSource,
+    useTrackQualityOverride,
+} from '@renderer/mainWindow/core/trackPlayer/hooks';
+import { currentMusicAtom, store } from '@renderer/mainWindow/core/trackPlayer/store';
+import type { AudioStreamSpec } from '@renderer/mainWindow/core/trackPlayer/streamSpec';
 import { showToast } from '../../ui/Toast';
 
-/** 音质 key → i18n key */
-const QUALITY_I18N_KEYS: Record<IMusic.IQualityKey, string> = {
-    low: 'quality.low',
-    standard: 'quality.standard',
-    high: 'quality.high',
-    super: 'quality.super',
-};
-
-/** 从高到低排列，面板自上而下为高 → 低 */
 const QUALITY_OPTIONS = [...QUALITY_KEYS].reverse();
 
-/**
- * QualityPopover
- *
- * 音质按钮（文字标签）+ 垂直列表气泡面板。
- * - hover 延迟 120ms 打开 / 200ms 关闭
- * - 4 个选项从上到下：超高音质 → 高音质 → 标准音质 → 低音质
- * - 当前音质显示勾选标记与品牌色
- * - 点击选项：切换当前播放音质 + 更新全局默认音质
- */
 const QualityPopover = memo(function QualityPopover() {
-    const quality = useQuality();
     const { t } = useTranslation();
+    const current = useCurrentMusic();
+    const source = usePlaybackSource();
+    const override = useTrackQualityOverride();
+    const [defaultQuality, setDefaultQuality] = useConfigValue('playMusic.defaultQuality');
+    const [scope, setScope] = useState<'track' | 'default'>('track');
+    const [hovered, setHovered] = useState(false);
+    const [pinned, setPinned] = useState(false);
+    const [changing, setChanging] = useState(false);
+    const [inspected, setInspected] = useState<{
+        source: NonNullable<typeof source>;
+        spec: AudioStreamSpec | null;
+    } | null>(null);
+    const anchor = useRef<HTMLDivElement>(null);
+    const trigger = useRef<HTMLButtonElement>(null);
+    const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const panelId = useId();
+    const open = hovered || pinned;
+    const isLocal = current?.platform === LOCAL_PLUGIN_NAME;
+    const canSwitch = current != null && !isLocal && !isRadioMedia(current);
+    const selected =
+        scope === 'track' ? (override ?? source?.resolvedQuality) : (defaultQuality ?? 'standard');
+    const spec = inspected?.source === source ? inspected.spec : null;
 
-    const popoverRef = useRef<HTMLDivElement>(null);
-    const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    // ── 显示/隐藏逻辑 ──
-
-    const show = useCallback(() => {
-        if (timerRef.current) clearTimeout(timerRef.current);
-        timerRef.current = setTimeout(() => {
-            popoverRef.current?.classList.add('is-visible');
-        }, 120);
+    const cancelTimer = useCallback(() => {
+        if (timer.current != null) clearTimeout(timer.current);
+        timer.current = null;
     }, []);
 
-    const hide = useCallback(() => {
-        if (timerRef.current) clearTimeout(timerRef.current);
-        timerRef.current = setTimeout(() => {
-            popoverRef.current?.classList.remove('is-visible');
-        }, 200);
-    }, []);
+    const close = useCallback(() => {
+        cancelTimer();
+        setHovered(false);
+        setPinned(false);
+    }, [cancelTimer]);
 
-    // ── 选择音质 ──
+    useEffect(() => cancelTimer, [cancelTimer]);
+    useEffect(() => {
+        if (!pinned || !source) return;
+        const controller = new AbortController();
+        void trackPlayer.readStreamSpec(controller.signal).then((spec) => {
+            if (!controller.signal.aborted) setInspected({ source, spec });
+        });
+        return () => controller.abort();
+    }, [pinned, source]);
+    useEffect(() => {
+        if (!open) return;
+        const onPointerDown = (event: PointerEvent) => {
+            if (event.target instanceof Node && !anchor.current?.contains(event.target)) close();
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape') return;
+            if (anchor.current?.contains(document.activeElement)) trigger.current?.focus();
+            close();
+        };
+        document.addEventListener('pointerdown', onPointerDown);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('pointerdown', onPointerDown);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [open, close]);
 
-    const handleSelect = useCallback(
-        async (q: IMusic.IQualityKey) => {
-            const success = await trackPlayer.setQuality(q);
-            console.log('切换音质结果', { success, quality: q });
-            if (success) {
-                appConfig.setConfig({ 'playMusic.defaultQuality': q });
-            } else {
+    const selectQuality = async (quality: IMusic.IQualityKey) => {
+        if (scope === 'default') {
+            setDefaultQuality(quality);
+            return;
+        }
+        if (!canSwitch || changing) return;
+        setChanging(true);
+        try {
+            const changed = await trackPlayer.setQuality(quality).catch(() => false);
+            if (!changed && isSameMedia(current, store.get(currentMusicAtom))) {
                 showToast(t('quality.unavailable'), { type: 'warn' });
             }
-        },
-        [quality, t],
-    );
+        } finally {
+            setChanging(false);
+        }
+    };
+
+    const sourceRoute = !source
+        ? null
+        : source.provider === 'downloaded'
+          ? t('quality.route_downloaded')
+          : isLocal
+            ? t('quality.route_local')
+            : source.provider === 'netease-account'
+              ? t('quality.route_account')
+              : source.fallback
+                ? t('quality.route_cross_platform', {
+                      original: source.originalPlatform,
+                      platform: source.platform,
+                  })
+                : source.alternate
+                  ? t('quality.route_backup', { platform: source.platform })
+                  : source.platform;
 
     return (
         <div
+            ref={anchor}
             className="l-player-bar__popover-anchor l-player-bar__popover-anchor--no-ml"
-            onMouseEnter={show}
-            onMouseLeave={hide}
+            onMouseEnter={() => {
+                cancelTimer();
+                timer.current = setTimeout(() => setHovered(true), 120);
+            }}
+            onMouseLeave={() => {
+                cancelTimer();
+                timer.current = setTimeout(() => {
+                    if (!anchor.current?.contains(document.activeElement)) setHovered(false);
+                }, 200);
+            }}
+            onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) close();
+            }}
         >
-            {/* 触发按钮 */}
-            <button className="l-player-bar__quality" type="button" title={t('quality.switch')}>
-                {t(QUALITY_I18N_KEYS[quality])}
+            <button
+                ref={trigger}
+                className="l-player-bar__quality"
+                type="button"
+                title={t('quality.switch')}
+                aria-expanded={open}
+                aria-controls={open ? panelId : undefined}
+                onClick={() => {
+                    cancelTimer();
+                    if (pinned) close();
+                    else setPinned(true);
+                }}
+            >
+                {source?.resolvedQuality
+                    ? t(`quality.${source.resolvedQuality}`)
+                    : t('quality.label')}
             </button>
 
-            {/* 气泡面板 */}
-            <div ref={popoverRef} className="l-player-bar__popover l-player-bar__popover--list">
-                {QUALITY_OPTIONS.map((q) => {
-                    const isActive = q === quality;
-                    return (
+            {open && (
+                <section
+                    id={panelId}
+                    className="l-player-bar__popover l-player-bar__popover--quality is-visible"
+                    aria-label={t('quality.switch')}
+                >
+                    <div className="l-player-bar__quality-info">
+                        {source && sourceRoute ? (
+                            <>
+                                <div>{t('quality.current_route', { route: sourceRoute })}</div>
+                                <div>
+                                    {t('quality.request_result', {
+                                        requested: source.requestedQuality
+                                            ? t(`quality.${source.requestedQuality}`)
+                                            : t('quality.unknown'),
+                                        resolved: source.resolvedQuality
+                                            ? t(`quality.${source.resolvedQuality}`)
+                                            : t('quality.unknown'),
+                                    })}
+                                </div>
+                                {spec && (
+                                    <div>
+                                        {t('quality.verified_spec', {
+                                            spec: `${spec.format} · ${spec.sampleRate / 1000} kHz${spec.bitDepth ? ` · ${spec.bitDepth} bit` : ''}`,
+                                        })}
+                                    </div>
+                                )}
+                            </>
+                        ) : (
+                            <div>{t('quality.route_pending')}</div>
+                        )}
+                    </div>
+                    <div className="l-player-bar__quality-scope">
                         <button
-                            key={q}
                             type="button"
-                            className={cn('l-player-bar__quality-option', isActive && 'is-active')}
-                            onClick={() => handleSelect(q)}
+                            className="l-player-bar__quality-scope-btn"
+                            aria-pressed={scope === 'track'}
+                            onClick={() => setScope('track')}
                         >
-                            <span className="l-player-bar__quality-option-label">
-                                {t(QUALITY_I18N_KEYS[q])}
-                            </span>
-                            {isActive && (
-                                <Check size={12} className="l-player-bar__quality-option-check" />
-                            )}
+                            {t('quality.this_track')}
                         </button>
-                    );
-                })}
-            </div>
+                        <button
+                            type="button"
+                            className="l-player-bar__quality-scope-btn"
+                            aria-pressed={scope === 'default'}
+                            onClick={() => setScope('default')}
+                        >
+                            {t('quality.default_preference')}
+                        </button>
+                    </div>
+                    {scope === 'track' && !canSwitch ? (
+                        <p className="l-player-bar__quality-note">
+                            {t('quality.track_unavailable')}
+                        </p>
+                    ) : (
+                        QUALITY_OPTIONS.map((quality) => (
+                            <button
+                                key={quality}
+                                type="button"
+                                className={cn(
+                                    'l-player-bar__quality-option',
+                                    selected === quality && 'is-active',
+                                )}
+                                disabled={scope === 'track' && changing}
+                                aria-pressed={selected === quality}
+                                onClick={() => void selectQuality(quality)}
+                            >
+                                <span className="l-player-bar__quality-option-label">
+                                    {t(`quality.${quality}`)}
+                                </span>
+                                {selected === quality && (
+                                    <Check
+                                        size={12}
+                                        className="l-player-bar__quality-option-check"
+                                        aria-hidden
+                                    />
+                                )}
+                            </button>
+                        ))
+                    )}
+                    {scope === 'default' && (
+                        <p className="l-player-bar__quality-note">
+                            {t('quality.default_next_track')}
+                        </p>
+                    )}
+                </section>
+            )}
         </div>
     );
 });

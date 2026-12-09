@@ -752,6 +752,7 @@ test('同名重装关闭旧 Worker，自动更新写盘失败只关闭候选 Wor
                     files.delete(args.path);
                     return;
                 }
+                if (cmd === 'app_config_set') return;
                 if (cmd === 'http_request') return { statusCode: 200, body: '2.0.0' };
                 throw new Error('未预期的原生命令');
             },

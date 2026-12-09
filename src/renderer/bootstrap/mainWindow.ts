@@ -27,6 +27,7 @@ import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { runPostBootstrapTasks } from './postBootstrap';
 import { setupCommandHandlers } from '@renderer/mainWindow/core/commandHandlers';
 import { setupDesktopLyricController } from '@renderer/mainWindow/core/desktopLyricController';
+import { setupTrayPlayback } from '@renderer/mainWindow/core/trayPlayback';
 import { syncKV } from '@renderer/common/kvStore';
 import { logPlayback } from '@renderer/mainWindow/core/trackPlayer/diagnostics';
 
@@ -77,6 +78,9 @@ export default async function bootstrapMainWindow(): Promise<void> {
 
     // Phase 4: trackPlayer 依赖 pluginManager + musicSheet（恢复状态时需要获取音源）
     await trackPlayer.setup();
+
+    // Phase 4.5: 托盘播放控制只读 trackPlayer 状态，复用既有 appSync 指令。
+    setupTrayPlayback();
 
     // Phase 5: 非播放器相关的 command handler
     setupCommandHandlers();

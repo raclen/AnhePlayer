@@ -1,7 +1,7 @@
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { GripVertical, HelpCircle, Trash2 } from 'lucide-react';
+import { GripVertical, HelpCircle, RotateCcw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Badge } from '@renderer/mainWindow/components/ui/Badge';
@@ -10,6 +10,7 @@ import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import pluginManager from '@infra/pluginManager/renderer';
 import type { ISourceGroup } from '@infra/pluginManager/renderer/hooks';
+import type { IPluginRollbackInfo } from '@infra/pluginManager/common/pluginRollback';
 import type {
     IPluginAvailabilityResult,
     PluginAvailabilityState,
@@ -142,6 +143,25 @@ const PluginItemInfo = memo(function PluginItemInfo({
 }: PluginItemProps) {
     const { t } = useTranslation();
     const mainDelegate = sourceGroup.delegates[0];
+    const [rollbackInfo, setRollbackInfo] = useState<IPluginRollbackInfo>({
+        available: false,
+    });
+
+    useEffect(() => {
+        let cancelled = false;
+        setRollbackInfo({ available: false });
+        pluginManager
+            .getPluginRollbackInfo(sourceGroup.sourceHash)
+            .then((info) => {
+                if (!cancelled) setRollbackInfo(info);
+            })
+            .catch(() => {
+                if (!cancelled) setRollbackInfo({ available: false });
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [sourceGroup.sourceHash]);
 
     const handleDescription = useCallback(() => {
         if (mainDelegate) {
@@ -169,6 +189,31 @@ const PluginItemInfo = memo(function PluginItemInfo({
             },
         });
     }, [sourceGroup.sourceHash, sourceGroup.name, t]);
+
+    const handleRollback = useCallback(() => {
+        if (!rollbackInfo.available) return;
+
+        showModal('ConfirmModal', {
+            title: t('plugin.rollback_confirm_title'),
+            message: t('plugin.rollback_confirm_message', { name: sourceGroup.name }),
+            description: t('plugin.rollback_confirm_desc'),
+            confirmText: t('plugin.rollback_confirm_btn'),
+            onConfirm: async () => {
+                const result = await pluginManager.rollbackPlugin(sourceGroup.sourceHash);
+                if (result.success) {
+                    showToast(t('plugin.rollback_success', { name: sourceGroup.name }));
+                    return;
+                }
+                showToast(
+                    t('plugin.rollback_failed', {
+                        reason: result.message ?? t('plugin.rollback_unavailable'),
+                    }),
+                    { type: 'warn' },
+                );
+                throw new Error('rollback failed');
+            },
+        });
+    }, [rollbackInfo.available, sourceGroup.name, sourceGroup.sourceHash, t]);
 
     return (
         <>
@@ -214,6 +259,23 @@ const PluginItemInfo = memo(function PluginItemInfo({
             </div>
 
             <div className="p-plugin-manager__item-right">
+                {rollbackInfo.available && (
+                    <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={<RotateCcw size={14} />}
+                        onClick={handleRollback}
+                        title={
+                            rollbackInfo.version
+                                ? t('plugin.rollback_version', {
+                                      version: rollbackInfo.version.replace(/^v/i, ''),
+                                  })
+                                : t('plugin.rollback')
+                        }
+                    >
+                        {t('plugin.rollback')}
+                    </Button>
+                )}
                 <Button
                     variant="secondary"
                     size="sm"

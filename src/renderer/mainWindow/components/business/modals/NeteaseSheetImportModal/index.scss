@@ -1,0 +1,12 @@
+// ============================================================================
+// .netease-sheet-import — 网易云链接新建歌单弹窗
+// ============================================================================
+
+.netease-sheet-import {
+    &__error {
+        margin: 0;
+        color: var(--color-status-danger-text);
+        font-size: var(--text-caption-size);
+        line-height: var(--text-caption-leading);
+    }
+}

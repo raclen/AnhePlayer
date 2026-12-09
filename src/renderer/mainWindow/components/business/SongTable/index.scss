@@ -26,6 +26,32 @@
     }
 }
 
+// ── 多选工具条 ──
+
+.song-table__selection-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    min-height: var(--size-control-sm);
+    padding: var(--space-1) var(--space-4);
+    border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.song-table__selection-count {
+    font-size: var(--text-caption-size);
+    line-height: var(--text-caption-leading);
+    color: var(--color-text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.song-table__selection-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+}
+
 // ── Table 元素 ──
 
 .song-table__table {
@@ -59,6 +85,11 @@
 
     &--right {
         text-align: right;
+    }
+
+    &--selection {
+        width: 40px;
+        padding: 0 var(--space-2);
     }
 }
 
@@ -122,6 +153,20 @@
         text-align: right;
     }
 
+    // ── 行内复选框列 ──
+    &--selection {
+        width: 40px;
+        padding: 0 var(--space-2);
+        overflow: visible;
+
+        .song-table__cell-content {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: visible;
+        }
+    }
+
     // ── 标题列：白色 + medium 字重 ──
     &--title {
         color: var(--color-text-primary);
@@ -161,6 +206,22 @@
             gap: var(--space-2); // 8px
             line-height: normal; // 状态列按 flex 居中，不需要行高撑开
         }
+    }
+}
+
+.song-table__row-checkbox {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    cursor: pointer;
+    accent-color: var(--color-fill-brand);
+    vertical-align: middle;
+
+    &:focus-visible {
+        outline: none;
+        box-shadow:
+            0 0 0 var(--focus-ring-offset) var(--color-bg-base),
+            var(--focus-ring);
     }
 }
 

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowRightLeft } from 'lucide-react';
 import Modal from '@renderer/mainWindow/components/ui/Modal';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
+import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import pluginManager from '@infra/pluginManager/renderer';
 import { usePlugins, usePluginMeta } from '@infra/pluginManager/renderer/hooks';
 import { cn } from '@common/cn';
@@ -43,11 +44,15 @@ export default function PluginSourceRedirectModal({
     );
 
     const handleSave = useCallback(async () => {
-        await pluginManager.setPluginMeta(plugin.hash, {
-            sourceRedirectPlatform: selected,
-        });
-        close();
-    }, [plugin.hash, selected, close]);
+        try {
+            await pluginManager.setPluginMeta(plugin.hash, {
+                sourceRedirectPlatform: selected,
+            });
+            close();
+        } catch {
+            showToast(t('plugin.update_failed'), { type: 'warn' });
+        }
+    }, [plugin.hash, selected, close, t]);
 
     const hasChanged = selected !== currentRedirect;
 

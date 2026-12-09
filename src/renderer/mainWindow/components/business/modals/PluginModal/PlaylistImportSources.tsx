@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent } from 'react';
-import { FileMusic, ListPlus } from 'lucide-react';
+import { CloudDownload, FileMusic, ListPlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { LOCAL_PLUGIN_NAME } from '@common/constant';
 import { readLxPlaylists, type LxPlaylist } from '@infra/musicSheet/common/lxPlaylist';
@@ -79,6 +79,18 @@ export default function PlaylistImportSources({ close, type, onSelectPlugin }: P
             <div className="plugin-modal__sheet-list" aria-busy={reading}>
                 {isSheet && !pickingSheet && (
                     <>
+                        <button
+                            type="button"
+                            className="plugin-modal__sheet-item"
+                            disabled={reading}
+                            onClick={() => {
+                                close();
+                                showModal('NeteaseSheetImportModal');
+                            }}
+                        >
+                            <CloudDownload size={16} />
+                            <span>{t('playlist.source_import_entry')}</span>
+                        </button>
                         <input
                             ref={fileInput}
                             type="file"

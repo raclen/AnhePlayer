@@ -14,7 +14,7 @@ import { INTERNAL_SLIM_KEY } from '@common/constant';
 import { isRadioMedia, type IRadioStation } from '@common/radioBrowser';
 import { syncKV } from '@renderer/common/kvStore';
 import { playQueueBridge } from '@infra/musicSheet/renderer';
-import { store, musicQueueAtom } from './store';
+import { currentQueueIndexAtom, musicQueueAtom, store } from './store';
 
 // ─── PlayQueue ───
 
@@ -241,6 +241,7 @@ class PlayQueue {
             const pos = this.shuffleKeys.indexOf(key);
             if (pos !== -1) this.shufflePosition = pos;
         }
+        store.set(currentQueueIndexAtom, index);
     }
 
     getNextIndex(): number {
@@ -347,6 +348,7 @@ class PlayQueue {
 
     private syncAtom(): void {
         store.set(musicQueueAtom, this.slimList);
+        store.set(currentQueueIndexAtom, this.currentIndex);
     }
 
     private async reloadFromDB(): Promise<void> {

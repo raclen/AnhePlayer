@@ -14,6 +14,7 @@ export const currentMusicAtom: PrimitiveAtom<IMusicItemSlim | null> = atom(
     null as IMusicItemSlim | null,
 );
 export const musicQueueAtom: PrimitiveAtom<IMusicItemSlim[]> = atom<IMusicItemSlim[]>([]);
+export const currentQueueIndexAtom = atom(-1);
 export const playerStateAtom: PrimitiveAtom<PlayerState> = atom<PlayerState>(PlayerState.None);
 export const repeatModeAtom: PrimitiveAtom<RepeatMode> = atom<RepeatMode>(RepeatMode.Queue);
 export const progressAtom: PrimitiveAtom<{ currentTime: number; duration: number }> = atom<{
@@ -25,7 +26,7 @@ export const progressAtom: PrimitiveAtom<{ currentTime: number; duration: number
 });
 export const volumeAtom: PrimitiveAtom<number> = atom<number>(1);
 export const speedAtom: PrimitiveAtom<number> = atom<number>(1);
-export const qualityAtom: PrimitiveAtom<IMusic.IQualityKey> = atom<IMusic.IQualityKey>('standard');
+export const trackQualityOverrideAtom = atom(null as IMusic.IQualityKey | null);
 export const currentLyricAtom: PrimitiveAtom<ICurrentLyric | null> = atom(
     null as ICurrentLyric | null,
 );
@@ -38,11 +39,15 @@ export interface IPlaybackSourceInfo {
     fallback: boolean;
     /** 原歌曲平台（自动换源时记录） */
     originalPlatform?: string;
+    /** 用户请求的档位与解析器返回的档位不是音频编码实测值。 */
+    requestedQuality?: IMusic.IQualityKey;
+    resolvedQuality?: IMusic.IQualityKey;
+    provider: 'downloaded' | 'plugin' | 'netease-account' | 'radio';
+    alternate: boolean;
 }
 
-export const playbackSourceAtom: PrimitiveAtom<IPlaybackSourceInfo | null> = atom<IPlaybackSourceInfo | null>(
-    null as IPlaybackSourceInfo | null,
-);
+export const playbackSourceAtom: PrimitiveAtom<IPlaybackSourceInfo | null> =
+    atom<IPlaybackSourceInfo | null>(null as IPlaybackSourceInfo | null);
 export const associatedLyricAtom: PrimitiveAtom<IMusic.IMusicItem | null> = atom(
     null as IMusic.IMusicItem | null,
 );

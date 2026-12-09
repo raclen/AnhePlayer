@@ -21,6 +21,9 @@ import type { IAudioOutputDevice } from '@appTypes/infra/appConfig';
 export function PlaybackSection() {
     const { t } = useTranslation();
     const [defaultQuality, setDefaultQuality] = useConfigValue('playMusic.defaultQuality');
+    const [prefetchNextAddress, setPrefetchNextAddress] = useConfigValue(
+        'playMusic.prefetchNextAddress',
+    );
     const [whenQualityMissing, setWhenQualityMissing] = useConfigValue(
         'playMusic.whenQualityMissing',
     );
@@ -205,6 +208,16 @@ export function PlaybackSection() {
                                 { value: 'higher', label: t('settings.playback.play_higher') },
                                 { value: 'skip', label: t('settings.playback.skip') },
                             ]}
+                        />
+                    }
+                />
+                <SettingRow
+                    label={t('settings.playback.prefetch_next_label')}
+                    description={t('settings.playback.prefetch_next_desc')}
+                    control={
+                        <Toggle
+                            checked={prefetchNextAddress === true}
+                            onChange={setPrefetchNextAddress}
                         />
                     }
                 />

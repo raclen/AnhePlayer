@@ -13,5 +13,6 @@ pub mod lyric_window;
 pub mod netease;
 pub mod network;
 pub mod system_util;
+pub mod tray;
 pub mod updater;
 pub mod webdav;

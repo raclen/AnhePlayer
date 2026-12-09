@@ -1,0 +1,71 @@
+name: Desktop Check
+
+on:
+    pull_request:
+        branches:
+            - master
+    push:
+        branches:
+            - master
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: desktop-check-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    check:
+        runs-on: windows-latest
+        timeout-minutes: 30
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v4
+
+            - name: Setup pnpm
+              uses: pnpm/action-setup@v4
+              with:
+                  version: 9
+
+            - name: Setup Node.js
+              uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: pnpm
+
+            - name: Install Rust stable
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt
+
+            - name: Rust cache
+              uses: swatinem/rust-cache@v2
+              with:
+                  workspaces: './src-tauri -> target'
+
+            - name: Install dependencies
+              run: pnpm install --frozen-lockfile
+
+            # 仓库里还有两处历史未格式化文件；这里只静态检查本轮托盘改动涉及的文件，
+            # skip_children 避免 rustfmt 递归到未改动模块。
+            - name: Check Rust formatting
+              run: rustfmt --edition 2021 --check --config skip_children=true src-tauri/src/lib.rs src-tauri/src/commands/mod.rs src-tauri/src/commands/tray.rs
+
+            - name: Run non-UI regression tests
+              run: >-
+                  node --test scripts/desktop-paths.test.cjs scripts/hls-playback.test.cjs
+                  scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs
+                  scripts/plugin-manager-rollback.test.cjs scripts/radio-sources.test.cjs
+                  scripts/sheet-source-binding.test.cjs scripts/song-table-selection.test.cjs
+
+            - name: Check renderer types
+              run: pnpm exec tsc --noEmit
+
+            - name: Build renderer
+              run: pnpm build:tauri-prepare
+
+            # 只做编译检查，不打包、不签名、不创建 Release。
+            - name: Check Rust compile
+              run: cargo check --locked --manifest-path src-tauri/Cargo.toml

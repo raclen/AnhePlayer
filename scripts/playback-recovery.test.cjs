@@ -315,6 +315,7 @@ function trackPlayer({
     policy = 'retry_with_source',
     tracks = 2,
     backupPlatform = 'tx',
+    prefetchNextAddress = false,
 } = {}) {
     const clock = virtualClock();
     const PlayerState = { None: 0, Playing: 1, Paused: 2, Buffering: 3 };
@@ -324,16 +325,21 @@ function trackPlayer({
             'currentMusic',
             'playerState',
             'playbackSource',
-            'quality',
+            'trackQualityOverride',
             'progress',
             'speed',
             'repeatMode',
         ].map((key) => [`${key}Atom`, key]),
     );
     const values = new Map([
-        ['quality', 'high'],
+        ['trackQualityOverride', null],
         ['speed', 1],
         ['progress', { currentTime: 0, duration: Infinity }],
+    ]);
+    const config = new Map([
+        ['playMusic.playError', policy],
+        ['playMusic.defaultQuality', 'high'],
+        ['playMusic.prefetchNextAddress', prefetchNextAddress],
     ]);
     const kv = new Map();
     const playlist = Array.from({ length: tracks }, (_, id) => ({
@@ -446,7 +452,7 @@ function trackPlayer({
             },
         },
         '@infra/appConfig/renderer': {
-            getConfigByKey: (key) => (key === 'playMusic.playError' ? policy : undefined),
+            getConfigByKey: (key) => config.get(key),
         },
         '@infra/downloadManager/renderer': { isDownloaded: () => false },
         '@infra/fsUtil/renderer': {},
@@ -484,7 +490,7 @@ function trackPlayer({
     player.audioController = media;
     player.lyricManager = { fetchLyric() {}, updatePosition() {} };
     player.bindAudioEvents();
-    return { player, media, clock, values, kv, trace, history, PlayerState, ErrorReason };
+    return { player, media, clock, values, kv, trace, history, config, PlayerState, ErrorReason };
 }
 
 test('备源地址和无进度的 playing 不算成功；进度确认后更新来源、清零且保留歌单身份', async () => {
@@ -499,7 +505,7 @@ test('备源地址和无进度的 playing 不算成功；进度确认后更新�
     await clock.advance(100);
     assert.equal(values.get('playerState'), PlayerState.Buffering);
     assert.equal(values.get('playbackSource'), null);
-    assert.equal(values.get('quality'), 'high');
+    assert.equal(values.get('trackQualityOverride'), null);
     assert.deepEqual(history, []);
     assert.equal(
         trace.some(([kind]) => kind === 'toast'),
@@ -521,7 +527,9 @@ test('备源地址和无进度的 playing 不算成功；进度确认后更新�
     assert.equal(values.get('playerState'), PlayerState.Playing);
     assert.equal(values.get('playbackSource').platform, 'tx');
     assert.equal(kv.get('player.currentMusic').id, '1');
-    assert.equal(kv.get('player.currentQuality'), 'standard');
+    assert.equal(values.get('playbackSource').requestedQuality, 'high');
+    assert.equal(values.get('playbackSource').resolvedQuality, 'standard');
+    assert.equal(kv.has('player.currentQuality'), false);
     assert.deepEqual(history, ['1']);
     assert.equal(
         trace.some(([event]) => event === 'search'),
@@ -641,7 +649,235 @@ test('播放中故障会从原进度续播，切音质取流中的旧线路故�
     await clock.advance(6_300);
     assert.equal(values.get('playerState'), PlayerState.Playing);
     assert.equal(values.get('currentMusic').id, '1');
-    assert.equal(values.get('quality'), 'standard');
+    assert.equal(values.get('playbackSource').requestedQuality, 'high');
+    assert.equal(values.get('playbackSource').resolvedQuality, 'standard');
+});
+
+test('仅本曲切换按断点接播，不改默认设置；下一首重新读取默认音质', async () => {
+    const { player, media, clock, values, kv, trace, config } = trackPlayer({
+        provider: async ({ quality, musicItem }) => ({
+            url: `https://fixture.invalid/${musicItem.id}/${quality}`,
+            quality,
+        }),
+    });
+    const first = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await first;
+    media.emit('timeUpdate', { currentTime: 30, duration: 240 });
+
+    const switchQuality = player.setQuality('super');
+    await clock.advance(200);
+    assert.ok(trace.some(([type, seconds]) => type === 'seek' && seconds === 30));
+    media.go();
+    assert.equal(await switchQuality, true);
+    assert.equal(values.get('trackQualityOverride'), 'super');
+    assert.equal(values.get('playbackSource').resolvedQuality, 'super');
+    assert.equal(config.get('playMusic.defaultQuality'), 'high');
+    assert.equal(kv.has('player.currentQuality'), false);
+
+    config.set('playMusic.defaultQuality', 'low');
+    assert.match(media.source.url, /\/super$/);
+    const next = player.playIndex(1);
+    await clock.advance(300);
+    media.go();
+    await next;
+    assert.match(media.source.url, /\/low$/);
+    assert.equal(values.get('trackQualityOverride'), null);
+    assert.equal(values.get('playbackSource').requestedQuality, 'low');
+});
+
+test('手动指定音质拿到其他档位时不替换正在播放的线路', async () => {
+    const { player, media, clock, values, PlayerState } = trackPlayer({
+        provider: async ({ quality }) => ({
+            url: `https://fixture.invalid/${quality}`,
+            quality: quality === 'super' ? 'low' : quality,
+        }),
+    });
+    const first = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await first;
+    const original = media.source;
+    assert.equal(await player.setQuality('super'), false);
+    assert.equal(media.source, original);
+    assert.equal(values.get('playerState'), PlayerState.Playing);
+    assert.equal(values.get('trackQualityOverride'), null);
+});
+
+test('暂停时切换本曲音质不会自动出声，恢复后才公布线路', async () => {
+    const { player, media, clock, values, PlayerState } = trackPlayer({
+        provider: async ({ quality }) => ({ url: `https://fixture.invalid/${quality}`, quality }),
+    });
+    const first = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await first;
+    media.emit('timeUpdate', { currentTime: 27, duration: 180 });
+    player.pause();
+
+    assert.equal(await player.setQuality('low'), true);
+    assert.equal(values.get('playerState'), PlayerState.Paused);
+    assert.equal(values.get('playbackSource'), null);
+    assert.equal(media.go, null);
+
+    player.resume();
+    await clock.advance(200);
+    media.go();
+    await flush();
+    assert.equal(values.get('playbackSource').requestedQuality, 'low');
+    assert.equal(values.get('playbackSource').resolvedQuality, 'low');
+});
+
+test('同一模拟线路：只预取地址，把取流等待移到曲终前，不提前加载音频', async () => {
+    for (const enabled of [false, true]) {
+        const { player, media, clock, trace, history } = trackPlayer({
+            prefetchNextAddress: enabled,
+            provider: ({ quality, musicItem }) => {
+                const source = { url: `https://fixture.invalid/${musicItem.id}`, quality };
+                return musicItem.id === '2' ? clock.after(600, source) : Promise.resolve(source);
+            },
+        });
+        const first = player.playIndex(0);
+        await clock.advance(100);
+        media.go();
+        await first;
+
+        media.emit('timeUpdate', { currentTime: 115, duration: 120 });
+        await clock.advance(800);
+        assert.equal(
+            trace.filter(([event, , id]) => event === 'resolve' && id === '2').length,
+            enabled ? 1 : 0,
+        );
+        assert.match(media.source.url, /\/1$/);
+        assert.deepEqual(history, ['1']);
+
+        await clock.advance(1_000);
+        media.emit('ended');
+        await clock.advance(enabled ? 1_100 : 1_700);
+        media.go();
+        await flush();
+        const [, settled] = trace.find(
+            ([event, details]) => event === 'track-playing' && details.autoAdvanceMs !== undefined,
+        );
+        assert.equal(settled.prefetchedAddress, enabled);
+        assert.equal(settled.autoAdvanceMs, enabled ? 100 : 700);
+        assert.equal(trace.filter(([event, , id]) => event === 'resolve' && id === '2').length, 1);
+        assert.deepEqual(history, ['1', '2']);
+    }
+});
+
+test('暂停取消正在预取的地址，迟到结果不会覆盖手动选择', async () => {
+    let cancelled = false;
+    const { player, media, clock, history, trace } = trackPlayer({
+        tracks: 3,
+        prefetchNextAddress: true,
+        provider: ({ quality, musicItem, signal }) => {
+            const source = { url: `https://fixture.invalid/${musicItem.id}`, quality };
+            if (musicItem.id !== '2') return Promise.resolve(source);
+            signal.addEventListener(
+                'abort',
+                () => {
+                    cancelled = true;
+                },
+                { once: true },
+            );
+            return clock.after(2_000, source);
+        },
+    });
+    const first = player.playIndex(0);
+    await clock.advance(100);
+    media.go();
+    await first;
+    media.emit('timeUpdate', { currentTime: 115, duration: 120 });
+    await clock.advance(200);
+    assert.ok(trace.some(([event, , id]) => event === 'resolve' && id === '2'));
+    player.pause();
+    assert.equal(cancelled, true);
+    const next = player.playIndex(2);
+    await clock.advance(300);
+    media.go();
+    await next;
+    await clock.advance(2_500);
+    assert.match(media.source.url, /\/3$/);
+    assert.deepEqual(history, ['1', '3']);
+});
+
+test('队列筛选保留实际下标、顺序与重复曲目', () => {
+    const { filterQueueEntries } = loadModules(virtualClock())(`${trackRoot}/queueSearch.ts`);
+    const repeated = { id: '1', platform: 'tx', title: 'Ａ Letter', artist: 'Artist' };
+    const queue = [
+        { id: '1', platform: 'wy', title: '另一首', artist: 'Artist' },
+        repeated,
+        { ...repeated, artist: 'Someone else' },
+        repeated,
+    ];
+    assert.deepEqual(
+        Array.from(filterQueueEntries(queue, 'letter ａｒｔｉｓｔ'), ({ index }) => index),
+        [1, 3],
+    );
+    assert.deepEqual(
+        Array.from(filterQueueEntries(queue, '   '), ({ index }) => index),
+        [0, 1, 2, 3],
+    );
+    assert.equal(filterQueueEntries(queue, '不匹配').length, 0);
+});
+
+test('音频规格只根据有效文件头展示，MP3 不推断位深', () => {
+    const { parseAudioStreamSpec } = loadModules(virtualClock())(`${trackRoot}/streamSpec.ts`);
+    const flac = new Uint8Array(42);
+    flac.set(Buffer.from('fLaC'));
+    flac[7] = 34;
+    flac.set([0x17, 0x70, 0x03, 0x70], 18);
+    const lossless = parseAudioStreamSpec(flac);
+    assert.equal(lossless.format, 'FLAC');
+    assert.equal(lossless.sampleRate, 96_000);
+    assert.equal(lossless.bitDepth, 24);
+    assert.equal(parseAudioStreamSpec(flac.subarray(0, 21)), null);
+
+    const wav = Buffer.alloc(36);
+    wav.write('RIFF', 0);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt32LE(48_000, 24);
+    wav.writeUInt16LE(16, 34);
+    assert.equal(parseAudioStreamSpec(wav).sampleRate, 48_000);
+    assert.equal(parseAudioStreamSpec(wav).bitDepth, 16);
+
+    const mp3 = new Uint8Array(421);
+    mp3.set([0xff, 0xfb, 0x90, 0x64]);
+    mp3.set([0xff, 0xfb, 0x90, 0x64], 417);
+    const compressed = parseAudioStreamSpec(mp3);
+    assert.equal(compressed.format, 'MP3');
+    assert.equal(compressed.sampleRate, 44_100);
+    assert.equal(compressed.bitDepth, undefined);
+    assert.equal(parseAudioStreamSpec(mp3.subarray(0, 100)), null);
+});
+
+test('音频规格探测只取头部 Range，服务端不支持分段时不读正文', async () => {
+    const { probeAudioStreamSpec } = loadModules(virtualClock())(`${trackRoot}/streamSpec.ts`);
+    let request;
+    let bodyOpened = false;
+    const result = await probeAudioStreamSpec(
+        'https://fixture.invalid/audio',
+        new AbortController().signal,
+        async (_url, options) => {
+            request = options;
+            return {
+                status: 200,
+                body: {
+                    getReader() {
+                        bodyOpened = true;
+                    },
+                },
+            };
+        },
+    );
+    assert.equal(result, null);
+    assert.equal(request.headers.Range, 'bytes=0-2047');
+    assert.equal(request.signal.aborted, true);
+    assert.equal(bodyOpened, false);
 });
 
 test('暂停恢复和单曲循环复用同一地址，各自等待进度确认', async () => {
