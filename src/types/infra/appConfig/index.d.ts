@@ -90,7 +90,7 @@ interface _IAppConfig {
     /** 默认下载音质 */
     'download.defaultQuality': IMusic.IQualityKey;
     /** 默认下载音质缺失时 */
-    'download.whenQualityMissing': 'higher' | 'lower';
+    'download.whenQualityMissing': 'higher' | 'lower' | 'strict';
     /** 最多同时下载 */
     'download.concurrency': number;
     /** 下载文件名格式 */

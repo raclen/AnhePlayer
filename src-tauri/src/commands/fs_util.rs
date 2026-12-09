@@ -1,20 +1,68 @@
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// 临时文件序号：并发写同一目标时避免临时文件互相覆盖
+static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 原子写：先写同目录临时文件，再 rename 覆盖目标。
+/// 写入过程（断电/强杀）不会截断已有文件；rename 失败会短暂重试，
+/// 仍失败则清理临时文件并返回错误，不回退为直接覆盖写。
+fn write_atomic(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = format!("{}.{}-{}.tmp", path, std::process::id(), seq);
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    for attempt in 0..3 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if attempt == 2 {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(err.to_string());
+                }
+                // Windows 上目标文件可能被杀毒/其他进程短暂占用，稍候重试
+                std::thread::sleep(Duration::from_millis(20 * (attempt as u64 + 1)));
+            }
+        }
+    }
+    Err("atomic write failed".to_string())
+}
 
 #[tauri::command]
-pub fn fs_write_file(path: String, content: serde_json::Value, is_binary: bool) -> Result<(), String> {
+pub fn fs_write_file(
+    path: String,
+    content: serde_json::Value,
+    is_binary: bool,
+) -> Result<(), String> {
     if is_binary {
         if let Some(arr) = content.as_array() {
-            let bytes: Vec<u8> = arr.iter().filter_map(|v| v.as_u64().map(|n| n as u8)).collect();
-            fs::write(path, bytes).map_err(|e| e.to_string())?;
-            return Ok(());
+            let bytes: Vec<u8> = arr
+                .iter()
+                .filter_map(|v| v.as_u64().map(|n| n as u8))
+                .collect();
+            return write_atomic(&path, &bytes);
         }
     }
     if let Some(s) = content.as_str() {
-        fs::write(path, s).map_err(|e| e.to_string())?;
-        return Ok(());
+        return write_atomic(&path, s.as_bytes());
     }
     Err("Invalid content format".to_string())
+}
+
+/// 排他创建空文件：成功返回 true，已存在返回 false。
+/// 供下载等场景「占住」目标路径，避免并发任务同时选中同一文件名互相覆盖。
+#[tauri::command]
+pub fn fs_create_exclusive(path: String) -> Result<bool, String> {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -26,6 +74,17 @@ pub fn fs_read_file(path: String, encoding: Option<String>) -> Result<serde_json
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     let json_bytes: Vec<serde_json::Value> = bytes.into_iter().map(|b| serde_json::Value::from(b)).collect();
     Ok(serde_json::Value::Array(json_bytes))
+}
+
+/// 读取文件头部指定字节数（上限 64KB），供下载文件头校验使用
+#[tauri::command]
+pub fn fs_read_head(path: String, length: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut file = fs::File::open(&path).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; length.min(65536)];
+    let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+    buf.truncate(n);
+    Ok(buf)
 }
 
 #[tauri::command]

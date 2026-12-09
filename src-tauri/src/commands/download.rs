@@ -94,9 +94,7 @@ async fn download_inner(
 ) -> Result<DownloadFileResult, String> {
     let settings = network::read_settings();
     let client = network::apply(
-        reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
-            .connect_timeout(Duration::from_secs(30)),
+        reqwest::Client::builder().connect_timeout(Duration::from_secs(30)),
         &settings,
     )
     .build()

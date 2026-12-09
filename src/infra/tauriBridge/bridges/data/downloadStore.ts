@@ -35,7 +35,8 @@ import { joinPath, extOf, dirnameOf } from './pathUtils';
 import {
     getUserDataDir,
     getUserDataFile,
-    isFile,
+    createExclusiveFile,
+    readFileHead,
     removePath,
     renamePath,
     ensureDir,
@@ -60,6 +61,27 @@ const MIME_TO_EXT: Record<string, string> = {
 
 /** 支持嵌入封面/歌词的扩展名（lofty 可写 picture 与歌词字段的容器格式） */
 const TAG_WRITE_EXTS = new Set(['.mp3', '.m4a', '.flac', '.ogg', '.opus']);
+
+/** 各平台加密容器的扩展名：下载回来无法播放，也不应写入用户目录 */
+const ENCRYPTED_EXT_RE =
+    /\.(mflac|mflac0|mgg|mgg1|mggl|mmp4|qmcflac|qmcogg|qmc0|qmc2|qmc3|ncm|kwm|tm0|tm2|tm3)$/i;
+
+/** 音频文件头魔数校验：拦截加密容器与错误页冒充音频 */
+function looksLikeAudio(head: Uint8Array): boolean {
+    if (head.length < 4) return false;
+    const ascii = (start: number, end: number) =>
+        String.fromCharCode(...Array.from(head.slice(start, end)));
+    if (ascii(0, 3) === 'ID3') return true; // MP3（带 ID3 标签）
+    if (head[0] === 0xff && (head[1] & 0xe0) === 0xe0) return true; // MPEG / ADTS 帧同步
+    if (ascii(0, 4) === 'fLaC') return true; // FLAC
+    if (ascii(0, 4) === 'OggS') return true; // OGG / OPUS
+    if (head.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WAVE') return true; // WAV
+    if (head.length >= 8 && ascii(4, 8) === 'ftyp') return true; // M4A / MP4
+    if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
+        return true; // WebM
+    }
+    return false;
+}
 
 interface IDownloadData {
     tasks: IDownloadTask[];
@@ -401,16 +423,34 @@ class DownloadStore {
         // 2. 延迟获取媒体源（任务真正开始执行时才请求；失败自动重试一次，插件可能刚装好/处于瞬时空档）
         let sourceError = '';
         if (musicItem && !task.mediaSource) {
+            const requestedQuality = task.quality;
             for (let attempt = 0; attempt < 2 && !task.mediaSource; attempt += 1) {
                 if (attempt > 0) await delay(800);
                 if (this.isStale(task.id, generation)) return;
                 try {
-                    const source = await this.fetchMediaSource(musicItem, task.quality);
+                    const source = await this.fetchMediaSource(musicItem, requestedQuality);
                     if (source?.url) {
-                        task.mediaSource = safeStringify(source);
-                        if (source.quality && source.quality !== task.quality) {
+                        if (source.quality && source.quality !== requestedQuality) {
+                            const requestedRank = QUALITY_KEYS.indexOf(requestedQuality);
+                            const actualRank = QUALITY_KEYS.indexOf(source.quality);
+                            const isLower =
+                                requestedRank >= 0 && actualRank >= 0 && actualRank < requestedRank;
+                            if (
+                                isLower &&
+                                this.config['download.whenQualityMissing'] === 'strict'
+                            ) {
+                                // 严格模式：不接受降级，失败即报错（用户可手动重试）
+                                throw new Error(
+                                    `音质不可用：请求 ${requestedQuality}，插件仅返回 ${source.quality}`,
+                                );
+                            }
+                            // 实际音质与请求不一致：旧断点可能来自另一份文件，清空后重下
+                            if (task.tempPath) await removePath(task.tempPath);
+                            task.downloadedBytes = 0;
+                            task.totalBytes = 0;
                             task.quality = source.quality;
                         }
+                        task.mediaSource = safeStringify(source);
                     } else {
                         sourceError = '插件未返回可用音源';
                     }
@@ -452,6 +492,11 @@ class DownloadStore {
         if (source.userAgent) headers['User-Agent'] = source.userAgent;
 
         try {
+            // 拒绝加密容器格式的直链（下载回来无法播放，也无法写入标签）
+            const urlPath = source.url.split('?')[0];
+            if (ENCRYPTED_EXT_RE.test(urlPath)) {
+                throw new Error('音源返回加密格式，已拒绝下载');
+            }
             // 确保下载目录存在
             const parentDir = dirnameOf(task.tempPath!);
             if (parentDir) {
@@ -472,16 +517,31 @@ class DownloadStore {
 
             if (this.isStale(task.id, generation)) return;
 
-            // 5. 扩展名推断 + 重名避让 + rename
+            // 5. 文件头校验：拒绝加密容器/错误页冒充音频；失败时清掉临时文件，重试即全量重下
+            const head = await readFileHead(task.tempPath!, 64);
+            if (!head || !looksLikeAudio(head)) {
+                await removePath(task.tempPath!);
+                task.downloadedBytes = 0;
+                task.totalBytes = 0;
+                throw new Error('下载内容不是有效音频（可能是加密格式或错误页）');
+            }
+
+            // 6. 扩展名推断 + 重名避让（排他占位）+ rename
             const mime = (result?.contentType ?? '').split(';')[0].trim().toLowerCase();
             const ext = MIME_TO_EXT[mime] ?? '.mp3';
             const finalPath = await this.resolveFinalPath(baseFilePath, ext);
-            await renamePath(task.tempPath!, finalPath);
+            try {
+                await renamePath(task.tempPath!, finalPath);
+            } catch (err) {
+                // rename 失败时释放占位文件，避免 0 字节空文件占用文件名
+                await removePath(finalPath);
+                throw err;
+            }
             task.filePath = finalPath;
 
-            // 6. 原子收尾
+            // 7. 原子收尾
             const completed = await this.completeDownload(task, musicItem, baseFilePath);
-            // 7. 嵌入封面/歌词标签（尽力而为，不阻断任务完成）
+            // 8. 嵌入封面/歌词标签（尽力而为，不阻断任务完成）
             if (completed) {
                 void this.embedMetadata(task, musicItem);
             }
@@ -490,6 +550,19 @@ class DownloadStore {
             // 用户取消（pause/remove/retry 已处理状态），静默退出
             if (message.includes('cancelled')) return;
             if (this.isStale(task.id, generation)) return;
+
+            // 平台直链过期：重新取址后自动重试一次（每任务仅自动恢复一次，防止死循环）
+            if (/HTTP (401|403|410)\b/.test(message) && !task.expiredRetry) {
+                task.expiredRetry = true;
+                task.mediaSource = null;
+                task.status = 'pending';
+                task.error = null;
+                task.updatedAt = Date.now();
+                this.file.scheduleSave();
+                this.emitTaskEvent({ task: cloneTask(task), type: 'status-changed' });
+                this.enqueueTask(task.id);
+                return;
+            }
 
             task.status = 'error';
             task.error = message;
@@ -537,11 +610,12 @@ class DownloadStore {
         }
     }
 
-    /** 从 Content-Type 推断扩展名，重名自动追加数字后缀 */
+    /** 从 Content-Type 推断扩展名，用排他创建占位避免并发任务选中同一文件互相覆盖 */
     private async resolveFinalPath(base: string, ext: string): Promise<string> {
         let candidate = base + ext;
         let suffix = 1;
-        while (await isFile(candidate)) {
+        // createExclusiveFile 成功即由本任务占住该路径（0 字节占位），rename 时直接覆盖
+        while (!(await createExclusiveFile(candidate))) {
             candidate = `${base} (${suffix})${ext}`;
             suffix += 1;
             if (suffix > 500) break;
@@ -593,6 +667,7 @@ class DownloadStore {
 
         // 清空 mediaSource 强制延迟到执行时重新获取
         task.mediaSource = null;
+        task.expiredRetry = false;
         task.status = 'pending';
         task.error = null;
         task.updatedAt = Date.now();
@@ -613,6 +688,7 @@ class DownloadStore {
         task.mediaSource = null;
         task.status = 'pending';
         task.error = null;
+        task.expiredRetry = false;
         task.downloadedBytes = 0;
         task.totalBytes = 0;
         task.updatedAt = Date.now();

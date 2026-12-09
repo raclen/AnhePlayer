@@ -11,6 +11,7 @@ import {
     readLxBuiltinMessage,
     readLxFailure,
     readLxUpdateAlert,
+    throwIfLxCancelled,
     type LxFailure,
     type LxUpdateAlert,
 } from '../common/lxRuntime';
@@ -41,7 +42,7 @@ interface IWorkerMessage {
 }
 
 interface IWaiter {
-    timer: ReturnType<typeof setTimeout>;
+    dispose: () => void;
     deadline: number;
     allowBuiltinMessage: boolean;
     resolve: (response: IWorkerMessage) => void;
@@ -162,7 +163,7 @@ export class LxPluginHost {
         const waiter = this.waiters.get(data.id);
         if (!waiter) return;
         this.waiters.delete(data.id);
-        clearTimeout(waiter.timer);
+        waiter.dispose();
         this.cancelHttpForCall(data.id);
         if (data.type === 'init_error' || data.type === 'call_error') {
             // 只传播结构化故障。现有搜索/歌单提示来自应用自己的适配器。
@@ -294,6 +295,7 @@ export class LxPluginHost {
         method: string,
         args: any[],
         timeoutMs?: number,
+        signal?: AbortSignal,
     ): Promise<any> {
         const id = `call_${++this.seq}`;
         // 汽水搜索的鉴权和分页歌单要发多次请求；不要把取流的等待上限套到这些目录功能上。
@@ -308,6 +310,7 @@ export class LxPluginHost {
         const response = await this.request(
             { type: 'call_method', id, platform, method, args, timeoutMs: timeout },
             timeout,
+            signal,
         );
         return response.result;
     }
@@ -315,20 +318,34 @@ export class LxPluginHost {
     private request(
         message: { id: string; type: string; [key: string]: unknown },
         timeoutMs: number,
+        signal?: AbortSignal,
     ): Promise<IWorkerMessage> {
         const { id } = message;
         if (this.stopped) return Promise.reject(new LxRuntimeError({ code: 'worker-stopped' }));
         return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                this.waiters.delete(id);
+            throwIfLxCancelled(signal);
+            const dispose = () => {
+                clearTimeout(timer);
+                signal?.removeEventListener('abort', cancel);
+            };
+            const stop = (code: 'timeout' | 'cancelled') => {
+                if (!this.waiters.delete(id)) return;
+                dispose();
                 this.cancelHttpForCall(id);
-                if (!this.stopped) this.worker.postMessage({ type: 'cancel_call', id });
-                reject(new LxRuntimeError({ code: 'timeout' }));
-            }, timeoutMs);
+                reject(new LxRuntimeError({ code }));
+                try {
+                    if (!this.stopped) this.worker.postMessage({ type: 'cancel_call', id });
+                } catch {
+                    // 等待方和有归属的原生请求已清理。
+                }
+            };
+            const timer = setTimeout(() => stop('timeout'), timeoutMs);
+            const cancel = () => stop('cancelled');
+            signal?.addEventListener('abort', cancel, { once: true });
             this.waiters.set(id, {
+                dispose,
                 resolve,
                 reject,
-                timer,
                 deadline: performance.now() + timeoutMs,
                 allowBuiltinMessage:
                     message.type === 'call_method' && message.method !== 'getMediaSource',
@@ -336,7 +353,7 @@ export class LxPluginHost {
             try {
                 this.worker.postMessage(message);
             } catch {
-                clearTimeout(timer);
+                dispose();
                 this.waiters.delete(id);
                 reject(new LxRuntimeError({ code: 'invalid-request' }));
             }
@@ -347,7 +364,7 @@ export class LxPluginHost {
         if (this.stopped) return;
         this.stopped = true;
         for (const waiter of this.waiters.values()) {
-            clearTimeout(waiter.timer);
+            waiter.dispose();
             waiter.reject(new LxRuntimeError({ code: cause }));
         }
         this.waiters.clear();

@@ -16,18 +16,6 @@ export function summarizeSource(url?: string | null) {
     }
 }
 
-export function summarizeMusic(item?: IMedia.IMediaBase | null) {
-    if (!item) return null;
-    const music = item as IMusic.IMusicItem;
-    return {
-        platform: item.platform,
-        // 本地曲目等可能使用路径或 URL 作为 ID，不保存这些值。
-        id: /^[\w-]{1,128}$/.test(String(item.id)) ? String(item.id) : '[redacted]',
-        title: music.title,
-        artist: music.artist,
-    };
-}
-
 /** 参考移动端安全错误分类，不保存原始 message、cause、stack 或 HLS 响应正文。 */
 export function summarizePlaybackError(error: unknown) {
     const value = error as any;
@@ -48,7 +36,12 @@ export function summarizePlaybackError(error: unknown) {
         type: safeLabel(value?.type),
         details: safeLabel(value?.details),
         code: typeof value?.code === 'number' ? value.code : undefined,
-        status: typeof value?.response?.code === 'number' ? value.response.code : undefined,
+        status:
+            typeof value?.status === 'number'
+                ? value.status
+                : typeof value?.response?.code === 'number'
+                  ? value.response.code
+                  : undefined,
         fatal: typeof value?.fatal === 'boolean' ? value.fatal : undefined,
     };
 }

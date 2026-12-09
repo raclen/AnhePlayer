@@ -39,6 +39,8 @@ export interface IDownloadTask {
     musicItemRaw: string | null;
     /** 错误信息 */
     error: string | null;
+    /** 直链过期（401/403/410）后是否已自动重取址重试过一次，防止无限循环 */
+    expiredRetry?: boolean;
     /** 创建时间 */
     createdAt: number;
     /** 更新时间 */

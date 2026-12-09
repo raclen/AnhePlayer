@@ -181,9 +181,45 @@ fn dir_size(dir: &std::path::Path, depth: u32) -> u64 {
     total
 }
 
-/// 清除 WebView 浏览数据（cookies/localStorage/IndexedDB/缓存）。
-/// 注意：Tauri 未提供按类型清除的 API，此处为全量清除。
+/// 清除 WebView 缓存（磁盘缓存与 CacheStorage）。
+/// 注意：Windows 下只清缓存类数据，保留 cookies、localStorage、IndexedDB
+/// （播放状态、搜索历史、电台收藏依赖它们）。非 Windows 平台没有按类型
+/// 清除的接口，退回 Tauri 的全量清除。
 #[tauri::command]
 pub fn clear_cache(window: WebviewWindow) -> Result<(), String> {
-    window.clear_all_browsing_data().map_err(|e| e.to_string())
+    #[cfg(target_os = "windows")]
+    {
+        use webview2_com::ClearBrowsingDataCompletedHandler;
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Profile2, ICoreWebView2_13,
+            COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE,
+            COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
+        };
+        use windows_core::Interface;
+
+        window
+            .with_webview(|webview| unsafe {
+                let result = (|| -> windows_core::Result<()> {
+                    let profile = webview
+                        .controller()
+                        .CoreWebView2()?
+                        .cast::<ICoreWebView2_13>()?
+                        .Profile()?
+                        .cast::<ICoreWebView2Profile2>()?;
+                    profile.ClearBrowsingData(
+                        COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE
+                            | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE,
+                        &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
+                    )
+                })();
+                if let Err(error) = result {
+                    log::warn!("[cache] 清除 WebView 缓存失败: {error}");
+                }
+            })
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        window.clear_all_browsing_data().map_err(|e| e.to_string())
+    }
 }

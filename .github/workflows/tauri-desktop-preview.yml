@@ -67,7 +67,7 @@ jobs:
             - run: pnpm install --frozen-lockfile
 
             - name: Run non-UI regression tests
-              run: node --test scripts/desktop-paths.test.cjs scripts/hls-playback.test.cjs scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/radio-sources.test.cjs
+              run: node --test scripts/desktop-paths.test.cjs scripts/hls-playback.test.cjs scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs scripts/radio-sources.test.cjs
 
             - name: Package preview
               env:

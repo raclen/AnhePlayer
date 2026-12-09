@@ -82,16 +82,37 @@ export function boundedTimeout(value: unknown, fallback: number, max: number): n
         : fallback;
 }
 
-export function withLxTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+export function throwIfLxCancelled(signal?: AbortSignal): void {
+    if (signal?.aborted) throw new LxRuntimeError({ code: 'cancelled' });
+}
+
+export function withLxTimeout<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+): Promise<T> {
     return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new LxRuntimeError({ code: 'timeout' })), timeoutMs);
+        const finish = () => {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', cancel);
+        };
+        const cancel = () => {
+            finish();
+            reject(new LxRuntimeError({ code: 'cancelled' }));
+        };
+        const timer = setTimeout(() => {
+            finish();
+            reject(new LxRuntimeError({ code: 'timeout' }));
+        }, timeoutMs);
+        if (signal?.aborted) cancel();
+        else signal?.addEventListener('abort', cancel, { once: true });
         promise.then(
             (value) => {
-                clearTimeout(timer);
+                finish();
                 resolve(value);
             },
             (error) => {
-                clearTimeout(timer);
+                finish();
                 reject(error);
             },
         );

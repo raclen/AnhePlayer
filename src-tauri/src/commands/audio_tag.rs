@@ -45,7 +45,6 @@ async fn download_cover(url: &str) -> Result<(Vec<u8>, MimeType), String> {
     let settings = network::read_settings();
     let client = network::apply(
         reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
             .redirect(reqwest::redirect::Policy::limited(5))
             .timeout(Duration::from_secs(15)),
         &settings,

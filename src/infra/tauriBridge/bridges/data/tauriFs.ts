@@ -22,6 +22,25 @@ export async function writeTextFile(path: string, content: string): Promise<bool
     }
 }
 
+/** 排他创建空文件以占住路径；返回 false 表示路径已被占用 */
+export async function createExclusiveFile(path: string): Promise<boolean> {
+    try {
+        return !!(await tauriInvoke<boolean>('fs_create_exclusive', { path }));
+    } catch {
+        return false;
+    }
+}
+
+/** 读取文件头部字节（用于音频文件头校验）；读取失败返回 null */
+export async function readFileHead(path: string, length: number): Promise<Uint8Array | null> {
+    try {
+        const res = await tauriInvoke<number[]>('fs_read_head', { path, length });
+        return Array.isArray(res) ? new Uint8Array(res) : null;
+    } catch {
+        return null;
+    }
+}
+
 export async function ensureDir(path: string): Promise<void> {
     if (!path) return;
     try {

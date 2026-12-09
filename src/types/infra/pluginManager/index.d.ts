@@ -32,6 +32,8 @@ export interface ICallPluginMethodParams<
     args: Parameters<IPlugin.IPluginInstanceMethods[T]>;
     /** 调用方可缩短 Worker 的单次等待时间。 */
     timeoutMs?: number;
+    /** 同一 WebView 内取消本次调用，不传给第三方脚本。 */
+    signal?: AbortSignal;
 }
 
 /** getMediaSource adapter 所需的参数 */
@@ -48,6 +50,11 @@ export interface IGetMediaSourceParams {
     budgetMs?: number;
     /** 检测或已完成换源匹配时，只请求指定音源。 */
     exactSource?: boolean;
+    /** 默认对短暂网络故障重试一次；限额内刷新地址时可关闭。 */
+    retryTransient?: boolean;
+    signal?: AbortSignal;
+    /** 重定向匹配结束后通知调用方，避免恢复时重复尝试实际正在取流的插件。 */
+    onPluginAttempt?: (hash: string) => void;
     /** 只在最终无可用音源时回传脱敏失败详情；保持原有 null 返回协议。 */
     onFailure?: (failure: LxMediaFailure) => void;
 }
@@ -58,6 +65,10 @@ export interface IGetMediaSourceResult extends IPlugin.IMediaSourceResult {
     quality: IMusic.IQualityKey;
     /** 跨平台重定向时的实际播放平台。 */
     sourcePlatform?: string;
+    /** 实际取流插件，可能与发起请求的插件不同。 */
+    resolvedPluginHash?: string;
+    /** 跨目录重定向匹配到的目标歌曲，供重新取流时使用。 */
+    sourceMusic?: IMusic.IMusicItem;
 }
 
 /** 插件缓存数据（供首帧渲染使用） */

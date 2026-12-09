@@ -34,6 +34,7 @@ import {
     boundedTimeout,
     LX_MEDIA_BUDGET_MS,
     LxRuntimeError,
+    throwIfLxCancelled,
     withLxTimeout,
     type LxPluginUpdateNotice,
 } from '@infra/pluginManager/common/lxRuntime';
@@ -437,7 +438,8 @@ class TauriPluginManagerService {
     public async callPluginMethod(params: ICallPluginMethodParams): Promise<any> {
         await this.pluginsReadyPromise;
 
-        const { hash, platform, method, args, timeoutMs } = params;
+        const { hash, platform, method, args, timeoutMs, signal } = params;
+        throwIfLxCancelled(signal);
 
         // 支持通过 hash 或 platform 查找
         let loaded: ILoadedPlugin | undefined;
@@ -477,10 +479,17 @@ class TauriPluginManagerService {
         // 调用插件方法
         let result: any;
         if (loaded.host) {
-            result = await loaded.host.callMethod(pluginPlatform, method, processedArgs, timeoutMs);
+            result = await loaded.host.callMethod(
+                pluginPlatform,
+                method,
+                processedArgs,
+                timeoutMs,
+                signal,
+            );
         } else {
             result = await (loaded.instance as any)[method].apply(loaded.instance, processedArgs);
         }
+        throwIfLxCancelled(signal);
 
         // afterCall：标准化输出
         if (normalizer?.afterCall) {
@@ -812,6 +821,7 @@ class TauriPluginManagerService {
         params: IGetMediaSourceAdapterParams,
     ): Promise<IGetMediaSourceResult | null> {
         await this.pluginsReadyPromise;
+        throwIfLxCancelled(params.signal);
 
         const deadline =
             performance.now() +
@@ -833,12 +843,15 @@ class TauriPluginManagerService {
                 target,
                 Math.min(6_000, Math.floor(deadline - performance.now())),
                 (p) => this.callPluginMethod(p),
+                params.signal,
             ).catch((): null => null);
+            throwIfLxCancelled(params.signal);
             if (matched) musicItem = matched;
             else resolvedHash = params.hash;
         }
         const lxQualities = this.plugins.get(resolvedHash)?.delegate.lxQualities;
         const remaining = () => Math.max(1, Math.floor(deadline - performance.now()));
+        params.onPluginAttempt?.(resolvedHash);
         const result = await withLxTimeout(
             getMediaSourceAdapter(
                 {
@@ -851,11 +864,16 @@ class TauriPluginManagerService {
                 (p) => this.callPluginMethod(p),
             ),
             remaining(),
+            params.signal,
         );
-        if (result && resolvedHash !== params.hash && target && musicItem !== params.musicItem) {
-            return { ...result, sourcePlatform: target.platform };
-        }
-        return result;
+        if (!result) return null;
+        return {
+            ...result,
+            resolvedPluginHash: resolvedHash,
+            ...(resolvedHash !== params.hash && target && musicItem !== params.musicItem
+                ? { sourcePlatform: target.platform, sourceMusic: musicItem }
+                : {}),
+        };
     }
 
     /** getLyric 适配器（含本地文件、插件、lrcUrl、自动匹配多步回退） */

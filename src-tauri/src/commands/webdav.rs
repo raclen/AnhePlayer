@@ -13,9 +13,7 @@ use super::network;
 fn client() -> reqwest::Client {
     let settings = network::read_settings();
     network::apply(
-        reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
-            .connect_timeout(Duration::from_secs(15)),
+        reqwest::Client::builder().connect_timeout(Duration::from_secs(15)),
         &settings,
     )
     .build()

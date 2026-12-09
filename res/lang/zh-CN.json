@@ -260,8 +260,11 @@
         "collapse_player_detail": "收起播放详情",
         "play_all": "播放全部",
         "start_timeout": "音源加载超时，已停止播放，请重试或更换音源",
-        "source_fallback_hint": "原音源「{{original}}」不可用，已自动切换到「{{platform}}」，播放内容可能与原曲不一致",
-        "source_fallback_toast": "「{{original}}」音源不可用，已切换到「{{platform}}」，播放内容可能与原曲不一致"
+        "source_unavailable": "这首歌暂时无法播放，请重试或更换音源",
+        "autoplay_blocked": "自动播放被拦截，请手动点击播放",
+        "source_same_catalog_toast": "已切换到同平台的备用音源，继续播放",
+        "source_fallback_hint": "已从「{{original}}」切换到「{{platform}}」，播放版本可能与原曲不同",
+        "source_fallback_toast": "已从「{{original}}」切换到「{{platform}}」继续播放"
     },
     "lyric": {
         "search": "搜索歌词",
@@ -527,6 +530,7 @@
             "when_quality_missing_desc": "下载所选音质不可用时的行为",
             "download_lower": "下载更低音质",
             "download_higher": "下载更高音质",
+            "download_strict": "不降级，直接报错",
             "concurrency_label": "同时下载数量",
             "concurrency_desc": "最多同时下载的任务数",
             "filename_format_label": "文件名格式",

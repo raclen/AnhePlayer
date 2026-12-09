@@ -586,6 +586,29 @@ test('Worker 宿主不回退 WebView fetch，销毁后取消原生请求且忽�
         },
     });
     assert.ok(ipc[1].params.options.timeout > 0 && ipc[1].params.options.timeout <= 5000);
+
+    const controller = new AbortController();
+    const cancelled = host.callMethod('测试', 'search', [], 5000, controller.signal);
+    const cancelId = worker.sent.at(-1).id;
+    const lateFirst = resolveLate;
+    worker.receive({
+        type: 'host_request',
+        id: cancelId,
+        reqId: 'req_3',
+        payload: { url: 'https://fixture.invalid/search', method: 'get' },
+    });
+    const lateCancelled = resolveLate;
+    controller.abort();
+    await assert.rejects(cancelled, { message: 'cancelled' });
+    assert.deepEqual(worker.sent.at(-1), { type: 'cancel_call', id: cancelId });
+    assert.deepEqual(
+        ipc.filter(({ command }) => command === 'cancel_http_request'),
+        [{ command: 'cancel_http_request', params: { requestId: ipc[2].params.requestId } }],
+    );
+    lateCancelled({ statusCode: 200, body: '{}' });
+    await flush();
+    assert.ok(!worker.sent.some((message) => message.reqId === 'req_3'));
+
     host.terminate();
     await assert.rejects(first, { message: 'worker-stopped' });
     assert.equal(worker.stopped, true);
@@ -593,7 +616,7 @@ test('Worker 宿主不回退 WebView fetch，销毁后取消原生请求且忽�
         command: 'cancel_http_request',
         params: { requestId: ipc[1].params.requestId },
     });
-    resolveLate({ statusCode: 200, body: '{}' });
+    lateFirst({ statusCode: 200, body: '{}' });
     await flush();
     assert.ok(!worker.sent.some((message) => message.reqId === 'req_2'));
 });
@@ -674,6 +697,31 @@ test('跨平台换源使用匹配到的目标 ID，拒绝同名异歌和伴奏�
     });
     assert.equal(match.id, 'kg-id');
     assert.equal(match.platform, target.platform);
+});
+
+test('跨平台近时长候选优先同专辑，缺少接近版本时仍保留原容差', async () => {
+    const { findMatchingMusicOnPlugin } = createLoader()(
+        'infra/tauriBridge/bridges/pluginManager/trackMatcher',
+    );
+    const source = {
+        id: 'fixture',
+        platform: 'tx',
+        title: '同名',
+        artist: '甲乐队',
+        duration: 200,
+        album: '原版',
+    };
+    const target = { hash: 'other', platform: 'kw', supportedMethod: ['search'] };
+    const item = (id, duration, album) => ({ ...source, id, duration, album });
+    const collect = (data) =>
+        findMatchingMusicOnPlugin(source, target, 200, async () => ({ data }));
+    const original = item('same-album', 204, '原版');
+    const compilation = item('compilation', 200, '合辑');
+    const wideMatch = item('wide', 215, '原版');
+    assert.equal((await collect([compilation, wideMatch, original])).id, 'same-album');
+    assert.equal((await collect([wideMatch, compilation])).id, 'compilation');
+    assert.equal((await collect([wideMatch])).id, 'wide');
+    assert.equal(await collect([item('unrelated-duration', 221, '原版')]), null);
 });
 
 test('同名重装关闭旧 Worker，自动更新写盘失败只关闭候选 Worker', async (t) => {

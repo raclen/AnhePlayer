@@ -88,6 +88,7 @@ export function DownloadSection() {
                         options={[
                             { value: 'lower', label: t('settings.download.download_lower') },
                             { value: 'higher', label: t('settings.download.download_higher') },
+                            { value: 'strict', label: t('settings.download.download_strict') },
                         ]}
                     />
                 }

@@ -145,6 +145,7 @@ pub fn run() {
             // Fs Util
             fs_write_file,
             fs_read_file,
+            fs_read_head,
             fs_is_file,
             fs_is_folder,
             fs_remove,
@@ -152,6 +153,7 @@ pub fn run() {
             fs_copy_file,
             fs_read_dir,
             fs_rename,
+            fs_create_exclusive,
             // HTTP Request / Forwarder
             http_request,
             cancel_http_request,

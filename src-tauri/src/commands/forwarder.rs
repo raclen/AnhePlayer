@@ -285,9 +285,7 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle) {
 
     let settings = network::read_settings();
     let mut client_builder = network::apply_blocking(
-        reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
-            .connect_timeout(Duration::from_secs(15)),
+        reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)),
         &settings,
     );
     if let Some((host, resolved_address)) = &public_resolution {

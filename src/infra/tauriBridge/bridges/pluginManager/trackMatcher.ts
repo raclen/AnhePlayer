@@ -7,7 +7,7 @@
  * - 自动匹配跳过不可信候选，避免无关搜索结果污染本地缓存。
  */
 import { LOCAL_PLUGIN_NAME } from '@common/constant';
-import { withLxTimeout } from '@infra/pluginManager/common/lxRuntime';
+import { throwIfLxCancelled, withLxTimeout } from '@infra/pluginManager/common/lxRuntime';
 import type { ICallPluginMethodParams } from '@appTypes/infra/pluginManager';
 
 export interface IMatchQuery {
@@ -307,7 +307,9 @@ export async function findMatchingMusicOnPlugin(
     plugin: IPlugin.IPluginDelegate,
     timeoutMs: number,
     callPluginMethod: (params: ICallPluginMethodParams<'search'>) => Promise<any>,
+    signal?: AbortSignal,
 ): Promise<IMusic.IMusicItem | null> {
+    throwIfLxCancelled(signal);
     if (
         timeoutMs <= 0 ||
         !plugin.supportedMethod.includes('search') ||
@@ -324,8 +326,10 @@ export async function findMatchingMusicOnPlugin(
             method: 'search',
             args: [query.keyword, 1, 'music'],
             timeoutMs,
+            ...(signal ? { signal } : {}),
         }),
         timeoutMs,
+        signal,
     );
     const items: IMusic.IMusicItem[] = Array.isArray(result?.data) ? result.data : [];
     const targetArtists = splitArtists(query.artist);
@@ -350,7 +354,23 @@ export async function findMatchingMusicOnPlugin(
             duration <= 0 || candidateDuration <= 0 || Math.abs(duration - candidateDuration) <= 20
         );
     });
-    const [best] = rankTrackCandidates(eligible, query.title, query.artist, duration);
+    const ranked = rankTrackCandidates(eligible, query.title, query.artist, duration);
+    const album = stripPunctuation(normalizeText(musicItem.album));
+    // 保留原有宽容差；时长接近、歌名一致的条目优先选同专辑。
+    const exactName = stripPunctuation(title);
+    const close = ranked.filter((item) => {
+        const candidateDuration = toDurationSeconds(item.duration);
+        return (
+            duration > 0 &&
+            candidateDuration > 0 &&
+            Math.abs(duration - candidateDuration) <= 5 &&
+            stripPunctuation(normalizeText(item.title)) === exactName
+        );
+    });
+    const best =
+        (album && close.find((item) => stripPunctuation(normalizeText(item.album)) === album)) ||
+        close[0] ||
+        ranked[0];
     return best ? { ...best, id: String(best.id), platform: plugin.platform } : null;
 }
 

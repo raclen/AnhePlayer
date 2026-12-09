@@ -23,6 +23,7 @@ import {
     isLxRetryable,
     LX_MEDIA_ATTEMPT_MS,
     LX_MEDIA_BUDGET_MS,
+    throwIfLxCancelled,
     withLxTimeout,
     type LxFailure,
 } from '../common/lxRuntime';
@@ -82,7 +83,9 @@ export async function getMediaSourceAdapter(
     params: IGetMediaSourceAdapterParams,
     callPluginMethod: CallPluginMethodFn,
 ): Promise<IGetMediaSourceResult | null> {
-    const { musicItem, quality, qualityOrder, qualityFallbackOrder, hash, lxQualities } = params;
+    const { musicItem, quality, qualityOrder, qualityFallbackOrder, hash, lxQualities, signal } =
+        params;
+    throwIfLxCancelled(signal);
     const budgetMs = boundedTimeout(params.budgetMs, LX_MEDIA_BUDGET_MS, LX_MEDIA_BUDGET_MS);
     const deadline = performance.now() + budgetMs;
     const remaining = () => Math.floor(deadline - performance.now());
@@ -99,6 +102,7 @@ export async function getMediaSourceAdapter(
                 if (remaining() <= RETRY_DELAY_MS) break;
                 await delay(RETRY_DELAY_MS);
             }
+            throwIfLxCancelled(signal);
             const left = remaining();
             if (left <= 0) break qualities;
             const timeoutMs = Math.min(left, LX_MEDIA_ATTEMPT_MS);
@@ -111,9 +115,12 @@ export async function getMediaSourceAdapter(
                         method: 'getMediaSource',
                         args: [musicItem, currentQuality],
                         timeoutMs,
+                        ...(signal ? { signal } : {}),
                     }),
                     timeoutMs,
+                    signal,
                 );
+                throwIfLxCancelled(signal);
                 if (result?.url && performance.now() <= deadline) {
                     return {
                         ...result,
@@ -123,6 +130,7 @@ export async function getMediaSourceAdapter(
                 if (failure.code === 'no-url') failureQuality = currentQuality;
                 break;
             } catch (error) {
+                throwIfLxCancelled(signal);
                 const issue = describeLxFailure(error);
                 // 后续的无 URL 或超时不覆盖已知的上游 HTTP 状态。
                 if (!failure.status || issue.status) {
@@ -139,7 +147,7 @@ export async function getMediaSourceAdapter(
                 ) {
                     break qualities;
                 }
-                if (!isLxRetryable(issue)) break;
+                if (params.retryTransient === false || !isLxRetryable(issue)) break;
             }
         }
     }
