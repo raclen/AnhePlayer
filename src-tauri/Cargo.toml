@@ -9,7 +9,8 @@ edition = "2021"
 tauri-build = { version = "2.0", features = [] }
 
 [dependencies]
-tauri = { version = "2.0", features = ["tray-icon", "devtools"] }
+# 与 tauri.conf.json 的 assetProtocol 保持一致，直接 cargo check 也能校验本地音频协议。
+tauri = { version = "2.0", features = ["tray-icon", "devtools", "protocol-asset"] }
 tauri-plugin-opener = "2.0"
 tauri-plugin-http = "2.0"
 tauri-plugin-dialog = "2.0"
