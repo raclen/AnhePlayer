@@ -7,19 +7,24 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronDown, MoreHorizontal, Languages } from 'lucide-react';
 import { DesktopLyric } from '@renderer/common/icons';
+import { atom } from 'jotai';
 import { useAtomValue } from 'jotai/react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@common/cn';
+import { isSameMedia } from '@common/mediaKey';
 import { isRadioMedia } from '@common/radioBrowser';
 import { transition as motionTransition } from '@common/motionTokens';
-import { useCurrentMusic, useLyric } from '@renderer/mainWindow/core/trackPlayer/hooks';
+import { useCurrentMusic } from '@renderer/mainWindow/core/trackPlayer/hooks';
+import { currentLyricAtom, currentMusicAtom } from '@renderer/mainWindow/core/trackPlayer/store';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
-import { syncKV } from '@renderer/common/kvStore';
-import defaultCover from '@assets/imgs/album-cover.jpg';
+import { syncKV, type PlayerViewStyle } from '@renderer/common/kvStore';
 import { fullscreenPlayerOpenAtom, closeFullscreenPlayer } from './fullscreenPlayerState';
 import LyricPanel from './LyricPanel';
+import LyricStage from './LyricStage';
 import LyricSettingsPopover from './LyricSettingsPopover';
 import PlaybackControls from './PlaybackControls';
+import PlayerArtwork from './PlayerArtwork';
+import PlayerStylePicker from './PlayerStylePicker';
 import './index.scss';
 
 // ─── 动画配置 ───
@@ -28,6 +33,12 @@ const overlayVariants = {
     hidden: { y: '100%', opacity: 0 },
     visible: { y: 0, opacity: 1 },
 };
+
+// 布局只关心当前曲目是否有翻译，歌词逐行变化由各自面板订阅。
+const hasLyricTranslationAtom = atom((get) => {
+    const parser = get(currentLyricAtom)?.parser;
+    return !!parser?.hasTranslation && isSameMedia(parser.musicItem, get(currentMusicAtom));
+});
 
 /**
  * FullscreenPlayer — 布局组件
@@ -41,6 +52,19 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
     const isLive = isRadioMedia(currentMusic);
     const { t } = useTranslation();
 
+    const [viewStyle, setViewStyle] = useState<PlayerViewStyle>(() => {
+        const saved = syncKV.get('player.viewStyle');
+        return saved === 'vinyl' || saved === 'lyric-stage' ? saved : 'classic';
+    });
+    const canSelectStyle = currentMusic != null && !isLive;
+    const activeStyle = canSelectStyle ? viewStyle : 'classic';
+    const isLyricStage = activeStyle === 'lyric-stage';
+
+    const handleStyleChange = useCallback((style: PlayerViewStyle) => {
+        setViewStyle(style);
+        syncKV.set('player.viewStyle', style);
+    }, []);
+
     // 歌词设置状态
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [fontScale, setFontScale] = useState(() => syncKV.get('player.lyricFontScale') ?? 1);
@@ -52,7 +76,7 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
     useEffect(() => {
         if (!open) return;
         const handler = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
+            if (e.key === 'Escape' && !e.defaultPrevented) {
                 e.stopPropagation();
                 closeFullscreenPlayer();
             }
@@ -63,10 +87,10 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
 
     // 关闭时收起设置面板
     useEffect(() => {
-        if (!open) {
+        if (!open || isLive) {
             setSettingsOpen(false);
         }
-    }, [open]);
+    }, [open, isLive]);
 
     /** 字号缩放变化 — 持久化到 SyncKV */
     const handleFontScaleChange = useCallback((scale: number) => {
@@ -90,8 +114,7 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
     const artworkSrc = currentMusic?.artwork;
 
     // 歌词状态（翻译可用性）
-    const lyricState = useLyric();
-    const hasTranslation = lyricState?.parser?.hasTranslation ?? false;
+    const hasTranslation = useAtomValue(hasLyricTranslationAtom);
 
     // 桌面歌词状态
     const [desktopLyricEnabled, setDesktopLyricEnabled] = useConfigValue(
@@ -110,7 +133,10 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
         <AnimatePresence>
             {open && (
                 <motion.div
-                    className="l-fullscreen-player"
+                    className={cn(
+                        'l-fullscreen-player',
+                        activeStyle !== 'classic' && `l-fullscreen-player--${activeStyle}`,
+                    )}
                     variants={overlayVariants}
                     initial="hidden"
                     animate="visible"
@@ -142,26 +168,19 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
                         >
                             <ChevronDown size={32} />
                         </button>
+                        {canSelectStyle && (
+                            <PlayerStylePicker value={viewStyle} onChange={handleStyleChange} />
+                        )}
                     </div>
 
-                    {/* ── Body — 左封面 + 右歌词 ── */}
+                    {/* 同一套播控留在原节点，风格只改变封面、歌词与布局。 */}
                     <div className="l-fullscreen-player__body">
-                        {/* 左: 封面 */}
                         <div className="l-fullscreen-player__artwork-wrapper">
-                            <div className="l-fullscreen-player__artwork">
-                                <img
-                                    className="l-fullscreen-player__artwork-img"
-                                    src={artworkSrc || defaultCover}
-                                    alt={currentMusic?.title ?? ''}
-                                    draggable={false}
-                                    onError={(e) => {
-                                        const img = e.target as HTMLImageElement;
-                                        if (!img.src.endsWith(defaultCover)) {
-                                            img.src = defaultCover;
-                                        }
-                                    }}
-                                />
-                            </div>
+                            <PlayerArtwork
+                                artwork={artworkSrc}
+                                title={currentMusic?.title ?? ''}
+                                vinyl={activeStyle === 'vinyl'}
+                            />
 
                             {/* 播放控制面板 */}
                             <PlaybackControls />
@@ -171,7 +190,10 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
                         <div className="l-fullscreen-player__right">
                             {/* 歌曲信息 */}
                             <div className="l-fullscreen-player__song-info">
-                                <h2 className="l-fullscreen-player__song-title">
+                                <h2
+                                    className="l-fullscreen-player__song-title"
+                                    title={isLyricStage ? currentMusic?.title : undefined}
+                                >
                                     {currentMusic?.title ?? t('playback.not_playing')}
                                 </h2>
                                 <p className="l-fullscreen-player__song-artist">
@@ -193,10 +215,17 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
 
                             {/* 歌词面板 */}
                             <div className="l-fullscreen-player__lyric-container">
-                                <LyricPanel
-                                    fontScale={fontScale}
-                                    showTranslation={showTranslation}
-                                />
+                                {isLyricStage ? (
+                                    <LyricStage
+                                        fontScale={fontScale}
+                                        showTranslation={showTranslation}
+                                    />
+                                ) : (
+                                    <LyricPanel
+                                        fontScale={fontScale}
+                                        showTranslation={showTranslation}
+                                    />
+                                )}
 
                                 {/* 右下角工具栏：翻译 / 桌面歌词 / 设置 */}
                                 <div

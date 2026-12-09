@@ -1,0 +1,79 @@
+.l-lyric-stage {
+    // 舞台大字独立于常规标题 token：基准 36–64px，再应用用户缩放。
+    --lyric-stage-size: clamp(36px, 4.4vw, 64px);
+    --lyric-stage-scale: 1;
+
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-text-disabled) transparent;
+    scrollbar-gutter: stable both-edges;
+    padding: var(--space-6) var(--space-4);
+    font-family: var(--font-family);
+    font-size: calc(var(--lyric-stage-size) * var(--lyric-stage-scale));
+    text-align: center;
+
+    &:focus-visible {
+        outline: none;
+        box-shadow: inset 0 0 0 var(--focus-ring-offset) var(--color-text-brand);
+    }
+
+    &__content {
+        flex-shrink: 0;
+        min-width: 0;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-8);
+        // 自动外边距只分配剩余空间：短句居中，超长文从顶部滚动，不裁掉开头。
+        margin-block: auto;
+    }
+
+    &__current {
+        color: var(--color-text-brand);
+        font-weight: var(--font-weight-semibold);
+    }
+
+    &__next {
+        // 预告句保持约六成字号，用灰色弱化，不进行逐字染色或播放进度动画。
+        font-size: 0.6em;
+        color: var(--color-text-secondary);
+        font-weight: var(--font-weight-normal);
+    }
+
+    &__text {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        word-break: normal;
+        line-height: var(--text-title-leading);
+    }
+
+    &__translation {
+        margin: var(--space-3) 0 0;
+        // 两句翻译均以舞台基准字号缩放，避免下一句的翻译被重复缩小。
+        font-size: calc(var(--lyric-stage-size) * var(--lyric-stage-scale) * 0.46);
+        font-weight: var(--font-weight-normal);
+        line-height: var(--text-body-leading);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        word-break: normal;
+    }
+
+    &__empty {
+        margin: 0;
+        font-size: 0.55em;
+        font-weight: var(--font-weight-normal);
+        line-height: var(--text-body-leading);
+        color: var(--color-text-placeholder);
+        overflow-wrap: anywhere;
+    }
+}

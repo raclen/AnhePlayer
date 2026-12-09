@@ -14,6 +14,8 @@ import type { IRadioStation } from '@common/radioBrowser';
 // Schema 定义
 // ═══════════════════════════════════════════════════════
 
+export type PlayerViewStyle = 'classic' | 'vinyl' | 'lyric-stage';
+
 /** 同步 KV Schema（localStorage） */
 export interface ISyncKVSchema {
     'player.volume': number;
@@ -24,6 +26,7 @@ export interface ISyncKVSchema {
     'player.currentQuality': IMusic.IQualityKey;
     'player.lyricFontScale': number;
     'player.showLyricTranslation': boolean;
+    'player.viewStyle': PlayerViewStyle;
     'search.history': string[];
     /** 用户选择跳过的软件更新版本号 */
     'update.skipVersion': string;

@@ -576,4 +576,136 @@
         line-height: var(--text-caption-leading);
         color: var(--color-text-secondary);
     }
+
+    // ── 黑胶唱盘：暗色纹路与反光静止，仅动画化盘心，避免整块盘面重复绘制 ──
+
+    &--vinyl &__artwork-wrapper {
+        // 横向拉宽窗口时，也为唱片下的播控留出高度。
+        width: min(40%, 52vh);
+    }
+
+    &__artwork--vinyl {
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--color-border-default);
+        border-radius: var(--radius-pill);
+        background:
+            conic-gradient(
+                from 20deg,
+                transparent 0% 7%,
+                var(--color-fill-neutral-hover) 16%,
+                transparent 27% 53%,
+                var(--color-fill-neutral) 64%,
+                transparent 76%
+            ),
+            repeating-radial-gradient(
+                circle closest-side,
+                var(--color-bg-fullscreen) 0 3px,
+                var(--color-bg-placeholder) 5px,
+                var(--color-bg-fullscreen) 7px
+            );
+    }
+
+    &__vinyl-label {
+        width: 39%;
+        aspect-ratio: 1;
+        overflow: hidden;
+        border: 1px solid var(--color-border-default);
+        border-radius: var(--radius-pill);
+        background: var(--color-bg-placeholder);
+        animation: fullscreen-player-vinyl-spin 24s linear infinite paused;
+
+        &.is-playing {
+            animation-play-state: running;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            animation: none;
+        }
+    }
+
+    &--vinyl &__artwork-img:hover,
+    &--lyric-stage &__artwork-img:hover {
+        transform: none;
+    }
+
+    // ── 歌词舞台：顶部歌曲信息、中部两行歌词、底部播控 ──
+
+    &--lyric-stage &__body {
+        display: grid;
+        grid-template-areas:
+            'cover metadata'
+            'lyrics lyrics'
+            'controls controls';
+        grid-template-columns: auto minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        gap: var(--space-3) var(--space-4);
+        padding: 0 var(--space-10) var(--space-8);
+    }
+
+    &--lyric-stage &__artwork-wrapper,
+    &--lyric-stage &__right {
+        display: contents;
+    }
+
+    &--lyric-stage &__artwork {
+        grid-area: cover;
+        // 保持舞台封面为缩略图，而不是沿用经典布局的大封面。
+        width: clamp(3.5rem, 7vw, 5rem);
+        border-radius: var(--radius-card);
+        box-shadow: var(--shadow-lg);
+    }
+
+    &--lyric-stage &__song-info {
+        grid-area: metadata;
+        min-width: 0;
+        margin-bottom: 0;
+    }
+
+    &--lyric-stage &__song-title,
+    &--lyric-stage &__song-artist {
+        display: block;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    &--lyric-stage &__song-title {
+        margin-bottom: var(--space-1);
+        font-size: var(--text-title-size);
+    }
+
+    &--lyric-stage &__song-artist {
+        font-size: var(--text-body-size);
+    }
+
+    &--lyric-stage &__lyric-container {
+        grid-area: lyrics;
+        min-width: 0;
+        align-self: stretch;
+        display: flex;
+        flex-direction: column;
+    }
+
+    &--lyric-stage &__settings-anchor {
+        position: relative;
+        right: auto;
+        bottom: auto;
+        align-self: flex-end;
+        flex: 0 0 auto;
+        flex-direction: row;
+    }
+
+    &--lyric-stage &__controls {
+        grid-area: controls;
+        justify-self: center;
+        width: min(100%, 30rem);
+        gap: var(--space-4);
+        margin-top: 0;
+    }
+}
+
+@keyframes fullscreen-player-vinyl-spin {
+    to {
+        transform: rotate(1turn);
+    }
 }

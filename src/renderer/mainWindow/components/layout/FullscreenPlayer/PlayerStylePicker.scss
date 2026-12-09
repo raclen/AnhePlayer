@@ -1,0 +1,140 @@
+.l-player-style-picker {
+    position: relative;
+    z-index: 1;
+    margin-inline-start: auto;
+
+    &__trigger,
+    &__option {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        color: var(--color-text-primary);
+        cursor: pointer;
+
+        &:focus-visible {
+            outline: none;
+            box-shadow: var(--focus-ring);
+        }
+    }
+
+    &__trigger {
+        min-height: var(--size-control-md);
+        padding-inline: var(--space-3);
+        border: 1px solid var(--color-border-default);
+        border-radius: var(--radius-pill);
+        background: var(--color-fill-neutral);
+        font-size: var(--text-caption-size);
+
+        &:hover,
+        &[aria-expanded='true'] {
+            background: var(--color-fill-neutral-hover);
+        }
+    }
+
+    &__options {
+        position: absolute;
+        inset-block-start: calc(100% + var(--space-2));
+        inset-inline-end: 0;
+        min-width: 12rem;
+        padding: var(--space-2);
+        border: 1px solid var(--color-border-default);
+        border-radius: var(--radius-artwork);
+        background: var(--color-bg-placeholder);
+        box-shadow: var(--shadow-lg);
+    }
+
+    &__option {
+        width: 100%;
+        min-height: var(--size-control-lg);
+        padding: var(--space-2);
+        border-radius: var(--radius-control);
+        text-align: start;
+
+        &:hover {
+            background: var(--color-fill-neutral-hover);
+        }
+
+        &[aria-pressed='true'] {
+            background: var(--color-fill-neutral);
+            color: var(--color-text-brand);
+        }
+    }
+
+    &__label {
+        flex: 1;
+        font-size: var(--text-body-size);
+        font-weight: var(--font-weight-medium);
+        white-space: nowrap;
+    }
+
+    // 用静态小样展示布局，不加载额外封面或截图。
+    &__preview {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: var(--space-1);
+        flex: 0 0 calc(var(--size-control-lg) + var(--space-2));
+        aspect-ratio: 3 / 2;
+        padding: var(--space-1);
+        border: 1px solid var(--color-border-default);
+        border-radius: var(--radius-badge);
+        background: var(--color-bg-fullscreen);
+    }
+
+    &__preview-cover {
+        width: 40%;
+        aspect-ratio: 1;
+        background: var(--color-fill-neutral-active);
+        border-radius: var(--radius-badge);
+    }
+
+    &__preview-lyrics {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 2px;
+
+        &::before,
+        &::after {
+            content: '';
+            height: 2px;
+            border-radius: var(--radius-pill);
+            background: var(--color-fill-neutral-active);
+        }
+
+        &::before {
+            background: var(--color-fill-brand);
+        }
+
+        &::after {
+            width: 76%;
+        }
+    }
+
+    &__preview--vinyl &__preview-cover {
+        border-radius: var(--radius-pill);
+        background: radial-gradient(
+            circle closest-side,
+            var(--color-fill-brand) 32%,
+            var(--color-fill-neutral) 38% 65%,
+            var(--color-fill-neutral-active) 70% 100%
+        );
+    }
+
+    &__preview--lyric-stage &__preview-cover {
+        position: absolute;
+        inset-block-start: var(--space-1);
+        inset-inline-start: var(--space-1);
+        width: 14%;
+    }
+
+    &__preview--lyric-stage &__preview-lyrics {
+        flex: 0 0 72%;
+        margin: var(--space-1) auto 0;
+        align-items: center;
+
+        &::before {
+            width: 100%;
+        }
+    }
+}

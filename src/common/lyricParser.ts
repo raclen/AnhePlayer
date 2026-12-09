@@ -1,4 +1,6 @@
 const metaReg = /\[(.+):(.+)\]/g;
+// 同步标识要求有效的分秒（或时分秒）时间戳；不收紧传统解析器的兼容行为。
+const timedLrcReg = /^\[\d+(?::[0-5]?\d){1,2}(?:\.\d+)?\]$/;
 
 type LyricMeta = Record<string, any>;
 
@@ -22,12 +24,18 @@ export default class LyricParser {
     public hasTranslation = false;
 
     private _musicItem?: IMusic.IMusicItem;
+    private readonly _hasTimedLyrics: boolean;
 
     private meta: LyricMeta;
     private lrcItems: Array<IParsedLrcItem>;
 
     get musicItem() {
         return this._musicItem;
+    }
+
+    /** 是否存在带有效时间戳的非空原文；纯文本回退的 time: 0 不算同步歌词。 */
+    get hasTimedLyrics() {
+        return this._hasTimedLyrics;
     }
 
     constructor(raw: string, options?: IOptions) {
@@ -39,9 +47,10 @@ export default class LyricParser {
             translation = undefined;
         }
 
-        const { lrcItems, meta } = this.parseLyricImpl(raw);
+        const { lrcItems, meta, hasTimedLyrics } = this.parseLyricImpl(raw);
         this.meta = meta;
         this.lrcItems = lrcItems;
+        this._hasTimedLyrics = hasTimedLyrics;
 
         if (translation) {
             const transLrcItems = this.parseLyricImpl(translation).lrcItems;
@@ -164,6 +173,7 @@ export default class LyricParser {
         // Use cursor instead of shift() to avoid O(n²) array re-indexing
         let cursor = 1;
         const rawLrcItems: Array<IParsedLrcItem> = [];
+        let hasTimedLyrics = false;
 
         for (let i = 0; i < len; ++i) {
             let counter = 0;
@@ -173,16 +183,24 @@ export default class LyricParser {
             }
             const lrc = rawLrcs[cursor]?.trim() ?? '';
             for (let j = i; j < i + counter; ++j) {
+                const time = this.parseTime(rawTimes[j]);
+                if (lrc && timedLrcReg.test(rawTimes[j]) && Number.isFinite(time)) {
+                    hasTimedLyrics = true;
+                }
                 rawLrcItems.push({
-                    time: this.parseTime(rawTimes[j]),
+                    time,
                     lrc,
                     index: 0,
                 });
             }
             i += counter;
             if (i < len) {
+                const time = this.parseTime(rawTimes[i]);
+                if (lrc && timedLrcReg.test(rawTimes[i]) && Number.isFinite(time)) {
+                    hasTimedLyrics = true;
+                }
                 rawLrcItems.push({
-                    time: this.parseTime(rawTimes[i]),
+                    time,
                     lrc,
                     index: 0,
                 });
@@ -208,6 +226,7 @@ export default class LyricParser {
         return {
             lrcItems,
             meta,
+            hasTimedLyrics,
         };
     }
 }
