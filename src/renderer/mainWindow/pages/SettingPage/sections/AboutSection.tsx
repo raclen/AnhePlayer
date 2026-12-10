@@ -36,8 +36,15 @@ export function AboutSection() {
             } else {
                 setUpdateStatus(t('settings.about.already_latest_v2'));
             }
-        } catch {
-            setUpdateStatus(t('settings.about.check_update_failed'));
+        } catch (err) {
+            console.error('[AboutSection] Check app update failed:', err);
+            const detail =
+                typeof err === 'string'
+                    ? err.trim()
+                    : err instanceof Error
+                      ? err.message.trim()
+                      : '';
+            setUpdateStatus(detail || t('settings.about.check_update_failed'));
         } finally {
             setChecking(false);
         }

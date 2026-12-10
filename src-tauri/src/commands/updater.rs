@@ -1,4 +1,4 @@
-use futures_util::future::join_all;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use semver::Version;
 use serde::Serialize;
 use std::{
@@ -16,11 +16,15 @@ const MANIFEST_URL: &str =
 const RELEASE_PREFIX: &str = "https://github.com/raclen/AnhePlayer/releases/download/";
 /// 镜像优先（官方直连在部分网络下超时严重），末位保留官方地址作为兜底
 const MIRRORS: &[&str] = &[
+    "https://ghfast.top/",
     "https://cdn.gh-proxy.org/",
     "https://gh-proxy.org/",
     "https://hk.gh-proxy.org/",
     "",
 ];
+const CHECK_REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
+/// 拿到首个有效响应后再短等其他快速镜像，兼顾最高版本比较与避免被挂起直连拖满超时
+const CHECK_GRACE_WINDOW: Duration = Duration::from_millis(1500);
 const PROGRESS_EVENT: &str = "app-update-progress";
 
 #[derive(Default)]
@@ -122,7 +126,6 @@ pub async fn check_app_update(
     }
     let mut pending = state.0.try_lock().map_err(|_| "正在处理更新，请稍后重试")?;
     let settings = network::read_settings();
-    let mut last_error = String::new();
     let mut updaters = Vec::with_capacity(MIRRORS.len());
     for mirror in MIRRORS {
         let endpoint = format!("{mirror}{MANIFEST_URL}")
@@ -131,35 +134,67 @@ pub async fn check_app_update(
         let updater = network::apply_updater(app.updater_builder(), &settings)
             .endpoints(vec![endpoint])
             .map_err(|e| e.to_string())?
-            .timeout(Duration::from_secs(8))
+            .timeout(CHECK_REQUEST_TIMEOUT)
             .header("Cache-Control", "no-cache")
             .map_err(|e| e.to_string())?
             .configure_client(|client| {
                 client
-                    .connect_timeout(Duration::from_secs(10))
-                    .read_timeout(Duration::from_secs(30))
+                    .connect_timeout(Duration::from_secs(8))
+                    .read_timeout(Duration::from_secs(15))
             })
             .build()
             .map_err(|e| e.to_string())?;
         updaters.push(updater);
     }
     // 并行检查所有源并取最高版本；不能只要第一个源成功就返回，
-    // 否则前一个镜像的 60 秒缓存会把刚发布的新版本挡掉。
-    let checks = join_all(updaters.iter().map(|updater| updater.check())).await;
+    // 否则前一个镜像的短期缓存会把刚发布的新版本挡掉；同时用宽限窗口避免被挂起的直连拖满整轮超时。
+    let mut checks: FuturesUnordered<_> = updaters
+        .iter()
+        .enumerate()
+        .map(|(index, updater)| async move { (index, updater.check().await) })
+        .collect();
     let mut best: Option<Update> = None;
     let mut any_response = false;
-    for (mirror, result) in MIRRORS.iter().zip(checks) {
-        match result {
-            Ok(Some(update)) => {
-                any_response = true;
-                if best.as_ref().map_or(true, |current| {
-                    version_is_higher(&update.version, &current.version)
-                }) {
-                    best = Some(update);
+    let mut last_error = String::new();
+    let mut grace_deadline: Option<tokio::time::Instant> = None;
+
+    loop {
+        tokio::select! {
+            item = checks.next() => {
+                let Some((index, result)) = item else {
+                    break;
+                };
+                let mirror = MIRRORS[index];
+                match result {
+                    Ok(Some(update)) => {
+                        any_response = true;
+                        if best.as_ref().is_none_or(|current| {
+                            version_is_higher(&update.version, &current.version)
+                        }) {
+                            best = Some(update);
+                        }
+                        if grace_deadline.is_none() {
+                            grace_deadline = Some(tokio::time::Instant::now() + CHECK_GRACE_WINDOW);
+                        }
+                    }
+                    Ok(None) => {
+                        any_response = true;
+                        if grace_deadline.is_none() {
+                            grace_deadline = Some(tokio::time::Instant::now() + CHECK_GRACE_WINDOW);
+                        }
+                    }
+                    Err(error) => last_error = format!("{mirror}: {error}"),
                 }
             }
-            Ok(None) => any_response = true,
-            Err(error) => last_error = format!("{mirror}: {error}"),
+            _ = async {
+                if let Some(deadline) = grace_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                break;
+            }
         }
     }
 
@@ -188,9 +223,8 @@ pub async fn check_app_update(
         }
         pending.bytes = None;
         pending.update = None;
-        return Err(format!(
-            "无法获取已发布的更新信息，请检查网络后重试：{last_error}"
-        ));
+        log::warn!("[updater] 所有更新源检查均失败: {last_error}");
+        return Err("无法获取已发布的更新信息，请检查网络后重试".into());
     }
     pending.bytes = None;
     pending.update = None;
