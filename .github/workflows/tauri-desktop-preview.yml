@@ -27,16 +27,18 @@ jobs:
                 include:
                     - runner: ubuntu-24.04
                       target: x86_64-unknown-linux-gnu
+                      wma-target: linux-x64
                       bundle: deb
-                    # 正式包无需在 runner 上启动，可在 Intel 主机用 Xcode 交叉构建 arm64。
-                    # 内测仍使用 ARM runner，以保留原生启动烟测；两条路径校验相同的包架构。
-                    - runner: ${{ inputs.signed-updates && 'macos-15-intel' || 'macos-15' }}
+                    # 正式包与内测均使用 ARM runner，实际执行 macOS arm64 WMA 冒烟。
+                    - runner: macos-15
                       target: aarch64-apple-darwin
+                      wma-target: macos-arm64
                       bundle: dmg
         runs-on: ${{ matrix.runner }}
         timeout-minutes: 45
         env:
             SIGNED_UPDATES: ${{ inputs.signed-updates || false }}
+            ANHE_WMA_REQUIRED: '1'
         steps:
             - uses: actions/checkout@v4
 
@@ -44,7 +46,14 @@ jobs:
               if: runner.os == 'Linux'
               run: |
                   sudo apt-get update
-                  sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+                  sudo apt-get install -y build-essential curl xz-utils libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+
+            - name: Build and smoke-test required WMA library
+              env:
+                  WMA_TARGET: ${{ matrix.wma-target }}
+              run: |
+                  bash native/wma/build.sh "$WMA_TARGET"
+                  bash native/wma/smoke.sh "$WMA_TARGET"
 
             - uses: pnpm/action-setup@v4
               with:
@@ -67,7 +76,7 @@ jobs:
             - run: pnpm install --frozen-lockfile
 
             - name: Run non-UI regression tests
-              run: node --test scripts/desktop-paths.test.cjs scripts/hls-playback.test.cjs scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs scripts/radio-sources.test.cjs
+              run: node --test scripts/desktop-paths.test.cjs scripts/hls-playback.test.cjs scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs scripts/radio-sources.test.cjs scripts/wma-transcode.test.cjs
 
             - name: Package preview
               env:
@@ -101,6 +110,10 @@ jobs:
                     test "${#packages[@]}" = 1
                     test "$(dpkg-deb -f "${packages[0]}" Architecture)" = amd64
                     dpkg-deb -f "${packages[0]}" Package Version Depends
+                    contents=$(dpkg-deb --fsys-tarfile "${packages[0]}" | tar -tf -)
+                    for license in LICENSE.LGPL-3.0 LICENSE.GPL-3.0 NOTICE.md; do
+                      test "$(grep -Fc "/licenses/wma/$license" <<< "$contents")" = 1
+                    done
                   else
                     packages=("$root"/dmg/*.dmg)
                     test "${#packages[@]}" = 1
@@ -114,6 +127,9 @@ jobs:
                     test "$(lipo -archs "$app/Contents/MacOS/$binary")" = arm64
                     codesign --verify --deep --strict "$app"
                     codesign -dv "$app" 2>&1 | grep -F 'Signature=adhoc'
+                    for license in LICENSE.LGPL-3.0 LICENSE.GPL-3.0 NOTICE.md; do
+                      cmp "native/wma/$license" "$app/Contents/Resources/licenses/wma/$license"
+                    done
                   fi
                   cp "${packages[@]}" desktop-installers/
                   if [ "$SIGNED_UPDATES" = true ]; then

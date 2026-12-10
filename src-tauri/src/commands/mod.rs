@@ -16,3 +16,4 @@ pub mod system_util;
 pub mod tray;
 pub mod updater;
 pub mod webdav;
+pub mod wma;

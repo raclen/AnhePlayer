@@ -42,7 +42,7 @@ export interface IPlaybackSourceInfo {
     /** 用户请求的档位与解析器返回的档位不是音频编码实测值。 */
     requestedQuality?: IMusic.IQualityKey;
     resolvedQuality?: IMusic.IQualityKey;
-    provider: 'downloaded' | 'plugin' | 'netease-account' | 'radio';
+    provider: 'downloaded' | 'plugin' | 'netease-account' | 'radio' | 'local-wma';
     alternate: boolean;
 }
 

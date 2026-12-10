@@ -1,4 +1,5 @@
 mod commands;
+mod wma;
 
 use commands::{
     app_config::{self, app_config_reset, app_config_set, app_config_sync},
@@ -16,6 +17,7 @@ use commands::{
     system_util::*,
     updater::*,
     webdav::*,
+    wma::*,
 };
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -171,6 +173,11 @@ pub fn run() {
             download_cancel,
             // Audio Tag（下载完成后写入封面/歌词）
             write_audio_meta,
+            // Local WMA（本地 .wma 首播转 FLAC 缓存）
+            wma_probe,
+            wma_prepare,
+            wma_cancel,
+            wma_release,
             // WebDAV
             webdav_test,
             webdav_put,
@@ -184,6 +191,7 @@ pub fn run() {
             netease_logout,
         ])
         .setup(|app| {
+            app.manage(wma::WmaState::new(app.path().app_cache_dir()?.join("wma")));
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             commands::desktop_media::init(app.handle());
             #[cfg(any(target_os = "linux", target_os = "macos"))]

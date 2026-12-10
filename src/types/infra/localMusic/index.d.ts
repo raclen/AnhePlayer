@@ -20,6 +20,8 @@ export interface ILocalMusicItem extends IMusicItemSlim {
     scanFolderId: string;
     /** 入库时间 */
     createdAt: number;
+    /** WMA 探测版本，只在本地曲库内部使用。 */
+    wmaMetadataVersion?: number;
 }
 
 /** 扫描文件夹 */

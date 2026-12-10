@@ -18,9 +18,38 @@ jobs:
                     - platform: 'windows-latest'
 
         runs-on: ${{ matrix.platform }}
+        env:
+            ANHE_WMA_REQUIRED: '1'
         steps:
             - name: Checkout repository
               uses: actions/checkout@v4
+
+            - name: Setup MSVC x64 development environment
+              uses: ilammy/msvc-dev-cmd@v1
+              with:
+                  arch: x64
+
+            - name: Setup MSYS2 build tools
+              uses: msys2/setup-msys2@v2
+              with:
+                  # 只使用 MSYS make，继承 MSVC 环境；禁止引入 MinGW 的 GNU link。
+                  msystem: MSYS
+                  path-type: inherit
+                  install: make diffutils curl tar xz
+
+            - name: Build and smoke-test required WMA library
+              shell: msys2 {0}
+              run: |
+                  bash native/wma/build.sh windows-x64
+                  bash native/wma/smoke.sh windows-x64
+
+            - name: Archive corresponding WMA source for release
+              if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+              shell: msys2 {0}
+              run: |
+                  mkdir -p wma-source
+                  bash native/wma/build.sh source wma-source/anhe-wma-source-ffmpeg-8.1.4.tar.xz
+                  test -s wma-source/anhe-wma-source-ffmpeg-8.1.4.tar.xz
 
             - name: Setup pnpm
               uses: pnpm/action-setup@v4
@@ -34,7 +63,7 @@ jobs:
                   cache: 'pnpm'
 
             - name: Verify release/version.json matches tag
-              if: startsWith(github.ref, 'refs/tags/v')
+              if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
               shell: bash
               run: |
                   EXPECTED="${GITHUB_REF_NAME#v}"
@@ -58,7 +87,7 @@ jobs:
               run: pnpm install --frozen-lockfile
 
             - name: Run non-UI regression tests
-              run: node --test scripts/desktop-paths.test.cjs scripts/hls-playback.test.cjs scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs scripts/radio-sources.test.cjs
+              run: node --test scripts/desktop-paths.test.cjs scripts/hls-playback.test.cjs scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs scripts/radio-sources.test.cjs scripts/wma-transcode.test.cjs
 
             - name: Verify updater signing configuration
               env:
@@ -74,7 +103,7 @@ jobs:
               run: node ./scripts/gen-release-notes.mjs
 
             - name: Pre-seed bundler tools
-              if: startsWith(github.ref, 'refs/tags/v')
+              if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
               shell: pwsh
               # GitHub Release 下载偶发 504，会让 NSIS/WiX 下载拖垮整轮打包。
               # 这里改用 gh 的 API 通道预置工具包到 bundler 缓存目录（%LOCALAPPDATA%\tauri），
@@ -106,6 +135,7 @@ jobs:
                   }
 
             - name: Build Tauri App
+              # Tauri/cargo 使用默认 PowerShell 的 MSVC PATH，不在 MSYS2 shell 中运行。
               uses: tauri-apps/tauri-action@v0
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -113,8 +143,8 @@ jobs:
                   TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
               with:
                   # 仅标签构建创建 Release；dispatch 构建只出 artifact，避免误建 master 标签/发布
-                  tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-                  releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('AnhePlayer {0}', github.ref_name) || '' }}
+                  tagName: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+                  releaseName: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && format('AnhePlayer {0}', github.ref_name) || '' }}
                   releaseBody: ${{ steps.release_notes.outputs.updater_notes }}
                   # 安装包、签名和清单全部校验成功后，再由最后一步公开。
                   releaseDraft: true
@@ -125,11 +155,11 @@ jobs:
                   updaterJsonPreferNsis: true
                   # dispatch 验证构建跳过打包：NSIS 需要从 GitHub Releases 下载，
                   # 该外部依赖一旦 504 就会吞掉整轮编译成果；标签发版仍完整打包。
-                  args: ${{ startsWith(github.ref, 'refs/tags/') && '--bundles nsis,msi' || '--no-bundle' }}
+                  args: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && '--bundles nsis,msi' || '--no-bundle' }}
 
             - name: Verify signed updater artifacts
               # dispatch 构建不产出安装包，签名校验只对标签发版有意义
-              if: startsWith(github.ref, 'refs/tags/v')
+              if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
               run: node ./scripts/verify-updater-assets.mjs
 
             - name: Upload Windows Artifacts
@@ -147,8 +177,16 @@ jobs:
                       src-tauri/target/release/*.exe
                   if-no-files-found: warn
 
+            - name: Upload corresponding WMA source
+              if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+              uses: actions/upload-artifact@v4
+              with:
+                  name: AnhePlayer-WMA-Source
+                  path: wma-source/anhe-wma-source-ffmpeg-8.1.4.tar.xz
+                  if-no-files-found: error
+
     build-linux-macos:
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         permissions:
             contents: read
         uses: ./.github/workflows/tauri-desktop-preview.yml
@@ -159,7 +197,7 @@ jobs:
             updater-password: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
     publish:
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         needs: [build-tauri, build-linux-macos]
         permissions:
             contents: write
@@ -181,6 +219,8 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   test "$(gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft)" = true
-                  gh release upload "$GITHUB_REF_NAME" latest.json desktop-release-assets/AnhePlayer-Preview-*/* --clobber
+                  source_archive=desktop-release-assets/AnhePlayer-WMA-Source/anhe-wma-source-ffmpeg-8.1.4.tar.xz
+                  test -s "$source_archive"
+                  gh release upload "$GITHUB_REF_NAME" latest.json desktop-release-assets/AnhePlayer-Preview-*/* "$source_archive" --clobber
                   node scripts/gen-release-notes.mjs
                   gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md --draft=false

@@ -19,10 +19,31 @@ concurrency:
 jobs:
     check:
         runs-on: windows-latest
-        timeout-minutes: 30
+        timeout-minutes: 45
+        env:
+            ANHE_WMA_REQUIRED: '1'
         steps:
             - name: Checkout repository
               uses: actions/checkout@v4
+
+            - name: Setup MSVC x64 development environment
+              uses: ilammy/msvc-dev-cmd@v1
+              with:
+                  arch: x64
+
+            - name: Setup MSYS2 build tools
+              uses: msys2/setup-msys2@v2
+              with:
+                  # 只使用 MSYS make，继承 MSVC 环境；禁止引入 MinGW 的 GNU link。
+                  msystem: MSYS
+                  path-type: inherit
+                  install: make diffutils curl tar xz
+
+            - name: Build and smoke-test required WMA library
+              shell: msys2 {0}
+              run: |
+                  bash native/wma/build.sh windows-x64
+                  bash native/wma/smoke.sh windows-x64
 
             - name: Setup pnpm
               uses: pnpm/action-setup@v4
@@ -63,6 +84,7 @@ jobs:
                   scripts/plugin-manager-rollback.test.cjs scripts/radio-sources.test.cjs
                   scripts/sheet-source-binding.test.cjs scripts/song-table-selection.test.cjs
                   scripts/backup-restore.test.cjs scripts/local-music-scan.test.cjs
+                  scripts/wma-transcode.test.cjs
 
             - name: Check renderer types
               run: pnpm exec tsc --noEmit
@@ -74,7 +96,7 @@ jobs:
             - name: Check Rust compile
               run: cargo check --locked --manifest-path src-tauri/Cargo.toml
 
-            - name: Run native scan and download regressions
+            - name: Run native scan, download and WMA regressions
               run: >-
                   cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --
-                  commands::download::tests commands::local_meta::scan_tests
+                  commands::download::tests commands::local_meta::scan_tests wma::

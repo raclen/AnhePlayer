@@ -20,4 +20,6 @@ export interface IResolvedMediaSource extends IPlugin.IMediaSourceResult {
     isHls?: boolean;
     publicOnly?: boolean;
     sourcePlatform?: string;
+    /** 仅内置本地媒体缓存使用；播放器卸载该地址后释放文件。 */
+    releaseLocalCache?: () => void;
 }

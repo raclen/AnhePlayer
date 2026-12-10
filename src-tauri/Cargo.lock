@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "anhe-player"
-version = "1.0.77"
+version = "1.0.78"
 dependencies = [
  "dirs 5.0.1",
  "encoding_rs",

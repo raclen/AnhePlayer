@@ -26,8 +26,11 @@ import { JsonFileStore } from './jsonFile';
 import { mediaMetaStore } from './mediaMetaStore';
 import { diffScannedFolder, parseScanDirResponse } from './localMusicScan';
 import { baseNameNoExt, dirnameOf, fileUrlFromPath, pathKey } from './pathUtils';
+import { isWmaPath, probeWmaMeta } from './wmaTranscode';
 import { getUserDataFile } from './tauriFs';
 import { tauriInvoke } from '../../ipc';
+
+const WMA_METADATA_VERSION = 1;
 
 interface ILocalMusicData {
     folders: IScanFolder[];
@@ -283,6 +286,11 @@ class LocalMusicStore {
             const { added, changed, unchanged } = diff;
             const removed = diff.removed.map((r) => r.filePath);
 
+            // 只刷新「原 WMA 文件自身」的元数据：就地更新已有记录，不改 id / 不改库结构。
+            const changedKeys = new Set(changed.map(({ path }) => pathKey(path)));
+            const discoveredKeys = new Set(diskFiles.map(({ path }) => pathKey(path)));
+            const refreshed = await this.refreshWmaMetadata(dbRows, discoveredKeys, changedKeys);
+
             // Phase 3: 解析新增/变更文件并写库
             const toProcess = [...added, ...changed];
             for (let i = 0; i < toProcess.length; i++) {
@@ -340,9 +348,9 @@ class LocalMusicStore {
             this.broadcastScanProgress({ phase: 'done', scanned: 0, total: 0 });
             return {
                 added: added.length,
-                updated: changed.length,
+                updated: changed.length + refreshed,
                 removed: removed.length,
-                unchanged,
+                unchanged: Math.max(0, unchanged - refreshed),
                 elapsed: Date.now() - startTime,
             };
         } catch {
@@ -375,9 +383,14 @@ class LocalMusicStore {
         } catch {
             /* 解析失败忽略 */
         }
+        // WMA 额外用原生探测刷新标题/歌手/专辑/时长（覆盖 lofty 缺失的字段）。
+        const wmaMeta = isWmaPath(filePath) ? await probeWmaMeta(filePath, tauriInvoke) : {};
+        const wmaMetadataVersion = Object.keys(wmaMeta).length ? WMA_METADATA_VERSION : undefined;
+        meta = { ...meta, ...wmaMeta };
 
         return {
             filePath,
+            wmaMetadataVersion,
             platform,
             id,
             title: meta.title || baseNameNoExt(filePath),
@@ -391,6 +404,47 @@ class LocalMusicStore {
             scanFolderId,
             createdAt: Date.now(),
         };
+    }
+
+    /**
+     * 只补本次确认存在且文件未变的旧 WMA；标记成功探测但保留原 id 和扫描归属。
+     */
+    private async refreshWmaMetadata(
+        items: ILocalMusicItem[],
+        discovered: ReadonlySet<string>,
+        changed: ReadonlySet<string>,
+    ): Promise<number> {
+        let refreshed = 0;
+        for (const row of items) {
+            if (row.wmaMetadataVersion === WMA_METADATA_VERSION || !isWmaPath(row.filePath))
+                continue;
+            const key = pathKey(row.filePath);
+            if (!discovered.has(key) || changed.has(key)) continue;
+
+            const meta = await probeWmaMeta(row.filePath, tauriInvoke);
+            if (!Object.keys(meta).length) continue;
+            row.wmaMetadataVersion = WMA_METADATA_VERSION;
+            const next = {
+                title: meta.title || row.title,
+                artist: meta.artist || row.artist,
+                album: meta.album || row.album,
+                duration: meta.duration ?? row.duration,
+            };
+            if (
+                next.title === row.title &&
+                next.artist === row.artist &&
+                next.album === row.album &&
+                next.duration === row.duration
+            ) {
+                continue;
+            }
+            row.title = next.title;
+            row.artist = next.artist;
+            row.album = next.album;
+            row.duration = next.duration;
+            refreshed += 1;
+        }
+        return refreshed;
     }
 
     /** 将 local_music 记录转换为 IMusicItem */

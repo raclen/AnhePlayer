@@ -41,6 +41,17 @@ import downloadManager from '@infra/downloadManager/renderer';
 import fsUtil from '@infra/fsUtil/renderer';
 import neteaseAccount from '@infra/neteaseAccount/renderer';
 import { tauriInvoke, tauriListen } from '@infra/tauriBridge/ipc';
+import { pathToAssetUrl } from '@infra/tauriBridge/bridges/fsUtil';
+import {
+    isWmaPath,
+    isWmaPlaybackError,
+    prepareWmaSource,
+    resolveLocalPathOf,
+    toWmaPlaybackError,
+    wmaErrorMessageKey,
+    WmaCode,
+    WmaPlaybackError,
+} from '@infra/tauriBridge/bridges/data/wmaTranscode';
 import { addToRecentlyPlayed } from '../recentlyPlayed';
 import appSync from '@infra/appSync/renderer/main';
 import { syncKV } from '@renderer/common/kvStore';
@@ -63,7 +74,7 @@ import PlayQueue from './playQueue';
 import LyricManager from './lyricManager';
 import type { IPlayOptions, IResolvedMediaSource } from './types';
 import type { AudioStreamSpec } from './streamSpec';
-import { logPlayback, summarizePlaybackError } from './diagnostics';
+import { logPlayback, playbackSessionId, summarizePlaybackError } from './diagnostics';
 import {
     store,
     currentMusicAtom,
@@ -85,11 +96,14 @@ const SOURCE_RECOVERY_ATTEMPT_MS = 6_000;
 const NEXT_ADDRESS_LEAD_SECONDS = 8;
 const NEXT_ADDRESS_BUDGET_MS = 3_000;
 const NEXT_ADDRESS_MAX_AGE_MS = 12_000;
+/** 本地 WMA 首播转码独立预算：不占在线源的 8s/12s，切歌/暂停仍可取消。 */
+const WMA_PREPARE_TIMEOUT_MS = 5 * 60_000;
+const wmaDeps = { invoke: tauriInvoke, toAssetUrl: pathToAssetUrl };
 
 interface TrackSource {
     media: IResolvedMediaSource;
     music: IMusic.IMusicItem;
-    provider: 'downloaded' | 'plugin' | 'netease-account' | 'radio';
+    provider: 'downloaded' | 'plugin' | 'netease-account' | 'radio' | 'local-wma';
     hash?: string;
     alternate?: boolean;
     requestedQuality?: IMusic.IQualityKey;
@@ -364,7 +378,13 @@ class TrackPlayer {
                 : undefined;
         const task = this.beginPlaybackTask();
         task.autoAdvanceAt = options.autoAdvanceAt;
-        const reuse = same && this.audioController.hasSource ? this.activeSource : null;
+        // 明确重播 WMA 时重查源文件修订值；普通暂停/继续仍保留正在读取的租约。
+        const reuse =
+            same &&
+            this.audioController.hasSource &&
+            !(restart && this.activeSource?.provider === 'local-wma')
+                ? this.activeSource
+                : null;
         logPlayback('track-play-request', {
             actionId: task.id,
             platform: targetSlim.platform,
@@ -1048,7 +1068,6 @@ class TrackPlayer {
             options.failure?.source.requestedQuality ??
             this.getRequestedQuality();
         const isLive = isRadioMedia(track);
-        const shouldRecover = !isLive && behavior === 'retry_with_source';
         const failedHashes = new Set<string>();
         let rawMusic: Promise<IMusic.IMusicItem> | undefined;
         let originalMusic = this.playQueue.getRawItem(track) ?? (track as IMusic.IMusicItem);
@@ -1059,11 +1078,44 @@ class TrackPlayer {
         let initialHash = options.reuse?.hash ?? options.failure?.source.hash;
         const canTry = (hash: string) => hash !== initialHash && !failedHashes.has(hash);
         if (!options.reuse) store.set(playerStateAtom, PlayerState.Buffering);
+
+        // 本地 WMA 首播转码使用独立预算，不占在线音源的 8s / 12s；
+        // 失败时给出明确原因并停止，不退回在线同名音源。
+        const wma =
+            !options.reuse && !options.failure && !isLive
+                ? await this.prepareLocalWmaTrack(track, task, loadTrack)
+                : ({ state: 'skip' } as const);
+        const preparedWma = wma.state === 'ready' ? wma.source : null;
+        if (!this.isPlaybackTaskActive(task, track) || wma.state === 'cancelled') {
+            preparedWma?.media.releaseLocalCache?.();
+            return;
+        }
+        if (wma.state === 'failed') {
+            this.playbackTask = null;
+            task.controller.abort();
+            this.finishPlaybackFailure(task, track, behavior, {
+                status: 'failed',
+                error: wma.error,
+            });
+            return;
+        }
+        const isWma =
+            !!preparedWma ||
+            options.reuse?.provider === 'local-wma' ||
+            options.failure?.source.provider === 'local-wma';
+        const shouldRecover = !isLive && !isWma && behavior === 'retry_with_source';
+        let preparedSourceHandedOff = false;
+        if (preparedWma) {
+            // 转码耗时不计入起播预算，转码完成后重新给媒体起播留足时间。
+            task.deadline = performance.now() + PLAYBACK_BUDGET_MS;
+        }
+
         const result = await runPlaybackRecovery<TrackSource>({
             window: task,
             primary: options.failure
                 ? undefined
                 : async (stage) => {
+                      if (preparedWma) return preparedWma;
                       if (options.reuse) return options.reuse;
                       const music = await loadTrack();
                       return this.resolveTrackSource(music, requestedQuality, stage, {
@@ -1119,12 +1171,16 @@ class TrackPlayer {
                         this.audioController.seekTo(task.seekPosition ?? 0);
                     return this.audioController.playUntilProgress(stage.signal);
                 }
+                throwIfLxCancelled(stage.signal);
+                if (source === preparedWma) preparedSourceHandedOff = true;
                 return this.startTrackSource(
                     source,
                     task.seekPosition ?? options.resumeAt,
                     stage.signal,
                 );
             },
+        }).finally(() => {
+            if (!preparedSourceHandedOff) preparedWma?.media.releaseLocalCache?.();
         });
 
         if (!this.isPlaybackTaskActive(task, track) || result.status === 'cancelled') return;
@@ -1152,7 +1208,12 @@ class TrackPlayer {
             showToast(i18n.t('playback.autoplay_blocked'), { type: 'warn' });
             return;
         }
-        this.finishPlaybackFailure(task, track, behavior, result);
+        this.finishPlaybackFailure(
+            task,
+            track,
+            behavior,
+            isWma ? { status: 'failed', error: new WmaPlaybackError(WmaCode.Io) } : result,
+        );
     }
 
     private async startTrackSource(
@@ -1217,6 +1278,24 @@ class TrackPlayer {
         store.set(playerStateAtom, PlayerState.Paused);
         if (isRadioMedia(track)) {
             showToast(i18n.t('radio.play_failed'), { type: 'warn' });
+            return;
+        }
+        // 本地 WMA 失败有确定原因（编码不支持、受保护、读取失败等），
+        // 直接展示具体原因，不当作可换源的在线音源处理。
+        if (result.status === 'failed' && isWmaPlaybackError(result.error)) {
+            const wma = result.error;
+            this.consecutiveErrors = 0;
+            logPlayback(
+                'wma-playback-blocked',
+                { actionId: task.id, code: wma.code, stage },
+                LogLevel.Warn,
+            );
+            showToast(
+                i18n.t('local_music.wma_play_failed', {
+                    reason: i18n.t(wmaErrorMessageKey(wma.code)),
+                }) as string,
+                { type: 'warn' },
+            );
             return;
         }
         this.consecutiveErrors = Math.min(this.consecutiveErrors + 1, this.MAX_CONSECUTIVE_ERRORS);
@@ -1547,6 +1626,11 @@ class TrackPlayer {
             onPluginAttempt?: (hash: string) => void;
         } = {},
     ): Promise<TrackSource | null> {
+        // 本地 WMA 由 playTrack 的独立转码路径处理；启动恢复等在线预算内的调用
+        // 不在这里触发长转码，否则会被 8s 预算取消。
+        if (music.platform === LOCAL_PLUGIN_NAME && isWmaPath(resolveLocalPathOf(music) ?? '')) {
+            return Promise.resolve(null);
+        }
         return withinPlaybackWindow(window, TRACK_RESOLVE_BUDGET_MS, async (stage) => {
             if (isRadioMedia(music)) {
                 const [stream] = await resolveStationStreams(music);
@@ -1662,6 +1746,71 @@ class TrackPlayer {
             hash: resolvedPluginHash ?? hash,
             requestedQuality: quality,
         };
+    }
+
+    /**
+     * 本地 WMA 首播转码：独立于在线音源预算，切歌/暂停时取消。
+     * 非 WMA 本地文件返回 `skip`，走原有插件链路。
+     */
+    private async prepareLocalWmaTrack(
+        track: IMusicItemSlim,
+        task: PlaybackTask,
+        loadTrack: () => Promise<IMusic.IMusicItem>,
+    ): Promise<
+        | { state: 'skip' }
+        | { state: 'cancelled' }
+        | { state: 'failed'; error: WmaPlaybackError }
+        | { state: 'ready'; source: TrackSource }
+    > {
+        if (track.platform !== LOCAL_PLUGIN_NAME) return { state: 'skip' };
+        let music: IMusic.IMusicItem;
+        try {
+            music = await loadTrack();
+        } catch {
+            return { state: 'skip' };
+        }
+        const localPath = resolveLocalPathOf(music);
+        if (!localPath || !isWmaPath(localPath)) return { state: 'skip' };
+
+        if (task.signal.aborted) return { state: 'cancelled' };
+        const taskId = `wma:${playbackSessionId}:${task.id}`;
+        const scope = new AbortController();
+        const abort = () => scope.abort();
+        task.controller.signal.addEventListener('abort', abort, { once: true });
+        const timer = setTimeout(() => scope.abort(), WMA_PREPARE_TIMEOUT_MS);
+        try {
+            logPlayback('wma-prepare-start', { actionId: task.id });
+            const { url, release } = await prepareWmaSource(localPath, {
+                taskId,
+                deps: wmaDeps,
+                signal: scope.signal,
+            });
+            if (scope.signal.aborted) {
+                release();
+                if (task.signal.aborted) return { state: 'cancelled' };
+                return { state: 'failed', error: new WmaPlaybackError(WmaCode.Timeout) };
+            }
+            logPlayback('wma-prepare-ready', { actionId: task.id });
+            return {
+                state: 'ready',
+                source: {
+                    media: { url, releaseLocalCache: release },
+                    music,
+                    provider: 'local-wma',
+                },
+            };
+        } catch (error) {
+            if (task.controller.signal.aborted) return { state: 'cancelled' };
+            return {
+                state: 'failed',
+                error: scope.signal.aborted
+                    ? new WmaPlaybackError(WmaCode.Timeout)
+                    : toWmaPlaybackError(error),
+            };
+        } finally {
+            clearTimeout(timer);
+            task.controller.signal.removeEventListener('abort', abort);
+        }
     }
 
     /** 获取音质回退策略，'skip' 降级为 'lower' */

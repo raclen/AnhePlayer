@@ -135,11 +135,40 @@ pnpm tauri:dev
 | `pnpm run lint`    | 代码检查                                 |
 | `pnpm run format`  | 格式化代码                               |
 
+### 本地 WMA 组件与构建
+
+桌面安装包内置本地 WMA 组件，不要求用户安装额外编解码器。打包或原生验证前，必须先构建对应目标的静态库，并设置 `ANHE_WMA_REQUIRED=1`；缺库时构建会直接失败，不允许生成缺少 WMA 支持的安装包。
+
+| 平台                | 原生构建命令                           | 同平台冒烟验证命令                     | 构建环境                                     |
+| ------------------- | -------------------------------------- | -------------------------------------- | -------------------------------------------- |
+| Windows x64         | `bash native/wma/build.sh windows-x64` | `bash native/wma/smoke.sh windows-x64` | MSVC x64 开发环境 + MSYS2 **MSYS** 的 `make` |
+| Linux amd64         | `bash native/wma/build.sh linux-x64`   | `bash native/wma/smoke.sh linux-x64`   | x64 C 编译器、`make`、`curl` 和 `xz`         |
+| macOS Apple Silicon | `bash native/wma/build.sh macos-arm64` | `bash native/wma/smoke.sh macos-arm64` | ARM 构建机与 Xcode 命令行工具                |
+
+Windows 先初始化 Visual Studio 的 x64 开发环境，再让 MSYS2 **MSYS** shell 继承该环境执行上述原生构建与冒烟命令。不要使用 MinGW shell，也不要让 GNU `link.exe` 覆盖 MSVC 链接器。Tauri / cargo 则回到已初始化 MSVC 环境的 PowerShell 执行：
+
+```powershell
+$env:ANHE_WMA_REQUIRED = '1'
+pnpm tauri:build
+```
+
+Linux / macOS 同样先执行各自的原生构建与冒烟命令，再以 `ANHE_WMA_REQUIRED=1` 运行 Tauri / cargo；CI 已自动完成这些步骤。
+
 ## 发布
 
-项目通过 GitHub Actions 构建 Windows 桌面安装包：
+项目通过 GitHub Actions 构建桌面安装包，验证与发版严格分开：
 
-- [`Tauri Build & Release`](./.github/workflows/tauri-build.yml)：自动构建 Windows (x86_64) 安装包并发布到 Releases
+- [`Tauri Build & Release`](./.github/workflows/tauri-build.yml)：仅推送 `v*` 标签才构建 Windows x64、Linux amd64 与 macOS arm64 安装包及签名更新资产，校验成功后公开 Release。`workflow_dispatch` 只验证 Windows 原生构建与编译并上传 artifact，跳过安装包打包，不创建 tag 或 Release。
+- [`Linux & macOS Desktop Preview`](./.github/workflows/tauri-desktop-preview.yml)：可用 `workflow_dispatch` 验证 Linux / macOS 的 WMA 原生组件、预览安装包与启动冒烟，只上传 artifact，不发 Release；正式发版由上面的工作流调用，保留签名更新流程。
+- [`Desktop Check`](./.github/workflows/desktop-check.yml)：`master` 推送、面向 `master` 的 Pull Request 或手动执行时，验证 Windows WMA 组件及非 UI 回归、类型检查和 Rust 编译，不打包、不签名、不发版。
+
+三个平台的安装包都通过基础 Tauri 配置携带 `licenses/wma/LICENSE.LGPL-3.0`、`licenses/wma/LICENSE.GPL-3.0` 和 `licenses/wma/NOTICE.md`（相对于应用资源目录）。Windows 标签构建还执行以下命令，生成与二进制对应的源码归档，并作为同一 Release 的独立附件上传；它不进入 `latest.json`，不改变应用内更新流程：
+
+```bash
+bash native/wma/build.sh source wma-source/anhe-wma-source-ffmpeg-8.1.4.tar.xz
+```
+
+归档包含 FFmpeg 原始源码包、本地适配层、构建与冒烟脚本、测试及许可证；修改、重编译和重新链接方法见 [WMA 组件声明](./native/wma/NOTICE.md)。
 
 ## 贡献
 

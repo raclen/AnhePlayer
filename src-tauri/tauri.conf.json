@@ -1,7 +1,7 @@
 {
     "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/v2.0/crates/tauri-config-schema/schema.json",
     "productName": "AnhePlayer",
-    "version": "1.0.77",
+    "version": "1.0.78",
     "identifier": "com.anhe.player",
     "build": {
         "beforeDevCommand": "pnpm dev:tauri-prepare",
@@ -74,6 +74,11 @@
         "active": true,
         "createUpdaterArtifacts": true,
         "targets": "all",
+        "resources": {
+            "../native/wma/LICENSE.LGPL-3.0": "licenses/wma/LICENSE.LGPL-3.0",
+            "../native/wma/LICENSE.GPL-3.0": "licenses/wma/LICENSE.GPL-3.0",
+            "../native/wma/NOTICE.md": "licenses/wma/NOTICE.md"
+        },
         "icon": [
             "icons/32x32.png",
             "icons/128x128.png",

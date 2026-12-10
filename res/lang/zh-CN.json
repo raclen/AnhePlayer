@@ -789,7 +789,16 @@
         "scan_folder_child_overlap": "该路径已被包含在「{{parent}}」中",
         "scan_folder_parent_overlap": "该路径与已有文件夹「{{child}}」存在包含关系",
         "scan_failed": "扫描失败，请重试",
-        "filter_short_audio": "过滤时长小于 1 分钟的音频"
+        "filter_short_audio": "过滤时长小于 1 分钟的音频",
+        "wma_play_failed": "无法播放这个 WMA 文件：{{reason}}",
+        "wma_invalid": "文件已损坏或不是有效的 WMA",
+        "wma_unsupported": "不支持的 WMA 编码（仅支持 Standard / Pro / Lossless）",
+        "wma_protected": "该 WMA 受 DRM 保护，无法播放",
+        "wma_io_error": "读取或转换 WMA 文件失败",
+        "wma_too_large": "转换后的音频超过缓存上限",
+        "wma_cancelled": "WMA 转换已取消",
+        "wma_unavailable": "当前版本未包含 WMA 解码组件",
+        "wma_timeout": "转换超时，请重试"
     },
     "quality": {
         "switch": "播放音质与线路",

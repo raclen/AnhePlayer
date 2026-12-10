@@ -79,6 +79,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     private _sourceId = 0; // fetch 竞态守卫
     private playRequestId = 0;
     private sourceFetch: AbortController | null = null;
+    private releaseLocalCache: (() => void) | undefined;
     private streamProbeUrl: string | null = null;
     private _currentBlobUrl: string | null = null; // 追踪 blob URL 防止内存泄漏
     private playRequested = false;
@@ -131,6 +132,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
     setTrackSource(source: IResolvedMediaSource, musicItem: IMusic.IMusicItem): void {
         this.clearSource();
+        this.releaseLocalCache = source.releaseLocalCache;
         const sourceId = this._sourceId;
         this.diagnosticPlatform = musicItem.platform;
         this.diagnosticSource = summarizeSource(source.url);
@@ -383,6 +385,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             // 停止旧地址的请求和待派发的媒体事件，再交给下一条线路。
             this.audio.load();
         }
+        this.releaseLocalCache?.();
+        this.releaseLocalCache = undefined;
         this.setPlayerState(PlayerState.Paused);
         this.setMediaSessionState('paused');
     }
