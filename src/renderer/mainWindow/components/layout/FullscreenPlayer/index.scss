@@ -29,6 +29,8 @@
     overflow: hidden;
     color: var(--color-text-primary);
     background-color: var(--color-bg-fullscreen);
+    // 全屏播放器 portal 到 body，不经过 .l-app-shell 裁切，需自己跟随窗口圆角
+    border-radius: var(--window-radius, 0px);
 
     // ── 动态模糊背景 ──
 

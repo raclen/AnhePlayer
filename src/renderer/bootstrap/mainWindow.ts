@@ -28,6 +28,7 @@ import { runPostBootstrapTasks } from './postBootstrap';
 import { setupCommandHandlers } from '@renderer/mainWindow/core/commandHandlers';
 import { setupDesktopLyricController } from '@renderer/mainWindow/core/desktopLyricController';
 import { setupTrayPlayback } from '@renderer/mainWindow/core/trayPlayback';
+import { setupWindowChrome } from '@renderer/mainWindow/core/windowChrome';
 import { syncKV } from '@renderer/common/kvStore';
 import { logPlayback } from '@renderer/mainWindow/core/trackPlayer/diagnostics';
 
@@ -48,6 +49,9 @@ function migrateLegacyKVKeys(): void {
 }
 
 export default async function bootstrapMainWindow(): Promise<void> {
+    // Phase 0: 窗口外观状态（最大化 / 全屏时关闭圆角），越早订阅越好
+    setupWindowChrome();
+
     // Phase 1: appConfig 必须最先初始化
     await appConfig.setup();
 

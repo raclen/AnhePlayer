@@ -22,6 +22,12 @@
     overflow: hidden;
     position: relative;
     color: var(--color-text-primary);
+
+    // 窗口底色与背景图（从 body 移过来）：透明窗口下由本层负责绘制，
+    // 配合 overflow: hidden 把背景裁成圆角，四个角透出桌面。
+    background-color: var(--color-bg-base);
+    background-image: var(--bg-image);
+    border-radius: var(--window-radius, 0px);
 }
 
 // ─── 主内容区域 ───

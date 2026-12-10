@@ -6,10 +6,16 @@
         <meta name="referrer" content="no-referrer" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <style>
-            /* 首帧底色：避免 WebView 在脚本与样式就绪前出现白闪，主题变量生效后自动跟随 */
+            /* 首帧底色：窗口是透明的（圆角由 CSS 裁切），底色画在 #root 上并带上圆角，
+               避免 WebView 在脚本与样式就绪前出现白闪，同时不把圆角涂成直角。 */
             html,
             body {
+                background-color: transparent;
+            }
+            #root {
+                height: 100vh;
                 background-color: var(--color-bg-base, #121212);
+                border-radius: var(--window-radius, 12px);
             }
         </style>
         <style id="themepack-node"></style>

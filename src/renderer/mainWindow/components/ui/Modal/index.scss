@@ -16,6 +16,8 @@
     z-index: 1000;
     background: var(--color-bg-overlay);
     backdrop-filter: blur(var(--blur-overlay));
+    // 遮罩铺满窗口，需跟随窗口圆角，避免把透明四角涂成直角
+    border-radius: var(--window-radius, 0px);
     animation: modal-backdrop-in 0.2s ease;
 }
 

@@ -3,7 +3,9 @@
 // ============================================================================
 
 .l-player-bar {
-    position: fixed;
+    // absolute（而非 fixed）：需要被 .l-app-shell 的圆角/overflow 裁切，
+    // 否则固定定位元素的底色会盖住窗口右下角的圆角。
+    position: absolute;
     bottom: 0;
     left: var(--size-sidebar-w);
     right: 0;
