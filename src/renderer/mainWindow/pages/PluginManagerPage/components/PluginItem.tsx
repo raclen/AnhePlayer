@@ -36,29 +36,43 @@ export interface PluginItemProps {
     onToggleEnabled: (sourceHash: string, enabled: boolean) => void;
 }
 
-/** 每个平台单独展示检测结果，不能用音源包的汇总状态代替。 */
-function PlatformAvailabilityBadge({
+/** 平台能力与当前取流检测结果分开，检测失败不代表不支持搜索。 */
+function PlatformCapabilities({
     name,
+    delegate,
     availability,
 }: {
     name: string;
+    delegate: IPlugin.IPluginDelegate;
     availability?: IPluginAvailabilityResult;
 }) {
     const { t } = useTranslation();
     const state = availability?.state ?? 'unchecked';
-    const statusLabel = t(AVAILABILITY_LABEL_MAP[state]);
-    const label = `${name}：${statusLabel}`;
+    const label = t('plugin.playback_check_status', {
+        name,
+        status: t(AVAILABILITY_LABEL_MAP[state]),
+    });
+    const canSearch = delegate.supportedMethod.includes('search');
+    const canStream = delegate.supportedMethod.includes('getMediaSource');
 
     return (
-        <Badge
-            variant="outline"
-            className={cn('p-plugin-manager__platform', `is-${state}`)}
-            title={availability?.message ? `${label}（${availability.message}）` : label}
-            aria-label={label}
-            aria-busy={state === 'checking'}
-        >
-            {name}
-        </Badge>
+        <div className="p-plugin-manager__platform-capabilities" role="group" aria-label={name}>
+            <Badge
+                variant="outline"
+                className={cn('p-plugin-manager__platform', `is-${state}`)}
+                title={availability?.message ? `${label}（${availability.message}）` : label}
+                aria-label={label}
+                aria-busy={state === 'checking'}
+            >
+                {name}
+            </Badge>
+            <span className="p-plugin-manager__capability">
+                {t(canSearch ? 'plugin.search_supported' : 'plugin.search_not_supported')}
+            </span>
+            <span className="p-plugin-manager__capability">
+                {t(canStream ? 'plugin.playback_supported' : 'plugin.playback_not_supported')}
+            </span>
+        </div>
     );
 }
 
@@ -244,9 +258,10 @@ const PluginItemInfo = memo(function PluginItemInfo({
                 {sourceGroup.delegates.length > 0 && (
                     <div className="p-plugin-manager__platforms" aria-live="polite">
                         {sourceGroup.delegates.map((delegate, index) => (
-                            <PlatformAvailabilityBadge
+                            <PlatformCapabilities
                                 key={delegate.hash}
                                 name={sourceGroup.platformNames[index] || delegate.platform}
+                                delegate={delegate}
                                 availability={availability[delegate.hash]}
                             />
                         ))}

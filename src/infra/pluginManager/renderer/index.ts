@@ -13,6 +13,7 @@ import type {
     ICallPluginMethodParams,
     IGetMediaSourceParams,
     IGetMediaSourceResult,
+    IPluginLoadFailure,
     IPluginMetaAll,
 } from '@appTypes/infra/pluginManager';
 import { QUALITY_KEYS, LOCAL_PLUGIN_HASH } from '@common/constant';
@@ -33,6 +34,7 @@ import {
 import {
     store,
     pluginsAtom,
+    pluginLoadFailuresAtom,
     pluginMetaAtom,
     pluginAvailabilityAtom,
     activeSourceHashAtom,
@@ -53,6 +55,8 @@ interface IMod {
     ): Promise<{ success: boolean; message?: string; version?: string }>;
     updateAllPlugins(): Promise<{ updated: number; failed: number }>;
     getAllPlugins(): Promise<IPlugin.IPluginDelegate[]>;
+    getPluginLoadFailures(): Promise<IPluginLoadFailure[]>;
+    retryLoadPlugin(fileId: string): Promise<boolean>;
     setActiveSourceHash?(sourceHash: string): Promise<void>;
     getActiveSourceHash?(): Promise<string>;
     setPluginMeta(hash: string, meta: Partial<IPlugin.IPluginMeta>): Promise<void>;
@@ -106,13 +110,15 @@ async function setup(): Promise<void> {
 
     // Phase 2: 异步获取最新数据
     try {
-        const [plugins, meta, activeHash] = await Promise.all([
+        const [plugins, meta, activeHash, loadFailures] = await Promise.all([
             mod.getAllPlugins(),
             mod.getAllPluginMeta(),
             mod.getActiveSourceHash ? mod.getActiveSourceHash() : Promise.resolve(''),
+            mod.getPluginLoadFailures(),
         ]);
 
         store.set(pluginsAtom, plugins);
+        store.set(pluginLoadFailuresAtom, loadFailures);
         store.set(pluginMetaAtom, meta);
         if (activeHash) {
             store.set(activeSourceHashAtom, activeHash);
@@ -158,6 +164,13 @@ async function installPluginFromCode(
         return { success: false, message: 'Not supported in current environment' };
     }
     return mod.installPluginFromCode(code);
+}
+
+/** 仅重新读取和加载失败的已安装脚本。 */
+async function retryLoadPlugin(fileId: string): Promise<boolean> {
+    const success = await mod.retryLoadPlugin(fileId);
+    store.set(pluginLoadFailuresAtom, await mod.getPluginLoadFailures());
+    return success;
 }
 
 /** 卸载插件 */
@@ -693,6 +706,7 @@ const pluginManager = {
     checkPluginsAvailability,
     installPlugin,
     installPluginFromCode,
+    retryLoadPlugin,
     uninstallPlugin,
     updatePlugin,
     getPluginRollbackInfo,

@@ -35,6 +35,7 @@ import {
 import { LxPluginHost, type LxWorkerDiagnostic } from '@infra/pluginManager/worker/lxPluginHost';
 import {
     boundedTimeout,
+    describeLxFailure,
     LX_MEDIA_BUDGET_MS,
     LxRuntimeError,
     throwIfLxCancelled,
@@ -45,7 +46,9 @@ import { CONTEXT_BRIDGE_KEY as LOGGER_KEY } from '@infra/logger/common/constant'
 import type {
     ICallPluginMethodParams,
     IGetMediaSourceResult,
+    IPluginLoadFailure,
     IPluginMetaAll,
+    PluginLoadFailureReason,
 } from '@appTypes/infra/pluginManager';
 import { tauriInvoke } from '../ipc';
 import { joinPath } from './data/pathUtils';
@@ -200,11 +203,19 @@ interface ILoadedPlugin {
     filePath: string;
 }
 
+interface IPluginParseResult {
+    plugins: ILoadedPlugin[];
+    reason?: PluginLoadFailureReason;
+}
+
 // ─── 服务实现 ───
 
 class TauriPluginManagerService {
     /** hash → ILoadedPlugin */
     private plugins = new Map<string, ILoadedPlugin>();
+
+    /** 已安装但加载失败的脚本独立于 delegate，仅在本次运行内保留。 */
+    private loadFailures = new Map<string, IPluginLoadFailure>();
 
     /** 内建插件注册表：platform → instance */
     private builtinPlugins = new Map<string, IPlugin.IPluginInstance>();
@@ -246,6 +257,22 @@ class TauriPluginManagerService {
     constructor() {
         this.pluginsReadyPromise = this.initialize().catch((err) => {
             console.error('[PluginManager] Initialization failed:', err);
+        });
+    }
+
+    public async getPluginLoadFailures(): Promise<IPluginLoadFailure[]> {
+        await this.pluginsReadyPromise;
+        return Array.from(this.loadFailures.values());
+    }
+
+    public async retryLoadPlugin(fileId: string): Promise<boolean> {
+        return this.runMutation(async () => {
+            await this.pluginsReadyPromise;
+            // 只接受启动扫描实际发现的失败项，不接受任意路径，也不切换当前音源。
+            if (!this.loadFailures.has(fileId)) return false;
+            if (!(await this.loadInstalledPlugin(fileId))) return false;
+            this.onPluginListChanged();
+            return true;
         });
     }
 
@@ -409,32 +436,8 @@ class TauriPluginManagerService {
             const files = (await fsReadDir(this.pluginBasePath)).filter(
                 (f) => !f.startsWith('.') && f.toLowerCase().endsWith('.js'),
             );
-            const loadedHashes = new Set<string>(this.plugins.keys()); // 包含已注册的内建插件
-
             for (const file of files) {
-                const filePath = joinPath(this.pluginBasePath, file);
-
-                try {
-                    const code = await fsReadText(filePath);
-                    if (!code) continue;
-                    const sourceHash = await computeHash(code);
-
-                    // 跳过空哈希和重复哈希
-                    if (!sourceHash || this.getPluginsBySourceHash(sourceHash).length > 0) {
-                        continue;
-                    }
-
-                    const loadedPlugins = await this.parsePluginCode(code, sourceHash, filePath);
-                    if (!loadedPlugins.length) continue;
-
-                    for (const loaded of loadedPlugins) {
-                        if (loadedHashes.has(loaded.hash)) continue;
-                        this.plugins.set(loaded.hash, loaded);
-                        loadedHashes.add(loaded.hash);
-                    }
-                } catch (err) {
-                    console.error(`[PluginManager] Failed to load plugin file ${file}:`, err);
-                }
+                await this.loadInstalledPlugin(file);
             }
 
             console.log(`[PluginManager] Loaded ${this.plugins.size} plugins`);
@@ -443,12 +446,58 @@ class TauriPluginManagerService {
         }
     }
 
+    private async loadInstalledPlugin(fileId: string): Promise<boolean> {
+        const filePath = joinPath(this.pluginBasePath, fileId);
+        const code = await fsReadText(filePath);
+        let reason: PluginLoadFailureReason;
+
+        if (code === null) {
+            reason = 'read-failed';
+        } else if (!code.trim()) {
+            reason = 'empty-script';
+        } else {
+            try {
+                const sourceHash = await computeHash(code);
+                if (!this.getPluginsBySourceHash(sourceHash).length) {
+                    const parsed = await this.parsePluginCode(code, sourceHash, filePath);
+                    if (parsed.reason) {
+                        this.recordLoadFailure(fileId, parsed.reason, code);
+                        return false;
+                    }
+                    for (const loaded of parsed.plugins) {
+                        if (!this.plugins.has(loaded.hash)) this.plugins.set(loaded.hash, loaded);
+                    }
+                }
+                this.loadFailures.delete(fileId);
+                return true;
+            } catch {
+                reason = 'initialization-failed';
+            }
+        }
+
+        this.recordLoadFailure(fileId, reason, code);
+        return false;
+    }
+
+    private recordLoadFailure(
+        fileId: string,
+        reason: PluginLoadFailureReason,
+        code: string | null,
+    ): void {
+        const name = code ? resolveLxSourceName(code) : this.loadFailures.get(fileId)?.sourceName;
+        this.loadFailures.set(fileId, {
+            fileId,
+            sourceName: typeof name === 'string' ? name.slice(0, 100) : undefined,
+            reason,
+        });
+    }
+
     /** 解析洛雪插件代码（每文件一个 Worker 宿主） */
     private async parsePluginCode(
         code: string,
         sourceHash: string,
         filePath: string,
-    ): Promise<ILoadedPlugin[]> {
+    ): Promise<IPluginParseResult> {
         let candidate: LxPluginHost | undefined;
         try {
             const host = new LxPluginHost({
@@ -459,12 +508,12 @@ class TauriPluginManagerService {
             const rawDelegates = await host.initialize(code);
             if (!rawDelegates.length) {
                 host.terminate();
-                return [];
+                return { plugins: [], reason: 'invalid-script' };
             }
 
             const resolvedSourceName = resolveLxSourceName(code, filePath);
 
-            return rawDelegates.map((raw) => {
+            const plugins = rawDelegates.map((raw) => {
                 const platform = String(raw.platform ?? '');
                 const hash = `${sourceHash}:${platform}`;
                 const delegate = {
@@ -483,17 +532,27 @@ class TauriPluginManagerService {
                     filePath,
                 };
             });
+            return { plugins };
         } catch (error) {
             candidate?.terminate();
+            const failure = describeLxFailure(
+                error,
+                candidate ? 'script-error' : 'worker-unavailable',
+            );
             logLxDiagnostic(sourceHash, {
                 event: 'worker-error',
                 level: 'warn',
-                failure:
-                    error instanceof LxRuntimeError
-                        ? error.failure
-                        : { code: 'worker-unavailable' },
+                failure,
             });
-            return [];
+            const reason: PluginLoadFailureReason =
+                failure.code === 'timeout'
+                    ? 'timeout'
+                    : failure.code === 'invalid-response'
+                      ? 'invalid-script'
+                      : failure.code === 'worker-unavailable' || failure.code === 'worker-stopped'
+                        ? 'worker-unavailable'
+                        : 'initialization-failed';
+            return { plugins: [], reason };
         }
     }
 
@@ -649,7 +708,7 @@ class TauriPluginManagerService {
         await fsWriteText(filePath, code);
 
         // 在 Worker 中执行（使用真实路径，避免重复执行）
-        const loadedPlugins = await this.parsePluginCode(code, sourceHash, filePath);
+        const { plugins: loadedPlugins } = await this.parsePluginCode(code, sourceHash, filePath);
         if (!loadedPlugins.length) {
             await fsRemove(filePath);
             return { success: false, message: 'Failed to parse plugin' };
@@ -819,7 +878,11 @@ class TauriPluginManagerService {
 
             const finalPath = joinPath(this.pluginBasePath, `${nanoid()}.js`);
             candidateFinalPath = finalPath;
-            const testPlugins = await this.parsePluginCode(newCode, newSourceHash, finalPath);
+            const { plugins: testPlugins } = await this.parsePluginCode(
+                newCode,
+                newSourceHash,
+                finalPath,
+            );
             if (!testPlugins.length) {
                 return { success: false, message: 'Failed to parse new plugin version' };
             }
@@ -990,7 +1053,7 @@ class TauriPluginManagerService {
             // 备份脚本也必须在隔离沙箱中重新验证，损坏的备份不能替换当前版本。
             const finalPath = joinPath(this.pluginBasePath, `${nanoid()}.js`);
             candidateFinalPath = finalPath;
-            const restoredPlugins = await this.parsePluginCode(
+            const { plugins: restoredPlugins } = await this.parsePluginCode(
                 backupCode,
                 restoredSourceHash,
                 finalPath,
@@ -1890,6 +1953,8 @@ export function registerTauriPluginManagerBridge(): void {
         rollbackPlugin: (sourceHash: string) => service.rollbackPlugin(sourceHash),
         updateAllPlugins: () => service.updateAllPlugins(),
         getAllPlugins: () => service.getAllPlugins(),
+        getPluginLoadFailures: () => service.getPluginLoadFailures(),
+        retryLoadPlugin: (fileId: string) => service.retryLoadPlugin(fileId),
         setActiveSourceHash: (sourceHash: string) => service.setActiveSourceHash(sourceHash),
         getActiveSourceHash: () => service.getActiveSourceHash(),
         setPluginMeta: (hash: string, meta: Partial<IPlugin.IPluginMeta>) =>

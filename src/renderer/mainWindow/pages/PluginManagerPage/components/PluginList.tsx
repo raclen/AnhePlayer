@@ -14,8 +14,13 @@ import { StatusPlaceholder } from '@renderer/mainWindow/components/ui/StatusPlac
 import { RequestStatus } from '@common/constant';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import pluginManager from '@infra/pluginManager/renderer';
-import { useSourceGroups, usePluginAvailability } from '@infra/pluginManager/renderer/hooks';
+import {
+    useSourceGroups,
+    usePluginAvailability,
+    usePluginLoadFailures,
+} from '@infra/pluginManager/renderer/hooks';
 import PluginItem from './PluginItem';
+import PluginLoadFailureItem from './PluginLoadFailureItem';
 
 const DND_MODIFIERS = [restrictToVerticalAxis];
 
@@ -27,6 +32,7 @@ const DND_MODIFIERS = [restrictToVerticalAxis];
 export default function PluginList() {
     const sourceGroups = useSourceGroups();
     const availability = usePluginAvailability();
+    const loadFailures = usePluginLoadFailures();
     const [changingSource, setChangingSource] = useState(false);
     const changingSourceRef = useRef(false);
 
@@ -100,7 +106,7 @@ export default function PluginList() {
         [sourceGroups],
     );
 
-    if (sourceGroups.length === 0) {
+    if (sourceGroups.length === 0 && loadFailures.length === 0) {
         return (
             <StatusPlaceholder
                 status={RequestStatus.Done}
@@ -118,8 +124,8 @@ export default function PluginList() {
             modifiers={DND_MODIFIERS}
             onDragEnd={handleDragEnd}
         >
-            <SortableContext items={sortedIds} strategy={verticalListSortingStrategy}>
-                <div className="p-plugin-manager__list">
+            <div className="p-plugin-manager__list">
+                <SortableContext items={sortedIds} strategy={verticalListSortingStrategy}>
                     {sourceGroups.map((group) => (
                         <PluginItem
                             key={group.sourceHash}
@@ -129,8 +135,11 @@ export default function PluginList() {
                             onToggleEnabled={handleToggleEnabled}
                         />
                     ))}
-                </div>
-            </SortableContext>
+                </SortableContext>
+                {loadFailures.map((failure) => (
+                    <PluginLoadFailureItem key={failure.fileId} failure={failure} />
+                ))}
+            </div>
         </DndContext>
     );
 }

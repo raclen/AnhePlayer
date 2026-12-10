@@ -179,6 +179,27 @@
         margin: var(--space-2) 0;
     }
 
+    &__platform-capabilities {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-2);
+        padding: var(--space-1) var(--space-2);
+        border-radius: var(--radius-badge);
+        background: var(--color-fill-subtle);
+    }
+
+    &__capability,
+    &__load-reason {
+        font-size: var(--text-caption-size);
+        line-height: var(--text-caption-leading);
+        color: var(--color-text-secondary);
+    }
+
+    &__load-reason {
+        margin-top: var(--space-2);
+    }
+
     &__platform {
         &.is-available {
             color: var(--color-status-success-text);

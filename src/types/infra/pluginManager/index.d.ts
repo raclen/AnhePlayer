@@ -18,6 +18,21 @@ export const enum PluginStateCode {
     Error = 'error',
 }
 
+export type PluginLoadFailureReason =
+    | 'read-failed'
+    | 'empty-script'
+    | 'invalid-script'
+    | 'timeout'
+    | 'worker-unavailable'
+    | 'initialization-failed';
+
+/** 仅用于音源管理页，不是可用于搜索或播放的 delegate。 */
+export interface IPluginLoadFailure {
+    fileId: string;
+    sourceName?: string;
+    reason: PluginLoadFailureReason;
+}
+
 /** 调用插件方法的参数 */
 export interface ICallPluginMethodParams<
     T extends keyof IPlugin.IPluginInstanceMethods = keyof IPlugin.IPluginInstanceMethods,

@@ -6,7 +6,7 @@
  */
 
 import { atom, getDefaultStore } from 'jotai';
-import type { IPluginMetaAll } from '@appTypes/infra/pluginManager';
+import type { IPluginLoadFailure, IPluginMetaAll } from '@appTypes/infra/pluginManager';
 
 export const store = getDefaultStore();
 
@@ -14,6 +14,9 @@ export const store = getDefaultStore();
 
 /** 插件 delegate 列表 */
 export const pluginsAtom = atom<IPlugin.IPluginDelegate[]>([]);
+
+/** 加载失败的脚本只呈现于管理页，不写入插件列表或首帧缓存。 */
+export const pluginLoadFailuresAtom = atom<IPluginLoadFailure[]>([]);
 
 /** 全量插件 meta（排序、启用状态、用户变量等） */
 export const pluginMetaAtom = atom<IPluginMetaAll>({});

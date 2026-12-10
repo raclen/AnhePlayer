@@ -16,13 +16,22 @@
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai/react';
 import { LOCAL_PLUGIN_HASH } from '@common/constant';
-import { pluginsAtom, pluginMetaAtom, pluginAvailabilityAtom, activeSourceHashAtom } from './store';
+import {
+    pluginsAtom,
+    pluginLoadFailuresAtom,
+    pluginMetaAtom,
+    pluginAvailabilityAtom,
+    activeSourceHashAtom,
+} from './store';
 import { sortByPluginOrder } from '../common/sortByOrder';
 
 // ─── 基础 Hooks ───
 
 /** 订阅插件列表 */
 export const usePlugins = () => useAtomValue(pluginsAtom);
+
+/** 订阅管理页的脚本加载失败记录 */
+export const usePluginLoadFailures = () => useAtomValue(pluginLoadFailuresAtom);
 
 /** 订阅插件 meta */
 export const usePluginMeta = () => useAtomValue(pluginMetaAtom);

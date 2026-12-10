@@ -243,8 +243,8 @@ test('备份清单只提取当前音源包的 meta', () => {
     });
 });
 
-function createBridgeHarness() {
-    const files = new Map();
+function createBridgeHarness({ initialFiles = [], beforeInitialize } = {}) {
+    const files = new Map(initialFiles);
     const directories = new Set();
     const scriptedHosts = [];
     const originalWindow = globalThis.window;
@@ -346,6 +346,11 @@ function createBridgeHarness() {
         }
 
         async initialize(code) {
+            this.code = code;
+            if (beforeInitialize) {
+                const { LxRuntimeError } = load('infra/pluginManager/common/lxRuntime');
+                await beforeInitialize(code, LxRuntimeError);
+            }
             return [
                 {
                     platform: 'QQ',
@@ -418,6 +423,97 @@ function createBridgeHarness() {
 
 const customPlugins = async (bridge) =>
     (await bridge.getAllPlugins()).filter((plugin) => plugin.platform === 'QQ');
+
+const installedPluginPath = (file) => `/test-only/anhe-player-plugins/${file}`;
+
+test('启动保留已安装音源的脱敏加载失败记录，不把失败脚本注册为 delegate', async (t) => {
+    const secret = 'https://fixture.invalid/init?token=test-only-secret';
+    const harness = createBridgeHarness({
+        initialFiles: [
+            [installedPluginPath('read-error.js'), null],
+            [installedPluginPath('empty.js'), '  '],
+            [installedPluginPath('timeout.js'), 'timeout-script'],
+            [installedPluginPath('invalid.js'), 'invalid-script'],
+            [installedPluginPath('healthy.js'), '1.0.0 healthy'],
+        ],
+        beforeInitialize(code, LxRuntimeError) {
+            if (code === 'timeout-script') throw new LxRuntimeError({ code: 'timeout' }, secret);
+            if (code === 'invalid-script') {
+                throw new LxRuntimeError({ code: 'invalid-response' }, secret);
+            }
+        },
+    });
+    t.after(harness.cleanup);
+
+    const { bridge, scriptedHosts } = harness;
+    const failures = await bridge.getPluginLoadFailures();
+    assert.deepEqual(Object.fromEntries(failures.map(({ fileId, reason }) => [fileId, reason])), {
+        'read-error.js': 'read-failed',
+        'empty.js': 'empty-script',
+        'timeout.js': 'timeout',
+        'invalid.js': 'invalid-script',
+    });
+    assert.doesNotMatch(
+        JSON.stringify(failures),
+        /test-only-secret|fixture\.invalid|\/test-only\//,
+    );
+    assert.deepEqual(
+        (await customPlugins(bridge)).map(({ version }) => version),
+        ['1.0.0'],
+    );
+    assert.deepEqual(
+        scriptedHosts.map(({ terminated }) => Boolean(terminated)),
+        [true, true, false],
+    );
+
+    // 新导入的无效候选仍按现有流程回退，不污染已安装音源的失败列表。
+    assert.equal((await bridge.installPluginFromCode('invalid-script')).success, false);
+    assert.deepEqual(await bridge.getPluginLoadFailures(), failures);
+});
+
+test('重试只重新读取目标失败脚本；成功后移除失败项且不切换当前音源', async (t) => {
+    const fileId = 'recover.js';
+    const path = installedPluginPath(fileId);
+    const harness = createBridgeHarness({
+        initialFiles: [
+            [installedPluginPath('healthy.js'), '1.0.0 healthy'],
+            [path, 'broken-script'],
+        ],
+        beforeInitialize(code) {
+            if (code === 'broken-script') throw new Error('测试用脚本初始化失败');
+        },
+    });
+    t.after(harness.cleanup);
+
+    const { bridge, files, scriptedHosts } = harness;
+    const activeHash = await bridge.getAllPlugins().then(() => bridge.getActiveSourceHash());
+    const notifications = [];
+    const unsubscribe = bridge.onPluginListChanged((delegates) => notifications.push(delegates));
+    t.after(unsubscribe);
+
+    assert.equal(await bridge.retryLoadPlugin('healthy.js'), false);
+    assert.equal(await bridge.retryLoadPlugin(path), false);
+    assert.equal(scriptedHosts.length, 2);
+
+    assert.equal(await bridge.retryLoadPlugin(fileId), false);
+    assert.equal((await bridge.getPluginLoadFailures())[0].reason, 'initialization-failed');
+    assert.equal(notifications.length, 0);
+
+    files.set(path, '2.0.0 repaired');
+    assert.equal(await bridge.retryLoadPlugin(fileId), true);
+    assert.equal(await bridge.retryLoadPlugin(fileId), false);
+    assert.deepEqual(await bridge.getPluginLoadFailures(), []);
+    assert.equal(await bridge.getActiveSourceHash(), activeHash);
+    assert.equal(notifications.length, 1);
+    assert.deepEqual(
+        (await customPlugins(bridge)).map(({ version }) => version),
+        ['1.0.0', '2.0.0'],
+    );
+    assert.deepEqual(
+        scriptedHosts.map(({ code }) => code),
+        ['1.0.0 healthy', 'broken-script', 'broken-script', '2.0.0 repaired'],
+    );
+});
 
 test('更新保存一代备份并可回退，元数据保留，卸载清理上一代', async (t) => {
     const harness = createBridgeHarness();

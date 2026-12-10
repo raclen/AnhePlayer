@@ -5,7 +5,7 @@ import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Badge } from '@renderer/mainWindow/components/ui/Badge';
 import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
-import { useSourceGroups } from '@infra/pluginManager/renderer/hooks';
+import { usePluginLoadFailures, useSourceGroups } from '@infra/pluginManager/renderer/hooks';
 import pluginManager from '@infra/pluginManager/renderer';
 import PluginList from './components/PluginList';
 import './index.scss';
@@ -19,7 +19,7 @@ export default function PluginManagerPage() {
     const { t } = useTranslation();
     const sourceGroups = useSourceGroups();
     const activeSource = useMemo(() => sourceGroups.find((g) => g.isActive), [sourceGroups]);
-    const sourceCount = sourceGroups.length;
+    const sourceCount = sourceGroups.length + usePluginLoadFailures().length;
     const [checking, setChecking] = useState(false);
 
     /** 检测列表中全部音源平台的可用性 */
@@ -63,7 +63,7 @@ export default function PluginManagerPage() {
                         size="md"
                         icon={<Activity size={16} />}
                         loading={checking}
-                        disabled={sourceCount === 0}
+                        disabled={sourceGroups.length === 0}
                         onClick={handleCheckSources}
                     >
                         {t('plugin.check_source')}
