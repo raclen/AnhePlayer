@@ -26,6 +26,8 @@ root.render(
             height: '100vh',
             // 使用主题 token，默认值与旧硬编码值一致，浅色主题下不会先闪深色
             background: 'var(--color-bg-base, #121212)',
+            // 启动占位层铺满窗口，需跟随窗口圆角，不能先把透明四角涂成直角
+            borderRadius: 'var(--window-radius, 12px)',
             color: 'var(--color-text-secondary, #a1a1aa)',
             fontFamily: 'var(--font-family, "Segoe UI", sans-serif)',
             fontSize: 14,

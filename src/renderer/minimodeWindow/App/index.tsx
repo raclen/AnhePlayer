@@ -98,109 +98,123 @@ export default function App() {
     }, [nextRepeatMode]);
 
     return (
-        <div className="l-minimode">
-            {/* ── 封面（点击回到主窗口） ── */}
-            <button
-                type="button"
-                className="l-minimode__artwork"
-                title={t('playback.expand_main_window')}
-                onClick={handleShowMainWindow}
-            >
-                <img
-                    className="l-minimode__artwork-img"
-                    src={musicItem?.artwork || albumImg}
-                    alt=""
-                    draggable={false}
-                    onError={(e) => {
-                        const img = e.target as HTMLImageElement;
-                        if (!img.src.endsWith(albumImg)) {
-                            img.src = albumImg;
-                        }
-                    }}
-                />
-                <span className="l-minimode__artwork-overlay">
-                    <Maximize2 size={20} />
-                </span>
-            </button>
+        // 整个窗口宿主都是拖拽区域：留白与卡片背景都能拖动窗口。
+        // 必须用 "deep"：裸属性只在 mousedown 命中该元素本身时生效，
+        // 点到标题/进度条等子元素时不会触发（见 tauri drag.js 的 isDragRegion）。
+        // 按钮属于 clickable 元素，会被自动排除，不影响点击。
+        <div className="l-minimode-host" data-tauri-drag-region="deep">
+            <div className="l-minimode" data-tauri-drag-region="deep">
+                {/* ── 封面（点击回到主窗口） ── */}
+                <button
+                    type="button"
+                    className="l-minimode__artwork"
+                    title={t('playback.expand_main_window')}
+                    onClick={handleShowMainWindow}
+                >
+                    <img
+                        className="l-minimode__artwork-img"
+                        src={musicItem?.artwork || albumImg}
+                        alt=""
+                        draggable={false}
+                        onError={(e) => {
+                            const img = e.target as HTMLImageElement;
+                            if (!img.src.endsWith(albumImg)) {
+                                img.src = albumImg;
+                            }
+                        }}
+                    />
+                    <span className="l-minimode__artwork-overlay">
+                        <Maximize2 size={20} />
+                    </span>
+                </button>
 
-            {/* ── 歌曲信息 + 进度条 ── */}
-            <div className="l-minimode__info" data-tauri-drag-region>
-                <div className="l-minimode__title">
-                    {musicItem?.title || (!musicItem ? t('playback.not_playing') : '')}
-                </div>
-                <div className="l-minimode__subtitle">
-                    {[musicItem?.artist, musicItem?.album, isLive ? t('radio.live') : null]
-                        .filter(Boolean)
-                        .join(' · ')}
-                </div>
-                {!isLive && (
-                    <div className="l-minimode__progress">
-                        <div
-                            className="l-minimode__progress-fill"
-                            style={{ width: `${progressPercent}%` }}
-                        />
+                {/* ── 歌曲信息 + 进度条 ── */}
+                <div className="l-minimode__info">
+                    <div className="l-minimode__title">
+                        {musicItem?.title || (!musicItem ? t('playback.not_playing') : '')}
                     </div>
-                )}
-            </div>
-
-            {/* ── 控制区域 ── */}
-            <div className="l-minimode__controls">
-                {/* 播放控制 */}
-                <div className="l-minimode__playback">
-                    <button type="button" className="l-minimode__ctrl-btn" onClick={handleSkipPrev}>
-                        <SkipBack size={16} fill="currentColor" />
-                    </button>
-                    <button
-                        type="button"
-                        className="l-minimode__ctrl-btn l-minimode__ctrl-btn--play"
-                        onClick={handlePlayPause}
-                    >
-                        {isPlaying ? (
-                            <Pause size={16} fill="currentColor" />
-                        ) : (
-                            <Play size={16} fill="currentColor" style={{ marginLeft: 1 }} />
-                        )}
-                    </button>
-                    <button type="button" className="l-minimode__ctrl-btn" onClick={handleSkipNext}>
-                        <SkipForward size={16} fill="currentColor" />
-                    </button>
+                    <div className="l-minimode__subtitle">
+                        {[musicItem?.artist, musicItem?.album, isLive ? t('radio.live') : null]
+                            .filter(Boolean)
+                            .join(' · ')}
+                    </div>
+                    {!isLive && (
+                        <div className="l-minimode__progress">
+                            <div
+                                className="l-minimode__progress-fill"
+                                style={{ width: `${progressPercent}%` }}
+                            />
+                        </div>
+                    )}
                 </div>
 
-                {/* 工具按钮 */}
-                <div className="l-minimode__utility">
-                    <button
-                        type="button"
-                        className={`l-minimode__util-btn${isFavorite ? ' is-favorite' : ''}`}
-                        onClick={handleToggleFavorite}
-                    >
-                        <Heart size={14} fill={isFavorite ? 'currentColor' : 'none'} />
-                    </button>
-                    {!isLive && (
-                        <>
-                            <button
-                                type="button"
-                                className={`l-minimode__util-btn${enableDesktopLyric ? ' is-active' : ''}`}
-                                onClick={handleToggleDesktopLyric}
-                            >
-                                <DesktopLyric size={14} />
-                            </button>
-                            <button
-                                type="button"
-                                className="l-minimode__util-btn"
-                                onClick={handleToggleRepeatMode}
-                            >
-                                <RepeatIcon size={14} />
-                            </button>
-                        </>
-                    )}
-                    <button
-                        type="button"
-                        className="l-minimode__util-btn"
-                        title={t('playback.expand_main_window')}
-                        onClick={handleShowMainWindow}
-                    >
-                        <Maximize2 size={14} />
-                    </button>
+                {/* ── 控制区域 ── */}
+                <div className="l-minimode__controls">
+                    {/* 播放控制 */}
+                    <div className="l-minimode__playback">
+                        <button
+                            type="button"
+                            className="l-minimode__ctrl-btn"
+                            onClick={handleSkipPrev}
+                        >
+                            <SkipBack size={16} fill="currentColor" />
+                        </button>
+                        <button
+                            type="button"
+                            className="l-minimode__ctrl-btn l-minimode__ctrl-btn--play"
+                            onClick={handlePlayPause}
+                        >
+                            {isPlaying ? (
+                                <Pause size={16} fill="currentColor" />
+                            ) : (
+                                <Play size={16} fill="currentColor" style={{ marginLeft: 1 }} />
+                            )}
+                        </button>
+                        <button
+                            type="button"
+                            className="l-minimode__ctrl-btn"
+                            onClick={handleSkipNext}
+                        >
+                            <SkipForward size={16} fill="currentColor" />
+                        </button>
+                    </div>
+
+                    {/* 工具按钮 */}
+                    <div className="l-minimode__utility">
+                        <button
+                            type="button"
+                            className={`l-minimode__util-btn${isFavorite ? ' is-favorite' : ''}`}
+                            onClick={handleToggleFavorite}
+                        >
+                            <Heart size={14} fill={isFavorite ? 'currentColor' : 'none'} />
+                        </button>
+                        {!isLive && (
+                            <>
+                                <button
+                                    type="button"
+                                    className={`l-minimode__util-btn${enableDesktopLyric ? ' is-active' : ''}`}
+                                    onClick={handleToggleDesktopLyric}
+                                >
+                                    <DesktopLyric size={14} />
+                                </button>
+                                <button
+                                    type="button"
+                                    className="l-minimode__util-btn"
+                                    onClick={handleToggleRepeatMode}
+                                >
+                                    <RepeatIcon size={14} />
+                                </button>
+                            </>
+                        )}
+                        <button
+                            type="button"
+                            className="l-minimode__util-btn"
+                            title={t('playback.expand_main_window')}
+                            onClick={handleShowMainWindow}
+                        >
+                            <Maximize2 size={14} />
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>

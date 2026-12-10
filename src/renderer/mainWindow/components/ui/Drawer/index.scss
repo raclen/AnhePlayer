@@ -19,6 +19,8 @@
     inset: 0;
     z-index: calc(var(--z-drawer) - 1);
     background: var(--color-bg-overlay);
+    // 铺满窗口，需跟随窗口圆角
+    border-radius: var(--window-radius, 0px);
 }
 
 // ── 面板 ──
@@ -36,6 +38,9 @@
     backdrop-filter: blur(var(--blur-lg));
     border-left: 1px solid var(--color-border-default);
     border-radius: var(--radius-modal) 0 0 var(--radius-modal);
+    // 右侧贴住窗口边缘，圆角需与窗口保持一致
+    border-top-right-radius: var(--window-radius, 0px);
+    border-bottom-right-radius: var(--window-radius, 0px);
     box-shadow: var(--shadow-left);
 
     // ── Header ──

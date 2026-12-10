@@ -23,13 +23,15 @@
                 "label": "main",
                 "title": "AnhePlayer",
                 "url": "/mainWindow.html",
-                "backgroundColor": "#121212",
                 "width": 1020,
                 "height": 690,
                 "minWidth": 900,
                 "minHeight": 600,
                 "decorations": false,
-                "transparent": false,
+                "transparent": true,
+                "backgroundColor": "#00000000",
+                "shadow": false,
+                "noRedirectionBitmap": true,
                 "resizable": true,
                 "dragDropEnabled": false,
                 "center": true
@@ -60,13 +62,17 @@
                 "label": "minimode",
                 "title": "Anhe Mini",
                 "url": "/minimodeWindow.html",
-                "width": 320,
-                "height": 480,
+                "width": 420,
+                "height": 120,
                 "decorations": false,
                 "transparent": true,
+                "backgroundColor": "#00000000",
                 "alwaysOnTop": true,
                 "visible": false,
-                "resizable": false
+                "resizable": false,
+                "maximizable": false,
+                "minimizable": false,
+                "shadow": false
             }
         ]
     },

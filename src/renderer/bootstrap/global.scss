@@ -440,9 +440,19 @@ body {
         'kern' 1,
         'liga' 1;
     &[data-window='main'] {
-        background-color: var(--color-bg-base);
-        background-image: var(--bg-image);
+        // 主窗口是透明窗口：底色与背景图交给 .l-app-shell 绘制，
+        // 这样圆角才能连背景一起被裁切（否则 body 的矩形底色会盖住透明四角）。
+        background-color: transparent;
+
+        // 窗口圆角半径：固定 12px（窗口 chrome 不随主题的卡片圆角半径缩放），
+        // portal 到 body 的浮层也从这里继承。最大化时由 html.is-maximized 归零。
+        --window-radius: 12px;
     }
+}
+
+// 最大化 / 全屏时窗口铺满屏幕，圆角会在屏幕四角漏出桌面，因此归零
+html.is-maximized body[data-window='main'] {
+    --window-radius: 0px;
 }
 
 // 3.4 排版元素重置

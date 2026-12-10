@@ -16,8 +16,32 @@
 //       play: 36×36, rounded-pill, bg brand, color on-brand, shadow-sm
 //     工具行: flex, items-center, gap-8, text-secondary
 //       btn: 32×32, rounded-pill, hover: bg fill-subtle-hover
+//
+// 窗口尺寸（src-tauri/tauri.conf.json）: 420×120 —— 与卡片完全重合，不留任何边距
+// 阴影策略：不开任何阴影
+//   - macOS 透明窗口的系统阴影（shadow: true）按窗口矩形绘制，不跟随 20px 圆角，
+//     会在卡片外透出一圈矩形光晕，因此窗口侧固定 shadow: false
+//   - 卡片侧的 box-shadow 同样去掉：窗口尺寸 = 卡片尺寸，阴影必然被窗口裁切，
+//     只会在边缘留下异色光晕
+
+// ── 窗口宿主：整块都是拖拽区域（data-tauri-drag-region="deep"） ──
+
+body[data-window='minimode'] {
+    background: transparent;
+
+    #root {
+        height: 100vh;
+    }
+}
+
+.l-minimode-host {
+    width: 100%;
+    height: 100%;
+    cursor: default;
+}
 
 .l-minimode {
+    // 注意：宽高需与 tauri.conf.json 中 minimode 窗口尺寸保持一致
     width: 420px;
     height: 120px;
     display: flex;
@@ -29,7 +53,8 @@
     background-color: var(--color-bg-popover);
     border: 1px solid var(--color-border-default);
     border-radius: var(--radius-modal);
-    box-shadow: var(--shadow-xl);
+    // 迷你模式不使用阴影（原因见文件头）
+    box-shadow: none;
 
     user-select: none;
 

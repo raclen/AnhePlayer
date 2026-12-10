@@ -22,7 +22,7 @@ use commands::{
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Listener, Manager, WindowEvent,
+    AppHandle, Emitter, Listener, Manager, WindowEvent,
 };
 
 /// 从配置文件读取关闭行为。
@@ -215,6 +215,14 @@ pub fn run() {
             commands::forwarder::init_forwarder(app.handle().clone());
             lyric_window::init_lyric_window(app.handle());
 
+            // 主窗口为透明窗口 + CSS 圆角（见 App.scss / global.scss）：
+            // macOS 的系统阴影跟随内容轮廓，开启后能贴合圆角；
+            // Windows 的系统阴影按窗口矩形绘制，会带来方形阴影与 1px 白边，保持 config 里的关闭状态。
+            #[cfg(target_os = "macos")]
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.set_shadow(true);
+            }
+
             // ── 系统托盘 ──
             // Windows 的「最小化到托盘」会隐藏主窗口，必须提供恢复入口。
             let show_item = MenuItem::with_id(app, "tray-show", "显示主窗口", true, None::<&str>)?;
@@ -371,6 +379,16 @@ pub fn run() {
             match window.label() {
                 // Windows 可以隐藏到托盘；其他平台保留系统任务栏或 Dock 恢复入口。
                 "main" => {
+                    // 透明窗口 + CSS 圆角：最大化 / 全屏时窗口铺满屏幕，
+                    // 圆角会在屏幕四角漏出桌面，需要前端把圆角归零。
+                    if let WindowEvent::Resized(_) = event {
+                        let maximized = window.is_maximized().unwrap_or(false);
+                        let fullscreen = window.is_fullscreen().unwrap_or(false);
+                        let _ = window.emit(
+                            "main-window-chrome",
+                            serde_json::json!({ "maximized": maximized, "fullscreen": fullscreen }),
+                        );
+                    }
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         if read_close_behavior() == "exit_app" {
                             window.app_handle().exit(0);
