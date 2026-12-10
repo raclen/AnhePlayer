@@ -47,6 +47,7 @@ function renderErrorFallback(error: any, mode: 'error' | 'timeout' = 'error') {
                 padding: 32,
                 fontFamily: 'Segoe UI, sans-serif',
                 background: '#18181b',
+                borderRadius: 'var(--window-radius, 12px)',
                 color: '#f4f4f5',
                 height: '100vh',
                 boxSizing: 'border-box',

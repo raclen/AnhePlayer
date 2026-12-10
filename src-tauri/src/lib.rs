@@ -122,6 +122,7 @@ pub fn run() {
             restart_app,
             minimize_window,
             show_main_window,
+            get_main_window_chrome,
             toggle_maximize,
             toggle_visible,
             enter_minimode,
@@ -381,13 +382,21 @@ pub fn run() {
                 "main" => {
                     // 透明窗口 + CSS 圆角：最大化 / 全屏时窗口铺满屏幕，
                     // 圆角会在屏幕四角漏出桌面，需要前端把圆角归零。
+                    // 仅在状态实际变化时广播，避免拖拽缩放时高频触发 IPC。
                     if let WindowEvent::Resized(_) = event {
+                        static LAST_CHROME_STATE: std::sync::atomic::AtomicU8 =
+                            std::sync::atomic::AtomicU8::new(u8::MAX);
                         let maximized = window.is_maximized().unwrap_or(false);
                         let fullscreen = window.is_fullscreen().unwrap_or(false);
-                        let _ = window.emit(
-                            "main-window-chrome",
-                            serde_json::json!({ "maximized": maximized, "fullscreen": fullscreen }),
-                        );
+                        let next_state = (maximized as u8) | ((fullscreen as u8) << 1);
+                        let prev_state = LAST_CHROME_STATE
+                            .swap(next_state, std::sync::atomic::Ordering::Relaxed);
+                        if prev_state != next_state {
+                            let _ = window.emit(
+                                "main-window-chrome",
+                                serde_json::json!({ "maximized": maximized, "fullscreen": fullscreen }),
+                            );
+                        }
                     }
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         if read_close_behavior() == "exit_app" {

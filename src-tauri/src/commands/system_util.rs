@@ -30,6 +30,28 @@ pub fn show_main_window(app: AppHandle) {
     }
 }
 
+#[derive(serde::Serialize)]
+pub struct MainWindowChromeState {
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
+
+/// 查询主窗口当前最大化 / 全屏状态，供前端启动时同步圆角外观。
+#[tauri::command]
+pub fn get_main_window_chrome(app: AppHandle) -> MainWindowChromeState {
+    if let Some(window) = app.get_webview_window("main") {
+        MainWindowChromeState {
+            maximized: window.is_maximized().unwrap_or(false),
+            fullscreen: window.is_fullscreen().unwrap_or(false),
+        }
+    } else {
+        MainWindowChromeState {
+            maximized: false,
+            fullscreen: false,
+        }
+    }
+}
+
 #[tauri::command]
 pub fn toggle_maximize(window: WebviewWindow) {
     if let Ok(is_max) = window.is_maximized() {

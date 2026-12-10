@@ -28,6 +28,21 @@
     background-color: var(--color-bg-base);
     background-image: var(--bg-image);
     border-radius: var(--window-radius, 0px);
+
+    // 非最大化时补一条 1px 内描边，让无系统阴影的圆角窗口在深色背景上边界更清晰
+    &::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        border-radius: inherit;
+        box-shadow: inset 0 0 0 1px var(--color-border-default);
+        z-index: calc(var(--z-player) + 1);
+    }
+}
+
+html.is-maximized .l-app-shell::after {
+    display: none;
 }
 
 // ─── 主内容区域 ───

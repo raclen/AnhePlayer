@@ -277,6 +277,8 @@ function renderBlurHash(blurHashStr: string): void {
         'width: 100vw',
         'height: 100vh',
         'z-index: 0',
+        'border-radius: var(--window-radius, 0px)',
+        'overflow: hidden',
         'pointer-events: none',
         'transition: opacity 0.3s ease-out',
     ].join(';');
@@ -342,6 +344,8 @@ async function applyIframe(themePack: IThemePack): Promise<void> {
         'height: 100%',
         'border: none',
         'z-index: 0',
+        'border-radius: var(--window-radius, 0px)',
+        'overflow: hidden',
         'pointer-events: none',
         'opacity: 0',
         'transition: opacity 0.3s ease-in',
