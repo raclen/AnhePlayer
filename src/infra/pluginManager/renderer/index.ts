@@ -571,7 +571,11 @@ async function checkSinglePlugin(hash: string): Promise<IPluginAvailabilityResul
 
     // 没有取源能力（如纯搜索插件）无法判断播放能力
     if (!plugin.supportedMethod.includes('getMediaSource')) {
-        return { state: 'unsupported', checkedAt: Date.now() };
+        return {
+            state: 'unsupported',
+            message: i18n.t('plugin.source_check_no_playback'),
+            checkedAt: Date.now(),
+        };
     }
 
     const startedAt = performance.now();
@@ -623,7 +627,11 @@ async function checkSinglePlugin(hash: string): Promise<IPluginAvailabilityResul
         musicItem ??= TEST_MUSIC[plugin.lxSourceKey ?? plugin.platform] ?? null;
         if (!musicItem) {
             if (searchFailure) return failed(searchFailure);
-            return { state: 'unsupported', checkedAt: Date.now() };
+            return {
+                state: 'unsupported',
+                message: i18n.t('plugin.source_check_no_test_music'),
+                checkedAt: Date.now(),
+            };
         }
 
         stage = 'resolve';

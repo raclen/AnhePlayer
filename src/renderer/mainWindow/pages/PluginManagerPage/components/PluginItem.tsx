@@ -36,8 +36,8 @@ export interface PluginItemProps {
     onToggleEnabled: (sourceHash: string, enabled: boolean) => void;
 }
 
-/** 平台能力与当前取流检测结果分开，检测失败不代表不支持搜索。 */
-function PlatformCapabilities({
+/** 每个平台单独展示播放可用性：能播绿色，不能播黄色，悬浮展示状态与具体原因。 */
+function PlatformAvailabilityBadge({
     name,
     delegate,
     availability,
@@ -47,32 +47,33 @@ function PlatformCapabilities({
     availability?: IPluginAvailabilityResult;
 }) {
     const { t } = useTranslation();
-    const state = availability?.state ?? 'unchecked';
-    const label = t('plugin.playback_check_status', {
-        name,
-        status: t(AVAILABILITY_LABEL_MAP[state]),
-    });
-    const canSearch = delegate.supportedMethod.includes('search');
     const canStream = delegate.supportedMethod.includes('getMediaSource');
+    const state: PluginAvailabilityState =
+        availability?.state ?? (canStream ? 'unchecked' : 'unsupported');
+    const statusLabel = t(AVAILABILITY_LABEL_MAP[state]);
+    const reason =
+        availability?.message ?? (!canStream ? t('plugin.source_check_no_playback') : undefined);
+    const label = `${name}：${statusLabel}`;
+    const ariaLabel = reason ? `${label}（${reason}）` : label;
 
     return (
-        <div className="p-plugin-manager__platform-capabilities" role="group" aria-label={name}>
+        <span className="p-plugin-manager__platform-item">
             <Badge
                 variant="outline"
+                tabIndex={0}
                 className={cn('p-plugin-manager__platform', `is-${state}`)}
-                title={availability?.message ? `${label}（${availability.message}）` : label}
-                aria-label={label}
+                aria-label={ariaLabel}
                 aria-busy={state === 'checking'}
             >
                 {name}
             </Badge>
-            <span className="p-plugin-manager__capability">
-                {t(canSearch ? 'plugin.search_supported' : 'plugin.search_not_supported')}
+            <span className="p-plugin-manager__platform-tooltip" role="tooltip">
+                <span className="p-plugin-manager__platform-tooltip-title">{label}</span>
+                {reason && (
+                    <span className="p-plugin-manager__platform-tooltip-reason">{reason}</span>
+                )}
             </span>
-            <span className="p-plugin-manager__capability">
-                {t(canStream ? 'plugin.playback_supported' : 'plugin.playback_not_supported')}
-            </span>
-        </div>
+        </span>
     );
 }
 
@@ -258,7 +259,7 @@ const PluginItemInfo = memo(function PluginItemInfo({
                 {sourceGroup.delegates.length > 0 && (
                     <div className="p-plugin-manager__platforms" aria-live="polite">
                         {sourceGroup.delegates.map((delegate, index) => (
-                            <PlatformCapabilities
+                            <PlatformAvailabilityBadge
                                 key={delegate.hash}
                                 name={sourceGroup.platformNames[index] || delegate.platform}
                                 delegate={delegate}
