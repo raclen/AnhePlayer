@@ -132,6 +132,15 @@ esac
 build=$(mktemp -d "$work_root/work-$target.XXXXXX")
 mkdir -p -- "$build/ffmpeg"
 tar -xf "$archive" -C "$build/ffmpeg" --strip-components=1
+archives=()
+for module in avformat avcodec swresample avutil; do
+    if (( msvc )); then
+        # FFmpeg 的 win32/64 静态目标是 avcodec.lib，不是 libavcodec.a。
+        archives+=("lib$module/$module.lib")
+    else
+        archives+=("lib$module/lib$module.a")
+    fi
+done
 (
     cd -- "$build/ffmpeg"
     ./configure --enable-version3 --disable-gpl --disable-nonfree \
@@ -142,13 +151,12 @@ tar -xf "$archive" -C "$build/ffmpeg" --strip-components=1
         --enable-demuxer=asf --enable-decoder=wmav1,wmav2,wmapro,wmalossless \
         --enable-muxer=flac,wav --enable-encoder=flac,pcm_s16le,pcm_s24le \
         --extra-cflags="${flags[*]}" --extra-ldflags="${ldflags[*]}" "${extra[@]}"
-    make -j "$jobs" libavformat/libavformat.a libavcodec/libavcodec.a \
-        libswresample/libswresample.a libavutil/libavutil.a
+    make -j "$jobs" "${archives[@]}"
 )
 
 libs=()
-for module in avformat avcodec swresample avutil; do
-    libs+=("$build/ffmpeg/lib$module/lib$module.a")
+for library in "${archives[@]}"; do
+    libs+=("$build/ffmpeg/$library")
 done
 record="$build/$filename"
 if (( msvc )); then
