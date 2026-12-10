@@ -55,6 +55,8 @@ export interface IRadioBrowserMusicItem extends IRadioStation {
 export interface IRadioStream {
     url: string;
     isHls: boolean;
+    /** 仅供当次播放查询节目单，不进入频道目录、收藏和历史。 */
+    qingtingChannelId?: string;
 }
 
 export function isRadioStationId(value: unknown): value is string {

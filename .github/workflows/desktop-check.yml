@@ -76,10 +76,12 @@ jobs:
                   rustfmt --edition 2021 --check --config skip_children=true
                   src-tauri/src/lib.rs src-tauri/src/commands/mod.rs src-tauri/src/commands/tray.rs
                   src-tauri/src/commands/download.rs src-tauri/src/commands/local_meta.rs
+                  src-tauri/src/commands/forwarder_icy.rs
 
             - name: Run non-UI regression tests
               run: >-
                   node --test scripts/desktop-paths.test.cjs scripts/hls-playback.test.cjs
+                  scripts/hls-radio-titles.test.cjs scripts/qingting-programs.test.cjs
                   scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs
                   scripts/plugin-manager-rollback.test.cjs scripts/radio-sources.test.cjs
                   scripts/sheet-source-binding.test.cjs scripts/song-table-selection.test.cjs
@@ -96,7 +98,8 @@ jobs:
             - name: Check Rust compile
               run: cargo check --locked --manifest-path src-tauri/Cargo.toml
 
-            - name: Run native scan, download and WMA regressions
+            - name: Run native scan, download, radio and WMA regressions
               run: >-
                   cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --
                   commands::download::tests commands::local_meta::scan_tests wma::
+                  commands::forwarder_icy::tests commands::http_proxy::radio_tests

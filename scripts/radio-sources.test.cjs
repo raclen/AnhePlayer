@@ -42,6 +42,7 @@ const {
     filterDomesticStations,
     getDomesticDirectoryCategoryId,
     getDomesticPresetStreams,
+    getDomesticProgramChannelId,
     getDomesticSeedStations,
     mergeDomesticStations,
     parseDomesticDirectory,
@@ -359,16 +360,20 @@ test('网易解析只接受请求对应频道的 HTTPS 播放域；快照不携�
     assert.equal(JSON.stringify(snapshot).includes('ephemeral'), false);
 });
 
-test('备用地址只属于接口确认的蜻蜓频道，保留原线路且不带签名参数', () => {
+test('线路和节目单只使用接口确认的蜻蜓频道，备用不带签名参数', () => {
     const playUrl = 'https://ls-open.qingting.fm/live/1303/64k.m3u8?example=ephemeral';
     const envelope = (thirdChannelId, url = playUrl) => ({
         code: 200,
         data: { id: 7, thirdChannelId, playUrl: url },
     });
     assert.deepEqual(parseDomesticStreams(envelope('1303'), '7'), [
-        { url: playUrl, isHls: true },
-        { url: 'https://lhttp.qtfm.cn/live/1303/64k.mp3', isHls: false },
-        { url: 'https://lhttp.qingting.fm/live/1303/64k.mp3', isHls: false },
+        { url: playUrl, isHls: true, qingtingChannelId: '1303' },
+        { url: 'https://lhttp.qtfm.cn/live/1303/64k.mp3', isHls: false, qingtingChannelId: '1303' },
+        {
+            url: 'https://lhttp.qingting.fm/live/1303/64k.mp3',
+            isHls: false,
+            qingtingChannelId: '1303',
+        },
     ]);
     assert.deepEqual(
         parseDomesticStreams(
@@ -378,8 +383,24 @@ test('备用地址只属于接口确认的蜻蜓频道，保留原线路且不�
         ['ls-open.qingting.fm', 'lhttp.qtfm.cn', 'lhttp.qingting.fm'],
     );
     for (const id of ['130', '../1303', null, '0']) {
-        assert.deepEqual(parseDomesticStreams(envelope(id), '7'), [{ url: playUrl, isHls: true }]);
+        const streams = parseDomesticStreams(envelope(id), '7');
+        assert.deepEqual(streams, [{ url: playUrl, isHls: true }]);
+        assert.equal(getDomesticProgramChannelId('wyfm:7', streams[0]), undefined);
     }
+    assert.equal(
+        getDomesticProgramChannelId('wyfm:7', parseDomesticStreams(envelope(1303), '7')[0]),
+        '1303',
+    );
+});
+
+test('国内节目按稳定频道 ID 匹配，不从其他来源的备用 URL 猜节目单', () => {
+    const [huaiJi] = getDomesticPresetStreams('qtfm:4804');
+    assert.equal(getDomesticProgramChannelId('qtfm:4804', huaiJi), '4804');
+    const [gdMusic] = getDomesticPresetStreams('cn:gd-music');
+    assert.equal(getDomesticProgramChannelId('cn:gd-music', gdMusic), '1260');
+    const [, cnrBackup] = getDomesticPresetStreams('cn:cnr-news');
+    assert.equal(getDomesticProgramChannelId('cn:cnr-news', cnrBackup), undefined);
+    assert.equal(getDomesticProgramChannelId('qtfm:../4804', huaiJi), undefined);
 });
 
 test('HLS 转发保留相对地址的源站基址，下级资源也执行域名白名单', () => {

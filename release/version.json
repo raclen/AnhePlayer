@@ -1,10 +1,8 @@
 {
-    "version": "1.0.78",
+    "version": "1.0.79",
     "changeLog": [
-        "Windows、Linux 和 macOS 支持离线播放未加密的本地 WMA（Standard、Pro、Lossless）。",
-        "重扫曲库可补齐已有 WMA 文件的标题、歌手、专辑和时长；首播转换不会修改原文件。"
+        "国内精选支持显示蜻蜓 FM 当前节目和下一档，按北京时间自动切换，也能预告次日首档。",
+        "全球电台支持显示直播源提供的实时歌名或节目标题。"
     ],
-    "download": [
-        "https://anhe-player.loc.cc"
-    ]
+    "download": ["https://anhe-player.loc.cc"]
 }

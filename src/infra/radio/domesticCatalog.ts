@@ -106,7 +106,12 @@ interface IDomesticSeedStation {
     categories: readonly DomesticRadioCategory[];
 }
 
-const presets: ReadonlyArray<IDomesticSeedStation & { urls: string[] }> = [
+interface IDomesticPresetStation extends IDomesticSeedStation {
+    urls: string[];
+    programChannelId?: string;
+}
+
+const presets: readonly IDomesticPresetStation[] = [
     {
         station: station('cn:cnr-news', '中国之声', '央广', 'news'),
         categories: ['news'],
@@ -134,6 +139,7 @@ const presets: ReadonlyArray<IDomesticSeedStation & { urls: string[] }> = [
     {
         station: station('cn:gd-music', '广东音乐之声', '广东', 'pop'),
         categories: ['music'],
+        programChannelId: '1260',
         urls: [
             'https://satellitepull.cnr.cn/live/wxgdyyzs/playlist.m3u8',
             qingtingHlsUrl(1260),
@@ -144,6 +150,7 @@ const presets: ReadonlyArray<IDomesticSeedStation & { urls: string[] }> = [
     {
         station: station('cn:gd-pearl', '广东珠江经济台', '广东', 'news', 'MP3'),
         categories: ['economy', 'dialect'],
+        programChannelId: '1259',
         urls: [qingtingHlsUrl(1259), qingtingUrl(1259), qingtingUrl(1259, 'lhttp.qingting.fm')],
     },
 ];
@@ -353,6 +360,13 @@ export function getDomesticPresetStreams(id: string): IRadioStream[] {
     return getQingtingStreams(id.slice('qtfm:'.length));
 }
 
+export function getDomesticProgramChannelId(id: string, line: IRadioStream): string | undefined {
+    if (!isDomesticRadioId(id)) return undefined;
+    if (id.startsWith('qtfm:')) return id.slice('qtfm:'.length);
+    if (id.startsWith('wyfm:')) return channelId(line.qingtingChannelId);
+    return presets.find(({ station }) => station.id === id)?.programChannelId;
+}
+
 export function parseDomesticStreams(result: unknown, expectedId: string): IRadioStream[] {
     const data = resultData(result);
     if (channelId(data.id) !== expectedId || typeof data.playUrl !== 'string') {
@@ -362,25 +376,23 @@ export function parseDomesticStreams(result: unknown, expectedId: string): IRadi
     if (!isQingtingStreamUrl(address)) throw new Error('国内电台地址无效');
     const url = new URL(address);
     const providerId = channelId(data.thirdChannelId);
+    const confirmedId =
+        providerId && url.pathname.startsWith(`/live/${providerId}/`) ? providerId : undefined;
     const streams: IRadioStream[] = [];
     const seen = new Set<string>();
     const append = (stream: IRadioStream) => {
         if (seen.has(stream.url)) return;
         seen.add(stream.url);
-        streams.push(stream);
+        streams.push(confirmedId ? { ...stream, qingtingChannelId: confirmedId } : stream);
     };
     // 蜻蜓 HLS 走独立 CDN，起播和持续吞吐都明显优于渐进式 MP3；仅在来源 ID 与路径一致时使用。
-    if (
-        providerId &&
-        url.pathname.startsWith(`/live/${providerId}/`) &&
-        !url.pathname.toLowerCase().endsWith('.m3u8')
-    ) {
-        append(radioStream(qingtingHlsUrl(providerId)));
+    if (confirmedId && !url.pathname.toLowerCase().endsWith('.m3u8')) {
+        append(radioStream(qingtingHlsUrl(confirmedId)));
     }
     append(radioStream(url.href));
     // 只在来源 ID 和实际地址一致时尝试同台公开线路，不猜测 ID，也不转抄短效参数。
-    if (!providerId || !url.pathname.startsWith(`/live/${providerId}/`)) return streams;
-    const alternate = getQingtingStreams(providerId);
+    if (!confirmedId) return streams;
+    const alternate = getQingtingStreams(confirmedId);
     // 原地址是蜻蜓 MP3 时优先换域名，签名不同但路径相同不算备用线路。
     if (url.hostname === 'lhttp.qtfm.cn') alternate.reverse();
     for (const line of alternate) {

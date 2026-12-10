@@ -324,7 +324,45 @@ fn decode_http_text(bytes: &[u8], content_type: Option<&str>) -> String {
 
 const MAX_RADIO_RESPONSE_BYTES: usize = 1024 * 1024;
 
-fn radio_directory_url(value: &str) -> Option<reqwest::Url> {
+fn is_qingting_playbills_url(url: &reqwest::Url) -> bool {
+    let Some(id) = url
+        .path()
+        .strip_prefix("/v2/channels/")
+        .and_then(|suffix| suffix.strip_suffix("/playbills"))
+    else {
+        return false;
+    };
+    if id.is_empty()
+        || id.starts_with('0')
+        || id.len() > 18
+        || !id.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let mut params = url.query_pairs();
+    let Some((key, days)) = params.next() else {
+        return false;
+    };
+    if key != "day" || params.next().is_some() {
+        return false;
+    }
+    let mut seen = [false; 7];
+    let mut count = 0;
+    for day in days.split(',') {
+        let [digit @ b'1'..=b'7'] = day.as_bytes() else {
+            return false;
+        };
+        let index = usize::from(*digit - b'1');
+        if seen[index] {
+            return false;
+        }
+        seen[index] = true;
+        count += 1;
+    }
+    count <= 3
+}
+
+fn radio_api_url(value: &str) -> Option<reqwest::Url> {
     let url = reqwest::Url::parse(value).ok()?;
     if url.scheme() != "https"
         || url.port_or_known_default() != Some(443)
@@ -339,6 +377,7 @@ fn radio_directory_url(value: &str) -> Option<reqwest::Url> {
             url.path(),
             "/api/voice/broadcast/channel/list" | "/api/voice/broadcast/channel/currentinfo"
         ),
+        "rapi.qtfm.cn" => is_qingting_playbills_url(&url),
         host if host
             .strip_suffix(".api.radio-browser.info")
             .is_some_and(|name| {
@@ -367,7 +406,32 @@ fn radio_directory_url(value: &str) -> Option<reqwest::Url> {
     allowed.then_some(url)
 }
 
-/// 电台接口只访问受控的目录与解析端点，不取音频，不跟随跳转。
+#[cfg(test)]
+mod radio_tests {
+    use super::radio_api_url;
+
+    #[test]
+    fn qingting_playbills_accept_only_the_public_schedule_endpoint() {
+        let base = "https://rapi.qtfm.cn";
+        assert!(radio_api_url(&format!("{base}/v2/channels/4804/playbills?day=5%2C6")).is_some());
+        for path in [
+            "/v2/channels/4804/playbills",
+            "/v2/channels/4804/playbills?day=0,1",
+            "/v2/channels/4804/playbills?day=1,1",
+            "/v2/channels/4804/playbills?day=1,2,3,4",
+            "/v2/channels/4804/playbills?day=5&other=1",
+            "/v2/channels/4804/playbills?day=5#extra",
+            "/v2/channels/04804/playbills?day=5",
+            "/v2/channels/4804/playbills/extra?day=5",
+            "/v2/channels/4804?day=5",
+        ] {
+            assert!(radio_api_url(&format!("{base}{path}")).is_none(), "{path}");
+        }
+        assert!(radio_api_url("https://other.qtfm.cn/v2/channels/4804/playbills?day=5").is_none());
+    }
+}
+
+/// 电台接口只访问受控的目录、解析和节目单端点，不取音频，不跟随跳转。
 #[tauri::command]
 pub async fn radio_request(
     window: tauri::WebviewWindow,
@@ -377,7 +441,7 @@ pub async fn radio_request(
     if window.label() != "main" {
         return Err("电台网络命令仅供主窗口使用".into());
     }
-    let url = radio_directory_url(&url).ok_or("不支持的电台接口")?;
+    let url = radio_api_url(&url).ok_or("不支持的电台接口")?;
     let timeout = Duration::from_millis(timeout_ms.clamp(500, 8_000));
     let user_agent = format!(
         "AnhePlayer/{} (+https://github.com/raclen/AnhePlayer)",

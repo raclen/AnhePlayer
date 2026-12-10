@@ -63,6 +63,7 @@ import appConfig from '@infra/appConfig/renderer';
 import { useCurrentThemePack } from '@infra/themepack/renderer';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { RoutePaths } from '../../routes';
+import RadioBroadcastInfo from './components/RadioBroadcastInfo';
 import RadioScene, { type IRadioSceneHandle } from './components/RadioScene';
 import {
     radioAudioPlayer,
@@ -1181,6 +1182,7 @@ export default function RadioPage() {
                             <span>{selectedStation.radioBrowser.bitrate} kbps</span>
                         )}
                     </div>
+                    {isPlaying && playingKey === selectedKey && <RadioBroadcastInfo />}
                     <div className="p-radio-explorer__controls">
                         <button
                             type="button"

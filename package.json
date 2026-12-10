@@ -1,7 +1,7 @@
 {
     "name": "anhe-player",
     "productName": "AnhePlayer",
-    "version": "1.0.78",
+    "version": "1.0.79",
     "description": "一个插件化的音乐播放器",
     "private": true,
     "scripts": {

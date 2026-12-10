@@ -93,6 +93,7 @@ class RequestForwarder {
         headers?: Record<string, string>,
         publicOnly = false,
         diagnosticId?: string,
+        radioIcyToken?: string,
     ): string {
         if (!this.isReady() || !this.isProxyRequired(url)) {
             return url;
@@ -106,6 +107,7 @@ class RequestForwarder {
         }
         if (publicOnly) {
             params.set('publicOnly', '1');
+            if (radioIcyToken) params.set('radioIcy', radioIcyToken);
         }
         if (diagnosticId) {
             params.set('diagnosticId', diagnosticId);

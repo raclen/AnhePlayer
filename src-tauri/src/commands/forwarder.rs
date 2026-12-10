@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::{diagnostics, network};
+use super::{diagnostics, forwarder_icy::IcyStream, network};
 
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -222,7 +222,12 @@ fn resolve_public_target(url: &reqwest::Url) -> Option<(String, Option<SocketAdd
     Some((normalized, addresses.into_iter().next()))
 }
 
-fn handle_request(request: tiny_http::Request, _app: AppHandle) {
+fn icy_interval(value: &reqwest::header::HeaderValue) -> Option<usize> {
+    let interval = value.to_str().ok()?.trim().parse::<usize>().ok()?;
+    (1..=1024 * 1024).contains(&interval).then_some(interval)
+}
+
+fn handle_request(request: tiny_http::Request, app: AppHandle) {
     let raw_url = request.url().to_string();
     let query = raw_url.split_once('?').map(|(_, q)| q).unwrap_or("");
     let params = parse_query(query);
@@ -241,6 +246,17 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle) {
         return;
     };
     let public_only = params.get("publicOnly").is_some_and(|value| value == "1");
+    let range = request.headers().iter().find(|h| h.field.equiv("Range"));
+    // 只为受公共地址限制的直播请求协商 ICY；非零 Range 继续透传，不在未知偏移剥离元数据。
+    let icy_token = params.get("radioIcy").filter(|token| {
+        public_only
+            && request.method() == &tiny_http::Method::Get
+            && range.is_none_or(|header| header.value.as_str() == "bytes=0-")
+            && token.len() == 24
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+    });
     let parsed_target = match reqwest::Url::parse(&target_url) {
         Ok(url) if matches!(url.scheme(), "http" | "https") => url,
         _ => {
@@ -311,24 +327,51 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle) {
         }
     };
 
-    let mut upstream = client.get(parsed_target);
-    for (key, value) in &extra_headers {
-        if is_forbidden_header(key) {
-            continue;
+    let send = |request_icy: bool| {
+        let mut upstream = client.get(parsed_target.clone());
+        for (key, value) in &extra_headers {
+            if is_forbidden_header(key)
+                || (icy_token.is_some() && key.eq_ignore_ascii_case("icy-metadata"))
+            {
+                continue;
+            }
+            if let (Ok(name), Ok(val)) = (
+                reqwest::header::HeaderName::from_bytes(key.as_bytes()),
+                reqwest::header::HeaderValue::from_str(value),
+            ) {
+                upstream = upstream.header(name, val);
+            }
         }
-        if let (Ok(name), Ok(val)) = (
-            reqwest::header::HeaderName::from_bytes(key.as_bytes()),
-            reqwest::header::HeaderValue::from_str(value),
-        ) {
-            upstream = upstream.header(name, val);
+        if request_icy {
+            upstream = upstream.header("Icy-MetaData", "1");
         }
-    }
-    // 透传客户端 Range（音频 seek）
-    if let Some(range) = request.headers().iter().find(|h| h.field.equiv("Range")) {
-        upstream = upstream.header("Range", range.value.as_str());
-    }
+        if let Some(range) = range {
+            // 透传客户端 Range（音频 seek）。
+            upstream = upstream.header("Range", range.value.as_str());
+        }
+        upstream.send()
+    };
 
-    let response = match upstream.send() {
+    let first = send(icy_token.is_some());
+    let retry_plain = icy_token.is_some()
+        && match &first {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                matches!(status, 400 | 403 | 406 | 416 | 501)
+                    || response.headers().get("icy-metaint").is_some_and(|value| {
+                        status == 206 || (status == 200 && icy_interval(value).is_none())
+                    })
+            }
+            Err(error) => error.is_request() && !error.is_timeout() && !error.is_connect(),
+        };
+    let (response, icy_token) = if retry_plain {
+        // 上游拒绝 ICY 协商或只返回部分内容时，按原有请求方式尝试一次。
+        drop(first);
+        (send(false), None)
+    } else {
+        (first, icy_token)
+    };
+    let response = match response {
         Ok(response) => response,
         Err(err) => {
             diagnostics::record(
@@ -348,6 +391,13 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle) {
 
     let status = response.status().as_u16();
     let content_length = response.content_length();
+    let icy = icy_token.and_then(|token| {
+        if status != 200 {
+            return None;
+        }
+        let interval = icy_interval(response.headers().get("icy-metaint")?)?;
+        Some((token.clone(), interval))
+    });
     diagnostics::record(
         if status >= 400 { "warn" } else { "info" },
         "forwarder-response",
@@ -363,20 +413,28 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle) {
     );
 
     // 仅转发客户端播放器关心的响应头
-    let forwardable = [
-        "content-type",
-        "content-range",
-        "accept-ranges",
-        "last-modified",
-        "etag",
-        "cache-control",
-        "expires",
-    ];
+    let forwardable: &[&str] = if icy.is_some() {
+        // 交给播放器的是去掉元数据后的字节流，不再沿用上游长度、Range 或缓存标识。
+        &["content-type"]
+    } else {
+        &[
+            "content-type",
+            "content-range",
+            "accept-ranges",
+            "last-modified",
+            "etag",
+            "cache-control",
+            "expires",
+        ]
+    };
     let mut out_headers = Vec::new();
     // 允许页面侧 fetch/XHR（如 hls.js）跨源读取代理响应
     if let Ok(acao) = tiny_http::Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..])
     {
         out_headers.push(acao);
+    }
+    if icy.is_some() {
+        out_headers.push(tiny_http::Header::from_bytes("Cache-Control", "no-store").unwrap());
     }
     for (name, value) in response.headers() {
         let lower = name.as_str().to_ascii_lowercase();
@@ -400,11 +458,32 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle) {
         eof: false,
         read_failed: false,
     };
+    let audio_length = if icy.is_some() { None } else { content_length };
+    let stream: Box<dyn Read + Send> = if let Some((token, interval)) = icy {
+        // 合并突发更新而不丢掉最后一个标题；不阻塞音频转发，不记录标题或会话令牌。
+        let (sender, mut titles) = tokio::sync::watch::channel(String::new());
+        tauri::async_runtime::spawn(async move {
+            while titles.changed().await.is_ok() {
+                let title = titles.borrow_and_update().clone();
+                let _ = app.emit_to(
+                    "main",
+                    "radio-icy-title",
+                    json!({ "token": token, "title": title }),
+                );
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        });
+        Box::new(IcyStream::new(stream, interval, move |title| {
+            sender.send_replace(title);
+        }))
+    } else {
+        Box::new(stream)
+    };
     let tiny_response = tiny_http::Response::new(
         tiny_http::StatusCode(status),
         out_headers,
         stream,
-        content_length.map(|len| len as usize),
+        audio_length.map(|len| len as usize),
         None,
     );
     if let Err(error) = request.respond(tiny_response) {

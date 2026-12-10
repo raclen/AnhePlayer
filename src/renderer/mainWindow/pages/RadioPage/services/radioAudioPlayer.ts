@@ -1,5 +1,6 @@
 import Hls from 'hls.js';
 import { atom, getDefaultStore, useAtomValue } from 'jotai';
+import { nanoid } from 'nanoid';
 import { LogLevel, PlayerState } from '@common/constant';
 import { chooseHlsPlayback } from '@common/hlsPlayback';
 import { canUseMp3Mse, isMp3RadioStream } from '@common/mp3Stream';
@@ -8,16 +9,22 @@ import {
     type IRadioStation,
     type IRadioStream,
 } from '@common/radioBrowser';
-import { isQingtingStreamUrl } from '@infra/radio/domesticCatalog';
+import { getDomesticProgramChannelId, isQingtingStreamUrl } from '@infra/radio/domesticCatalog';
 import { createForwardedHlsLoader } from '@infra/radio/hlsForwarder';
+import { observeHlsRadioTitle } from '@infra/radio/hlsTitles';
 import { startMp3MseStream, type Mp3MseStreamHandle } from '@infra/radio/mp3Mse';
 import {
     RadioPlaybackError,
     tryRadioLines,
     type RadioPlaybackFailure,
 } from '@infra/radio/playbackAttempts';
+import {
+    observeQingtingPrograms,
+    type IQingtingProgramWindow,
+} from '@infra/radio/qingtingPrograms';
 import { forgetStationStreams, resolveStationStreams } from '@infra/radio/streams';
 import requestForwarder from '@infra/requestForwarder/renderer';
+import { tauriListen } from '@infra/tauriBridge/ipc';
 import { addToRadioHistory } from './radioHistory';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { logPlayback, summarizeSource } from '@renderer/mainWindow/core/trackPlayer/diagnostics';
@@ -52,6 +59,8 @@ const radioPlaybackAtom = atom<{ state: RadioPlaybackState; failure?: RadioPlayb
     state: 'idle',
 });
 const radioVolumeAtom = atom(readVolume());
+type RadioBroadcast = IQingtingProgramWindow & { streamTitle: string };
+const radioBroadcastAtom = atom(null as RadioBroadcast | null);
 
 export function useRadioCurrentStation() {
     return useAtomValue(radioCurrentStationAtom);
@@ -63,6 +72,10 @@ export function useRadioPlayback() {
 
 export function useRadioVolume() {
     return useAtomValue(radioVolumeAtom);
+}
+
+export function useRadioBroadcast() {
+    return useAtomValue(radioBroadcastAtom);
 }
 
 interface IRadioSession {
@@ -82,6 +95,8 @@ interface IRadioSession {
 interface IAudioAttempt {
     audio: HTMLAudioElement;
     ready: Promise<void>;
+    streamTitle: string;
+    programChannelId?: string;
     dispose(): void;
     clearStall(): void;
 }
@@ -112,6 +127,17 @@ class RadioAudioPlayer {
     private session?: IRadioSession;
     private attempt?: IAudioAttempt;
     private serial = 0;
+    private readonly icyTitleHandlers = new Map<string, (title: string) => void>();
+    private stopObservingPrograms?: () => void;
+    private programs: IQingtingProgramWindow = {};
+
+    constructor() {
+        // 在点台前注册；监听失败不等待、不影响起播。
+        void tauriListen<{ token: string; title: string }>('radio-icy-title', (event) => {
+            if (typeof event?.title === 'string')
+                this.icyTitleHandlers.get(event.token)?.(event.title);
+        });
+    }
 
     async play(station: IRadioStation): Promise<boolean> {
         this.cancelSession();
@@ -259,6 +285,17 @@ class RadioAudioPlayer {
         attempt.audio.volume = store.get(radioVolumeAtom);
         attempt.audio.muted = false;
         session.started = true;
+        this.publishBroadcast(attempt);
+        if (attempt.programChannelId) {
+            this.stopObservingPrograms = observeQingtingPrograms(
+                attempt.programChannelId,
+                (window) => {
+                    if (this.attempt !== attempt) return;
+                    this.programs = window;
+                    this.publishBroadcast(attempt);
+                },
+            );
+        }
         publishState('playing');
         // 只有实际起播成功才写入收听历史；失败和缓冲都不污染历史。
         void addToRadioHistory(session.station);
@@ -279,6 +316,7 @@ class RadioAudioPlayer {
         let disposed = false;
         let failed = false;
         let mseFallbackUsed = false;
+        let stopObservingTitle: (() => void) | undefined;
         let stallTimer: ReturnType<typeof setTimeout> | undefined;
         let resolveReady: () => void;
         let rejectReady: (error: RadioPlaybackError) => void;
@@ -302,6 +340,20 @@ class RadioAudioPlayer {
         };
         const isCurrent = () => this.session === session && !disposed && !failed;
         const isActive = () => this.attempt === attempt;
+        const acceptTitle = (title: string) => {
+            if (!isCurrent() || title === attempt.streamTitle) return;
+            attempt.streamTitle = title;
+            if (isActive()) this.publishBroadcast(attempt);
+        };
+        const progressiveUrl = () => {
+            // MSE 回退到原生 Audio 时，旧连接的迟到标题不能覆盖新连接。
+            stopObservingTitle?.();
+            acceptTitle('');
+            const token = nanoid(24);
+            this.icyTitleHandlers.set(token, acceptTitle);
+            stopObservingTitle = () => this.icyTitleHandlers.delete(token);
+            return requestForwarder.buildProxyUrl(stream.url, undefined, true, undefined, token);
+        };
         const clearStall = () => {
             clearTimeout(stallTimer);
             stallTimer = undefined;
@@ -327,12 +379,18 @@ class RadioAudioPlayer {
         const attempt: IAudioAttempt = {
             audio,
             ready,
+            streamTitle: '',
+            programChannelId:
+                session.station.platform === DOMESTIC_RADIO_PLATFORM
+                    ? getDomesticProgramChannelId(String(session.station.id), stream)
+                    : undefined,
             clearStall,
             dispose: () => {
                 if (disposed) return;
                 disposed = true;
                 clearTimeout(startTimer);
                 clearStall();
+                stopObservingTitle?.();
                 rejectReady(new RadioPlaybackError('network'));
                 audio.onplaying =
                     audio.onwaiting =
@@ -388,7 +446,7 @@ class RadioAudioPlayer {
                 failedLine('unreadable');
                 return;
             }
-            audio.src = requestForwarder.buildProxyUrl(stream.url, undefined, true);
+            audio.src = progressiveUrl();
             startAudio();
         };
         const fallbackFromMse = (reason: RadioPlaybackFailure, status?: number) => {
@@ -418,6 +476,13 @@ class RadioAudioPlayer {
         };
         try {
             const hlsRoute = stream.isHls ? chooseHlsPlayback(audio, Hls.isSupported()) : null;
+            if (hlsRoute && hlsRoute !== 'unsupported') {
+                try {
+                    stopObservingTitle = observeHlsRadioTitle(audio, acceptTitle);
+                } catch {
+                    // 不能监听元数据轨时仍正常起播。
+                }
+            }
             if (hlsRoute === 'unsupported') {
                 failedLine('unreadable');
             } else if (hlsRoute === 'mse') {
@@ -462,7 +527,7 @@ class RadioAudioPlayer {
                 } else {
                     mse = startMp3MseStream({
                         audio,
-                        url: requestForwarder.buildProxyUrl(stream.url, undefined, true),
+                        url: progressiveUrl(),
                         onFirstAppend: startAudio,
                         onError: fallbackFromMse,
                         onDiagnostic: (event, fields) =>
@@ -518,9 +583,17 @@ class RadioAudioPlayer {
         if (musicStore.get(playerStateAtom) === PlayerState.Playing) trackPlayer.pause();
     }
 
+    private publishBroadcast({ streamTitle }: IAudioAttempt) {
+        store.set(radioBroadcastAtom, { streamTitle, ...this.programs });
+    }
+
     private releaseAttempt(): void {
         const attempt = this.attempt;
         this.attempt = undefined;
+        this.stopObservingPrograms?.();
+        this.stopObservingPrograms = undefined;
+        this.programs = {};
+        store.set(radioBroadcastAtom, null);
         attempt?.dispose();
     }
 
