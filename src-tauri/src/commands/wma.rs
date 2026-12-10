@@ -33,7 +33,7 @@ pub async fn wma_prepare(
 }
 
 #[tauri::command]
-pub async fn wma_cancel(state: State<'_, WmaState>, task_id: String) {
+pub fn wma_cancel(state: State<'_, WmaState>, task_id: String) {
     state.inner_arc().cancel(&task_id);
 }
 
