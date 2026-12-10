@@ -60,13 +60,17 @@
                 "label": "minimode",
                 "title": "Anhe Mini",
                 "url": "/minimodeWindow.html",
-                "width": 320,
-                "height": 480,
+                "width": 420,
+                "height": 120,
                 "decorations": false,
                 "transparent": true,
+                "backgroundColor": "#00000000",
                 "alwaysOnTop": true,
                 "visible": false,
-                "resizable": false
+                "resizable": false,
+                "maximizable": false,
+                "minimizable": false,
+                "shadow": false
             }
         ]
     },
