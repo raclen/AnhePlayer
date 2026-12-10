@@ -692,6 +692,11 @@ class TrackPlayer {
         return this.lyricManager.getUserOffset();
     }
 
+    /** 逐字歌词专用的真实媒体时间（秒），不增加全局 atom 的更新频率。 */
+    getPlaybackPosition(): number {
+        return this.audioController.currentTime;
+    }
+
     /** 设置用户歌词偏移（秒），正值提前，负值延后 */
     setLyricOffset(offset: number): void {
         this.lyricManager.setUserOffset(offset);

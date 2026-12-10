@@ -28,6 +28,7 @@ const defaultAppConfig: IAppConfig = {
     'download.whenQualityMissing': 'lower',
     'download.filenameFormat': 'title-artist',
     'lyric.enableDesktopLyric': false,
+    'lyric.enableEffects': false,
     'lyric.alwaysOnTop': true,
     'lyric.lockLyric': false,
     'lyric.fontData': null,

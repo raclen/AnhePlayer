@@ -66,6 +66,8 @@ interface _IAppConfig {
     'lyric.enableStatusBarLyric': boolean;
     /** 显示桌面歌词 */
     'lyric.enableDesktopLyric': boolean;
+    /** 播放页 AMLL 歌词动效；默认关闭，开启后才加载逐字/弹簧渲染。 */
+    'lyric.enableEffects': boolean;
     /** 桌面歌词置顶 */
     'lyric.alwaysOnTop': boolean;
     /** 锁定桌面歌词 */

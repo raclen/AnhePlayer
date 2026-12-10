@@ -26,6 +26,48 @@ interface PluginSearchResult {
     error?: boolean;
 }
 
+type LyricSourceContent = Pick<
+    ILyric.ILyricSource,
+    'rawLrc' | 'translation' | 'romanization' | 'ttml' | 'yrc' | 'qrc' | 'krc' | 'lines'
+>;
+
+/**
+ * 取出手动关联需要的歌词内容。
+ * rich-only 时保留 ttml / yrc / qrc / krc / lines；只有翻译且没有原文时沿用旧的翻译提升行为。
+ */
+function pickLyricSourceContent(
+    source: ILyric.ILyricSource | null | undefined,
+): LyricSourceContent & { hasContent: boolean } {
+    const rawLrc = typeof source?.rawLrc === 'string' ? source.rawLrc : undefined;
+    const translation = typeof source?.translation === 'string' ? source.translation : undefined;
+    const romanization = typeof source?.romanization === 'string' ? source.romanization : undefined;
+    const ttml = typeof source?.ttml === 'string' ? source.ttml : undefined;
+    const yrc = typeof source?.yrc === 'string' ? source.yrc : undefined;
+    const qrc = typeof source?.qrc === 'string' ? source.qrc : undefined;
+    const krc = typeof source?.krc === 'string' ? source.krc : undefined;
+    const lines = Array.isArray(source?.lines) && source.lines.length ? source.lines : undefined;
+    const hasRich = !!(ttml || yrc || qrc || krc || lines);
+
+    let finalRawLrc = rawLrc;
+    let finalTranslation = translation;
+    if (!finalRawLrc && !hasRich) {
+        finalRawLrc = translation;
+        finalTranslation = undefined;
+    }
+
+    return {
+        rawLrc: finalRawLrc,
+        translation: finalTranslation,
+        romanization,
+        ttml,
+        yrc,
+        qrc,
+        krc,
+        lines,
+        hasContent: !!(finalRawLrc || finalTranslation || hasRich),
+    };
+}
+
 /**
  * SearchLyricModal — 搜索歌词业务弹窗
  *
@@ -132,26 +174,30 @@ export default function SearchLyricModal({ close }: SearchLyricModalProps) {
             setLinking(true);
             try {
                 // 调用插件 getLyric 获取歌词文本
-                const lyricSource = await pluginManager.callPluginMethod({
+                const lyricSource = (await pluginManager.callPluginMethod({
                     platform: lyricItem.platform,
                     method: 'getLyric',
                     args: [lyricItem],
-                });
+                })) as ILyric.ILyricSource | null;
+                const content = pickLyricSourceContent(lyricSource);
 
-                if (!lyricSource?.rawLrc && !lyricSource?.translation) {
+                if (!content.hasContent) {
                     showToast(t('lyric.no_content'), { type: 'warn' });
                     return;
                 }
-
-                const rawLrc = lyricSource.rawLrc ?? lyricSource.translation;
-                const translation = lyricSource.rawLrc ? lyricSource.translation : undefined;
 
                 // 写入 mediaMeta
                 await mediaMeta.setMeta(currentMusic.platform, String(currentMusic.id), {
                     associatedLyric: {
                         musicItem: lyricItem,
-                        rawLrc,
-                        translation,
+                        rawLrc: content.rawLrc,
+                        translation: content.translation,
+                        romanization: content.romanization,
+                        ttml: content.ttml,
+                        yrc: content.yrc,
+                        qrc: content.qrc,
+                        krc: content.krc,
+                        lines: content.lines,
                     },
                 });
 

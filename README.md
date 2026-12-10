@@ -181,3 +181,7 @@ bash native/wma/build.sh source wma-source/anhe-wma-source-ffmpeg-8.1.4.tar.xz
 ## 许可证
 
 本项目基于 [AGPL-3.0-only](./LICENSE) 协议开源。请在使用、修改、分发或二次发布时遵守许可证要求。
+
+播放页歌词接入 [Apple Music-like Lyrics（AMLL）](https://github.com/amll-dev/applemusic-like-lyrics) 的 React 组件与歌词解析库（AGPL-3.0-only），用于逐字高亮、弹簧换句、TTML 对唱及背景人声显示。支持同名本地 `.ttml`、插件返回的 TTML / YRC / QRC / 明文 KRC / 结构化歌词，以及普通 LRC 回退；逐字和对唱效果取决于歌词源提供的时间与人声标记。
+
+「设置 → 歌词 → 歌词动效（AMLL）」默认关闭，开启后才加载播放页的 AMLL 渲染组件。关闭时继续显示普通逐行歌词，不运行逐字/弹簧动画循环；本地 TTML 仍可解析成逐行文本。开关即时生效并保存，低配设备建议保持关闭。

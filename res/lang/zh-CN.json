@@ -611,6 +611,8 @@
         },
         "lyric": {
             "subtitle": "样式、颜色与显示策略",
+            "effects_label": "歌词动效（AMLL）",
+            "effects_desc": "默认关闭。开启后启用逐字高亮、弹簧换句与 TTML 对唱动效，可能增加 CPU / GPU 占用；低配设备建议关闭。关闭时使用普通逐行歌词，即时生效，无需重启。",
             "enable_desktop_label": "显示桌面歌词",
             "wayland_window_desc": "当前桌面使用 Wayland，歌词以普通独立窗口显示，不支持固定位置、置顶和鼠标穿透。",
             "enable_desktop_desc": "支持桌面与播放器内同步",

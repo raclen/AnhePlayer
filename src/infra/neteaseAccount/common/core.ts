@@ -340,8 +340,15 @@ export function createNeteaseCore(transport: INeteaseTransport) {
             const data = await transport.request<{
                 lrc?: { lyric?: string };
                 tlyric?: { lyric?: string };
-            }>('GET', `/api/song/lyric?id=${songId}&lv=1&kv=1&tv=-1`);
-            return { rawLrc: data.lrc?.lyric, translation: data.tlyric?.lyric };
+                yrc?: { lyric?: string };
+                romalrc?: { lyric?: string };
+            }>('GET', `/api/song/lyric?id=${songId}&lv=1&kv=1&tv=-1&yv=-1&rv=-1`);
+            return {
+                rawLrc: data.lrc?.lyric,
+                translation: data.tlyric?.lyric,
+                ...(data.yrc?.lyric ? { yrc: data.yrc.lyric } : {}),
+                ...(data.romalrc?.lyric ? { romanization: data.romalrc.lyric } : {}),
+            };
         } catch {
             return null;
         }

@@ -2617,6 +2617,9 @@ async function getNeteaseLyric(
             lv: 1,
             kv: 1,
             tv: -1,
+            // yv / rv 是网易云返回逐字 YRC 与音译 romalrc 的开关；无对应歌词时字段缺省
+            yv: -1,
+            rv: -1,
         },
         headers: {
             Referer: 'https://music.163.com/',
@@ -2628,11 +2631,15 @@ async function getNeteaseLyric(
 
     const rawLrc = decodeTextEntities(resp.data?.lrc?.lyric);
     const translation = decodeTextEntities(resp.data?.tlyric?.lyric);
-    if (!rawLrc && !translation) return null;
+    const yrc = decodeTextEntities(resp.data?.yrc?.lyric);
+    const romanization = decodeTextEntities(resp.data?.romalrc?.lyric);
+    if (!rawLrc && !translation && !yrc) return null;
 
     return {
         rawLrc,
         translation,
+        ...(yrc ? { yrc } : {}),
+        ...(romanization ? { romanization } : {}),
     };
 }
 
@@ -2716,6 +2723,8 @@ async function getKugouLyric(musicInfo: Record<string, any>): Promise<ILyric.ILy
         responseType: 'json',
     });
 
+    // 酷狗 fmt=krc 返回的是 base64 后的加密 krc1 数据，需要专用解码器；
+    // 这里继续取可直接使用的 LRC，不把加密串塞进 krc 字段误导上层。
     const content = downloadResp.data?.content;
     if (typeof content !== 'string' || !content) return null;
 
@@ -2741,6 +2750,7 @@ async function getKuwoLyric(musicInfo: Record<string, any>): Promise<ILyric.ILyr
         responseType: 'json',
     });
 
+    // 酷我 songinfoandlrc 只提供行级 lrclist，没有可直传的逐字格式。
     const rawLrc = buildKuwoLyricText(resp.data?.data?.lrclist);
     return rawLrc ? { rawLrc } : null;
 }
@@ -3007,6 +3017,8 @@ export async function executeLxPluginCode(
         EVENT_NAMES: LX_EVENT_NAMES,
         // 洛雪运行时版本与环境标识：部分音源据此判断是否启用 utils、以及拼接 User-Agent
         version: '2.0.0',
+        // 洛雪脚本只认字符串 lx.env；沙箱没有 MusicFree 的 process.env 对象，
+        // 因此不声明 env.capabilities.structuredLyric，避免脚本走不存在的协议分支。
         env: 'desktop',
         // 脚本元信息：flower/grass 等音源初始化时会直接读取 currentScriptInfo.version
         currentScriptInfo: {

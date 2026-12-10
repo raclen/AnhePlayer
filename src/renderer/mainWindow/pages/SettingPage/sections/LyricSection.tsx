@@ -31,6 +31,7 @@ export function LyricSection() {
     const { t } = useTranslation();
     const supportsOverlay = !globalThis.globalContext?.wayland;
     const [enableDesktopLyric, setEnableDesktopLyric] = useConfigValue('lyric.enableDesktopLyric');
+    const [enableEffects, setEnableEffects] = useConfigValue('lyric.enableEffects');
     const [autoMatch, setAutoMatch] = useConfigValue('lyric.autoMatch');
     const [alwaysOnTop, setAlwaysOnTop] = useConfigValue('lyric.alwaysOnTop');
     const [lockLyric, setLockLyric] = useConfigValue('lyric.lockLyric');
@@ -138,6 +139,17 @@ export function LyricSection() {
             title={t('settings.section_name.lyric')}
             subtitle={t('settings.lyric.subtitle')}
         >
+            <SettingRow
+                label={t('settings.lyric.effects_label')}
+                description={t('settings.lyric.effects_desc')}
+                control={
+                    <Toggle
+                        checked={enableEffects === true}
+                        onChange={setEnableEffects}
+                        aria-label={t('settings.lyric.effects_label')}
+                    />
+                }
+            />
             <SettingRow
                 label={t('settings.lyric.enable_desktop_label')}
                 description={t(

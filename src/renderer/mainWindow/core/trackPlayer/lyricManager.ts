@@ -1,5 +1,5 @@
 /**
- * LyricManager — 歌词获取 & 逐行追踪
+ * LyricManager — 歌词获取、AMLL 数据解析与逐行追踪
  *
  * 通过 pluginManager 获取歌词源，使用 LyricParser 解析，
  * 播放进度变化时更新当前歌词行并写入 jotai atom。
@@ -43,14 +43,11 @@ class LyricManager {
             let lyricSource = await pluginManager.adapters.getLyric(musicItem);
 
             // 若插件未获取到歌词且属于网易云平台，尝试从网易云接口获取官方歌词
-            if (!lyricSource?.rawLrc && !lyricSource?.lrc && musicItem.platform === 'wy') {
+            if (!this.hasLyricSource(lyricSource) && musicItem.platform === 'wy') {
                 try {
                     const officialLyric = await neteaseAccount.getLyric(String(musicItem.id));
-                    if (officialLyric?.rawLrc) {
-                        lyricSource = {
-                            rawLrc: officialLyric.rawLrc,
-                            translation: officialLyric.translation,
-                        };
+                    if (officialLyric?.rawLrc || officialLyric?.yrc) {
+                        lyricSource = officialLyric;
                     }
                 } catch {
                     // ignore
@@ -60,15 +57,16 @@ class LyricManager {
             // 切歌了，丢弃旧结果
             if (this.currentMusicKey !== key) return;
 
-            if (!lyricSource?.rawLrc && !lyricSource?.lrc) {
+            if (!this.hasLyricSource(lyricSource)) {
                 this.parser = null;
                 store.set(currentLyricAtom, null);
                 return;
             }
 
-            this.parser = new LyricParser(lyricSource.rawLrc ?? lyricSource.lrc ?? '', {
+            this.parser = new LyricParser(lyricSource?.rawLrc ?? '', {
                 musicItem,
-                translation: lyricSource.translation,
+                translation: lyricSource?.translation,
+                lyricSource: lyricSource ?? undefined,
             });
 
             // C-17: 初始定位到当前播放时间（恢复播放等场景，避免歌词从头开始）
@@ -147,6 +145,18 @@ class LyricManager {
         this.currentMusicKey = null;
         store.set(currentLyricAtom, null);
         await this.fetchLyric(musicItem);
+    }
+
+    private hasLyricSource(source: ILyric.ILyricSource | null | undefined): boolean {
+        return !!(
+            source?.rawLrc ||
+            source?.ttml ||
+            source?.yrc ||
+            source?.qrc ||
+            source?.krc ||
+            source?.lines?.length ||
+            source?.translation
+        );
     }
 }
 

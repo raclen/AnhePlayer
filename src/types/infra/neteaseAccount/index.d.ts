@@ -23,6 +23,10 @@ export interface INeteaseMediaSource {
 export interface INeteaseLyricResult {
     rawLrc?: string;
     translation?: string;
+    /** 网易云逐字歌词 YRC 原文 */
+    yrc?: string;
+    /** 网易云音译歌词（romalrc） */
+    romanization?: string;
 }
 
 export interface INeteaseRadarResult {

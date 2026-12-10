@@ -87,6 +87,7 @@ jobs:
                   scripts/sheet-source-binding.test.cjs scripts/song-table-selection.test.cjs
                   scripts/backup-restore.test.cjs scripts/local-music-scan.test.cjs
                   scripts/wma-transcode.test.cjs
+                  scripts/amll-lyric.test.cjs scripts/amll-source.test.cjs scripts/lyric-effects.test.cjs
 
             - name: Check renderer types
               run: pnpm exec tsc --noEmit

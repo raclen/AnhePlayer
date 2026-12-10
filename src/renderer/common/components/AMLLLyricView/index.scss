@@ -1,0 +1,16 @@
+.amll-lyric-view {
+    --amll-lp-color: var(--color-text-brand);
+    --amll-lp-hover-bg-color: var(--color-fill-subtle-hover);
+
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+    font-family: var(--font-family);
+    font-weight: var(--font-weight-semibold);
+
+    // 官方样式默认 plus-lighter，浅色主题下会把歌词叠成白色，局部改为普通混合。
+    .amll-lyric-player {
+        mix-blend-mode: normal;
+    }
+}

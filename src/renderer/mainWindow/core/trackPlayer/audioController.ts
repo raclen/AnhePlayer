@@ -67,6 +67,7 @@ export interface IAudioController extends EventEmitter<IAudioControllerEvents> {
     setSinkId(deviceId: string): Promise<void>;
 
     readonly playerState: PlayerState;
+    readonly currentTime: number;
     readonly hasSource: boolean;
 }
 
@@ -99,6 +100,11 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
     get playerState(): PlayerState {
         return this._playerState;
+    }
+
+    /** 歌词逐帧读取真实媒体时钟，避免按 timeupdate 间隔猜测逐字位置。 */
+    get currentTime(): number {
+        return this.pendingSeek ?? this.audio.currentTime;
     }
 
     get hasSource(): boolean {

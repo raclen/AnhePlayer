@@ -7,11 +7,14 @@
  * - path 操作 → 共用的跨平台路径工具
  *
  * 多步获取顺序与原版保持一致：
- * 0. mediaMeta.associatedLyric → 1. rawLrc → 2. 本地同名 .lrc/-tr
- * 3. 插件 getLyric → 4. lrcUrl 抓取 → 5. 自动匹配搜索
+ * 0. mediaMeta.associatedLyric → 1. 本地同名 .ttml / .lrc/-tr（有本地路径时优先 TTML）
+ * 2. musicItem.rawLrc（非本地曲目保留快路径） → 3. 插件 getLyric → 4. lrcUrl 抓取 → 5. 自动匹配搜索
+ * 富歌词字段（ttml / yrc / qrc / krc / romanization / lines）全程透传并写入关联缓存。
  */
+import { LOCAL_PLUGIN_NAME } from '@common/constant';
 import { isSameMedia } from '@common/mediaKey';
 import type { IMediaMeta } from '@appTypes/infra/mediaMeta';
+import { normalizeLyricLines } from '@infra/pluginManager/main/normalizer';
 import { tauriInvoke } from '../../ipc';
 import { splitPath } from '../data/pathUtils';
 import { matchTrackAcrossPlugins } from './trackMatcher';
@@ -63,6 +66,94 @@ export interface IGetLyricAdapterDeps {
     listLyricSearchPlugins?: () => Array<{ platform: string }>;
     /** 是否启用自动匹配（lyric.autoMatch 配置） */
     isAutoMatchEnabled?: () => boolean | Promise<boolean>;
+}
+
+const LYRIC_CONTENT_FIELDS = [
+    'rawLrc',
+    'translation',
+    'romanization',
+    'ttml',
+    'yrc',
+    'qrc',
+    'krc',
+] as const;
+
+function readLyricString(source: any, key: string): string | undefined {
+    try {
+        const value = source?.[key];
+        return typeof value === 'string' ? value : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/** 只取协议内的歌词内容字段，lines 读回时重新校验一遍 */
+function pickLyricSource(source: any): ILyric.ILyricSource {
+    const picked: ILyric.ILyricSource = {};
+    const target = picked as Record<string, unknown>;
+
+    for (const key of LYRIC_CONTENT_FIELDS) {
+        const value = readLyricString(source, key);
+        if (value !== undefined) target[key] = value;
+    }
+
+    try {
+        const lines = normalizeLyricLines(source?.lines);
+        if (lines) picked.lines = lines;
+    } catch {
+        // 缓存或插件给出的 lines 无效时按没有处理
+    }
+
+    return picked;
+}
+
+function hasRichOriginal(source: ILyric.ILyricSource): boolean {
+    return !!(
+        source.rawLrc ||
+        source.ttml ||
+        source.yrc ||
+        source.qrc ||
+        source.krc ||
+        source.lines?.length
+    );
+}
+
+/**
+ * 把插件返回值整理成歌词源。
+ * - 有结构化 lines：原样带上所有顶层字段
+ * - 有 rawLrc / ttml / yrc / qrc / krc：视为原文有效
+ * - 只有翻译时沿用旧行为，把翻译提升为原文
+ */
+function toLyricSource(source: any, keepEmptyRawLrc = false): ILyric.ILyricSource | null {
+    if (!source) return null;
+
+    const picked = pickLyricSource(source);
+    if (picked.lines?.length) return picked;
+    if (hasRichOriginal(picked)) return picked;
+    if (!picked.translation) return null;
+
+    return {
+        rawLrc: keepEmptyRawLrc ? (picked.rawLrc ?? picked.translation) : picked.translation,
+        ...(picked.romanization !== undefined ? { romanization: picked.romanization } : {}),
+    };
+}
+
+/** 写 associatedLyric 缓存时只保存歌词内容，不保存 lrc URL */
+function toCachedLyric(source: ILyric.ILyricSource) {
+    return {
+        rawLrc: source.rawLrc,
+        translation: source.translation,
+        romanization: source.romanization,
+        ttml: source.ttml,
+        yrc: source.yrc,
+        qrc: source.qrc,
+        krc: source.krc,
+        lines: source.lines,
+    };
+}
+
+function isTtmlUrl(url: string): boolean {
+    return /\.ttml(?:$|[?#])/i.test(url);
 }
 
 // ─── fs / http 工具 ───
@@ -143,16 +234,20 @@ function stripExt(name: string): string {
  * 1. mediaMeta 中的 downloadData.path（已下载歌曲）
  * 2. musicItem.localPath（本地扫描歌曲，完整对象时可用）
  * 3. 从 musicSheet DB 查 raw JSON 取 localPath（slim fallback）
+ *    非本地曲目已有 rawLrc 时会跳过这一步，保留原有快路径。
  */
 async function getLocalPath(
     musicItem: IMusic.IMusicItem,
     mediaMeta: ILyricMediaMetaProvider,
     musicItemProvider: ILyricMusicItemProvider,
+    includeRawItemFallback = true,
 ): Promise<string | null> {
     const downloadData = await mediaMeta.getDownloadData(musicItem.platform, String(musicItem.id));
     if (downloadData?.path) return downloadData.path;
 
     if (musicItem.localPath) return musicItem.localPath;
+
+    if (!includeRawItemFallback) return null;
 
     const rawItem = await musicItemProvider.getRawMusicItem(
         musicItem.platform,
@@ -176,6 +271,7 @@ export async function getLyricAdapterWeb(
     let rawLrc = musicItem.rawLrc;
     let lrcUrl = musicItem.lrc;
     let translation: string | undefined;
+    let romanization: string | undefined;
 
     // ─── Step 0: 用户关联歌词优先 ───
     const associated = await deps.mediaMeta.getAssociatedLyric(
@@ -183,43 +279,43 @@ export async function getLyricAdapterWeb(
         String(musicItem.id),
     );
     if (associated) {
-        // 0a: 有缓存的歌词文本，直接返回
-        if (associated.rawLrc) {
-            return {
-                rawLrc: associated.rawLrc,
-                translation: associated.translation,
-            };
+        // 0a: 有缓存的歌词内容（旧 rawLrc 或新的富歌词字段），直接返回
+        const cachedSource = toLyricSource(associated, true);
+        if (
+            cachedSource &&
+            (associated.rawLrc ||
+                cachedSource.ttml ||
+                cachedSource.yrc ||
+                cachedSource.qrc ||
+                cachedSource.krc ||
+                cachedSource.lines?.length)
+        ) {
+            return cachedSource;
         }
 
         // 0b: 有关联的 musicItem 但无缓存文本，调用其所属插件的 getLyric
         //     自引用保护：关联歌曲不能是自己（避免死循环）
         if (associated.musicItem && !isSameMedia(associated.musicItem, musicItem)) {
             try {
-                const linkedSource = await deps.callPluginMethod({
-                    platform: associated.musicItem.platform,
-                    method: 'getLyric',
-                    args: [associated.musicItem],
-                });
+                const linkedSource = toLyricSource(
+                    await deps.callPluginMethod({
+                        platform: associated.musicItem.platform,
+                        method: 'getLyric',
+                        args: [associated.musicItem],
+                    }),
+                    true,
+                );
 
-                if (linkedSource?.rawLrc || linkedSource?.translation) {
-                    const linkedRawLrc = linkedSource.rawLrc ?? linkedSource.translation;
-                    const linkedTranslation = linkedSource.rawLrc
-                        ? linkedSource.translation
-                        : undefined;
-
+                if (linkedSource) {
                     // 回写缓存到 mediaMeta，下次无需再调插件
                     await deps.mediaMeta.setMeta(musicItem.platform, String(musicItem.id), {
                         associatedLyric: {
                             musicItem: associated.musicItem,
-                            rawLrc: linkedRawLrc,
-                            translation: linkedTranslation,
+                            ...toCachedLyric(linkedSource),
                         },
                     });
 
-                    return {
-                        rawLrc: linkedRawLrc,
-                        translation: linkedTranslation,
-                    };
+                    return linkedSource;
                 }
             } catch {
                 // 关联歌词插件调用失败，继续后续步骤
@@ -227,42 +323,67 @@ export async function getLyricAdapterWeb(
         }
     }
 
-    // ─── Step 1: musicItem 自身已有 rawLrc，直接返回 ───
-    if (rawLrc) {
-        return {
-            rawLrc,
-            lrc: lrcUrl,
-        };
-    }
-
-    // ─── Step 2: 读取本地同名 .lrc 文件 ───
-    const localPath = await getLocalPath(musicItem, deps.mediaMeta, deps.musicItemProvider);
+    // ─── Step 1: 本地同名歌词优先；非本地曲目保留 rawLrc 快路径 ───
+    // 有本地路径时先看同名 TTML，避免 musicItem.rawLrc 提前挡住 sidecar TTML。
+    const localPath = await getLocalPath(
+        musicItem,
+        deps.mediaMeta,
+        deps.musicItemProvider,
+        !rawLrc || musicItem.platform === LOCAL_PLUGIN_NAME,
+    );
     if (localPath) {
         const { dir, base } = splitPath(localPath);
         const fileName = stripExt(base);
         const lrcPathWithoutExt = `${dir}${fileName}`;
         const lrcTranslationPathWithoutExt = `${dir}${fileName}-tr`;
-        const exts = ['.lrc', '.LRC', '.txt'];
 
-        for (const ext of exts) {
-            const lrcFilePath = lrcPathWithoutExt + ext;
-            if (await isFile(lrcFilePath)) {
-                rawLrc = (await readTextFile(lrcFilePath)) ?? undefined;
-
-                const trFilePath = lrcTranslationPathWithoutExt + ext;
-                if (await isFile(trFilePath)) {
-                    translation = (await readTextFile(trFilePath)) ?? undefined;
-                }
-
-                if (rawLrc) {
-                    return {
-                        rawLrc,
-                        translation,
-                        lrc: lrcUrl,
-                    };
-                }
+        let ttml: string | undefined;
+        for (const ext of ['.ttml', '.TTML']) {
+            const ttmlFilePath = lrcPathWithoutExt + ext;
+            if (await isFile(ttmlFilePath)) {
+                ttml = (await readTextFile(ttmlFilePath)) ?? undefined;
+                if (ttml) break;
             }
         }
+
+        // 有自带 rawLrc 且没有本地 TTML 时保持原有快路径，不额外读取 sidecar LRC。
+        if (!rawLrc || ttml) {
+            let sidecarRawLrc: string | undefined;
+            let sidecarTranslation: string | undefined;
+
+            for (const ext of ['.lrc', '.LRC', '.txt']) {
+                const lrcFilePath = lrcPathWithoutExt + ext;
+                if (await isFile(lrcFilePath)) {
+                    sidecarRawLrc = (await readTextFile(lrcFilePath)) ?? undefined;
+                    if (sidecarRawLrc) {
+                        const trFilePath = lrcTranslationPathWithoutExt + ext;
+                        if (await isFile(trFilePath)) {
+                            sidecarTranslation = (await readTextFile(trFilePath)) ?? undefined;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            // TTML 有效时 parser 优先用它；无效时用同名 LRC 或自带 rawLrc 回退
+            const finalRawLrc = sidecarRawLrc ?? rawLrc;
+            if (ttml || finalRawLrc) {
+                return {
+                    ...(ttml ? { ttml } : {}),
+                    ...(finalRawLrc ? { rawLrc: finalRawLrc } : {}),
+                    ...(sidecarTranslation ? { translation: sidecarTranslation } : {}),
+                    lrc: lrcUrl,
+                };
+            }
+        }
+    }
+
+    // ─── Step 2: musicItem 自身已有 rawLrc，直接返回（非本地原快路径） ───
+    if (rawLrc) {
+        return {
+            rawLrc,
+            lrc: lrcUrl,
+        };
     }
 
     // ─── Step 3: 调用插件 getLyric ───
@@ -273,22 +394,15 @@ export async function getLyricAdapterWeb(
             args: [musicItem],
         });
 
-        rawLrc = lrcSource?.rawLrc;
-        lrcUrl = lrcSource?.lrc || lrcUrl;
-        translation = lrcSource?.translation;
+        // rich-only（只有 ttml / yrc / qrc / krc / lines）也视为有效歌词源
+        const pluginSource = toLyricSource(lrcSource);
+        if (pluginSource) return pluginSource;
 
-        if (rawLrc || translation) {
-            // 仅有翻译无原文时，将翻译提升为原文
-            if (!rawLrc) {
-                rawLrc = translation;
-                translation = undefined;
-            }
-
-            return {
-                rawLrc,
-                translation,
-            };
-        }
+        // 插件没有给出正文时，保留 URL / 翻译 / 音译供后续步骤使用
+        const pluginFields = pickLyricSource(lrcSource);
+        lrcUrl = readLyricString(lrcSource, 'lrc') || lrcUrl;
+        translation = pluginFields.translation;
+        romanization = pluginFields.romanization;
     } catch {
         // 插件获取歌词失败，继续下一步
     }
@@ -297,12 +411,22 @@ export async function getLyricAdapterWeb(
     if (lrcUrl) {
         const text = await fetchText(lrcUrl);
         if (text) {
+            if (isTtmlUrl(lrcUrl)) {
+                return {
+                    ttml: text,
+                    lrc: lrcUrl,
+                    translation,
+                    romanization,
+                };
+            }
+
             rawLrc = text;
 
             return {
                 rawLrc,
                 lrc: lrcUrl,
                 translation,
+                romanization,
             };
         }
     }
@@ -311,10 +435,7 @@ export async function getLyricAdapterWeb(
     const autoMatchEnabled = deps.isAutoMatchEnabled ? await deps.isAutoMatchEnabled() : false;
     if (autoMatchEnabled && musicItem.title && deps.listLyricSearchPlugins) {
         const plugins = deps.listLyricSearchPlugins();
-        const matched = await matchTrackAcrossPlugins<{
-            rawLrc?: string;
-            translation?: string;
-        }>({
+        const matched = await matchTrackAcrossPlugins<ILyric.ILyricSource>({
             musicItem,
             plugins,
             searchType: 'lyric',
@@ -326,11 +447,7 @@ export async function getLyricAdapterWeb(
                     method: 'getLyric',
                     args: [candidate],
                 });
-                if (!lyricSource?.rawLrc && !lyricSource?.translation) return null;
-                return {
-                    rawLrc: lyricSource.rawLrc ?? lyricSource.translation,
-                    translation: lyricSource.rawLrc ? lyricSource.translation : undefined,
-                };
+                return toLyricSource(lyricSource);
             },
         });
 
@@ -339,15 +456,11 @@ export async function getLyricAdapterWeb(
             await deps.mediaMeta.setMeta(musicItem.platform, String(musicItem.id), {
                 associatedLyric: {
                     musicItem: matched.candidate,
-                    rawLrc: matched.result.rawLrc,
-                    translation: matched.result.translation,
+                    ...toCachedLyric(matched.result),
                 },
             });
 
-            return {
-                rawLrc: matched.result.rawLrc,
-                translation: matched.result.translation,
-            };
+            return matched.result;
         }
     }
 

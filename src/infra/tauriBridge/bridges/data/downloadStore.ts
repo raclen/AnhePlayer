@@ -13,6 +13,7 @@
  */
 import { nanoid } from 'nanoid';
 import { QUALITY_KEYS, INTERNAL_SLIM_KEY } from '@common/constant';
+import LyricParser from '@common/lyricParser';
 import sanitizeFileName from '@common/sanitizeFileName';
 import delay from '@common/delay';
 import { safeParse, safeStringify } from '@common/safeSerialize';
@@ -366,7 +367,8 @@ class DownloadStore {
     /**
      * 嵌入封面/歌词标签
      * - 封面上抛 artwork URL，由 Rust 侧直接下载（http_request 仅支持文本，二进制走不了）；
-     *   封面取自 musicItem.artwork（网络 URL），歌词经插件适配器取 rawLrc
+     *   封面取自 musicItem.artwork（网络 URL）；歌词优先取 rawLrc，
+     *   rich-only 时用 LyricParser 转成标准行级 LRC 回退
      * - 失败仅告警，不影响已完成的下载
      */
     private async embedMetadata(
@@ -380,8 +382,33 @@ class DownloadStore {
             let lyrics: string | null = null;
             try {
                 const pluginMod = (window as any)[PLUGIN_KEY];
-                const lyricSource = await pluginMod?.getLyric?.(musicItem);
-                if (lyricSource?.rawLrc) lyrics = lyricSource.rawLrc as string;
+                const lyricSource = (await pluginMod?.getLyric?.(musicItem)) as
+                    | ILyric.ILyricSource
+                    | null
+                    | undefined;
+                if (lyricSource?.rawLrc) {
+                    lyrics = lyricSource.rawLrc;
+                } else if (
+                    lyricSource &&
+                    (lyricSource.ttml ||
+                        lyricSource.yrc ||
+                        lyricSource.qrc ||
+                        lyricSource.krc ||
+                        lyricSource.lines?.length ||
+                        lyricSource.translation)
+                ) {
+                    // rich-only 歌词不能直接丢掉；转成标准行级 LRC 后仍可写入可读回退
+                    try {
+                        const converted = new LyricParser('', {
+                            musicItem,
+                            lyricSource,
+                        }).toString();
+                        lyrics = converted || lyricSource.translation || null;
+                    } catch (err) {
+                        console.warn('[download] 富歌词转标准 LRC 失败:', err);
+                        lyrics = lyricSource.translation || null;
+                    }
+                }
             } catch (err) {
                 console.warn('[download] 获取歌词失败:', err);
             }

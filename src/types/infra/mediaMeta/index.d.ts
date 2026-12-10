@@ -15,6 +15,18 @@ export interface IMediaMeta {
         rawLrc?: string;
         /** 翻译歌词 */
         translation?: string;
+        /** 音译歌词 */
+        romanization?: string;
+        /** TTML 原文（本地同名 .ttml 或插件返回） */
+        ttml?: string;
+        /** 网易云逐字歌词 YRC 原文 */
+        yrc?: string;
+        /** QQ 音乐逐字歌词 QRC 原文 */
+        qrc?: string;
+        /** 酷狗逐字歌词 KRC 原文 */
+        krc?: string;
+        /** 结构化歌词（已校验、毫秒时间轴） */
+        lines?: ILyric.ILyricLine[];
     };
     /** 用户设置的歌词时间偏移（秒），正值歌词提前，负值延后 */
     lyricOffset?: number;
