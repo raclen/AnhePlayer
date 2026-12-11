@@ -44,7 +44,9 @@ const defaultAppConfig: IAppConfig = {
     'normal.language': 'zh-CN',
     'customize.brandName': '',
     'customize.startupPage': 'favorite',
-    'customize.hiddenNavItems': [],
+    // 第三方音乐账号入口默认隐藏；网易云与电台保持原有默认可见
+    'customize.hiddenNavItems': ['qq-music', 'qishui-music'],
+    'customize.hiddenNavDefaultsApplied': false,
     // 默认直连；用户可在设置 → 网络里手动填写 HTTP 代理
     'network.proxy.enabled': false,
     'network.proxy.host': '',

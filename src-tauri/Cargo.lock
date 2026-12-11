@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "anhe-player"
-version = "1.0.82"
+version = "1.0.83"
 dependencies = [
  "dirs 5.0.1",
  "encoding_rs",
@@ -60,6 +60,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "souvlaki",
  "tauri",
  "tauri-build",

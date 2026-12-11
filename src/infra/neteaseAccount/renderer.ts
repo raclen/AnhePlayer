@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { CONTEXT_BRIDGE_KEY } from './common/constant';
 import type {
     INeteaseAccountBridge,
@@ -6,6 +6,8 @@ import type {
     INeteaseMediaSource,
     INeteaseLyricResult,
     INeteaseRadarResult,
+    INeteasePlaylistPage,
+    INeteasePlaylistDetail,
 } from '@appTypes/infra/neteaseAccount';
 
 // Tauri bridge 在入口模块加载时同步注入
@@ -29,19 +31,39 @@ class NeteaseAccountRenderer {
         return mod.logout();
     }
 
-    public async getDailyRecommendSongs(): Promise<IMusic.IMusicItem[]> {
-        if (!mod) return [];
-        return mod.getDailyRecommendSongs();
+    public async closeLogin(): Promise<void> {
+        await mod?.closeLogin();
     }
 
-    public async getPrivateFmSongs(): Promise<IMusic.IMusicItem[]> {
-        if (!mod) return [];
-        return mod.getPrivateFmSongs();
+    public async getDailyRecommendSongs(sessionId: string): Promise<IMusic.IMusicItem[]> {
+        if (!mod) throw new Error('网易云账号服务不可用');
+        return mod.getDailyRecommendSongs(sessionId);
     }
 
-    public async getPrivateRadarSongs(): Promise<INeteaseRadarResult> {
-        if (!mod) return { songs: [] };
-        return mod.getPrivateRadarSongs();
+    public async getPrivateRadarSongs(sessionId: string): Promise<INeteaseRadarResult> {
+        if (!mod) throw new Error('网易云账号服务不可用');
+        return mod.getPrivateRadarSongs(sessionId);
+    }
+
+    public async getUserPlaylists(
+        sessionId: string,
+        offset: number,
+    ): Promise<INeteasePlaylistPage> {
+        if (!mod) throw new Error('网易云账号服务不可用');
+        return mod.getUserPlaylists(sessionId, offset);
+    }
+
+    public async getPlaylistDetail(
+        sessionId: string,
+        playlistId: string,
+    ): Promise<INeteasePlaylistDetail> {
+        if (!mod) throw new Error('网易云账号服务不可用');
+        return mod.getPlaylistDetail(sessionId, playlistId);
+    }
+
+    public async getPlaylistSongs(sessionId: string, ids: string[]): Promise<IMusic.IMusicItem[]> {
+        if (!mod) throw new Error('网易云账号服务不可用');
+        return mod.getPlaylistSongs(sessionId, ids);
     }
 
     public async getMusicUrl(
@@ -69,27 +91,31 @@ export default neteaseAccount;
 /**
  * React Hook: 监听网易云音乐账号状态
  */
-export function useNeteaseAccountStatus(): INeteaseAccountStatus {
-    const [status, setStatus] = useState<INeteaseAccountStatus>({
+export function useNeteaseAccountStatus() {
+    const [status, setStatus] = useState<INeteaseAccountStatus & { loading?: boolean }>({
         connected: false,
         profile: null,
+        loading: true,
     });
-
-    useEffect(() => {
-        let mounted = true;
-        void neteaseAccount.getStatus().then((res) => {
-            if (mounted) setStatus(res);
-        });
-
-        const unsub = neteaseAccount.onStatusChanged((newStatus) => {
-            if (mounted) setStatus(newStatus);
-        });
-
-        return () => {
-            mounted = false;
-            unsub();
-        };
+    const sequence = useRef(0);
+    const refresh = useCallback(async (force?: boolean) => {
+        const id = ++sequence.current;
+        const current = await neteaseAccount.getStatus(force);
+        if (id === sequence.current) setStatus(current);
     }, []);
 
-    return status;
+    useEffect(() => {
+        const unsub = neteaseAccount.onStatusChanged((newStatus) => {
+            sequence.current++;
+            setStatus(newStatus);
+        });
+        void refresh();
+
+        return () => {
+            sequence.current++;
+            unsub();
+        };
+    }, [refresh]);
+
+    return { status, refresh };
 }

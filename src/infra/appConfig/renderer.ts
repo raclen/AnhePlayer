@@ -9,6 +9,7 @@
 import type { IAppConfig, ConfigSource } from '@appTypes/infra/appConfig';
 import defaultAppConfig from './common/defaultAppConfig';
 import { CONTEXT_BRIDGE_KEY } from './common/constant';
+import { migrateHiddenNavItems } from './common/migrate';
 
 interface IMod {
     syncConfig(): Promise<IAppConfig>;
@@ -34,6 +35,7 @@ class AppConfig {
     async setup() {
         this.initialized = true;
         this.config = await mod.syncConfig();
+        this.applyOneTimeMigrations();
         this.notifyCallbacks(this.config, 'main');
 
         mod.onConfigUpdate((patch, source) => {
@@ -76,6 +78,17 @@ class AppConfig {
         for (const callback of this.updateCallbacks) {
             callback(patch, this.config, source);
         }
+    }
+
+    /** 只在首次读取配置后执行；写入后由标记保证幂等 */
+    private applyOneTimeMigrations() {
+        const { config, changed } = migrateHiddenNavItems(this.config);
+        if (!changed) return;
+        this.config = config;
+        mod.setConfig({
+            'customize.hiddenNavItems': config['customize.hiddenNavItems'],
+            'customize.hiddenNavDefaultsApplied': true,
+        });
     }
 }
 

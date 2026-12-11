@@ -13,6 +13,7 @@ import { registerThemePackBridge } from './bridges/themepackBridge';
 import { registerDataBridges } from './bridges/dataBridges';
 import { registerTauriPluginManagerBridge } from './bridges/pluginManagerBridge';
 import { registerNeteaseAccountBridge } from './bridges/neteaseAccountBridge';
+import { registerQqAccountBridge } from './bridges/qqAccountBridge';
 
 export function injectBridgesSync(): void {
     try {
@@ -25,6 +26,7 @@ export function injectBridgesSync(): void {
         registerDataBridges();
         registerTauriPluginManagerBridge();
         registerNeteaseAccountBridge();
+        registerQqAccountBridge();
         console.log('[TauriBridge] Synchronously auto-injected all context bridges.');
     } catch (err) {
         console.error('[TauriBridge] Failed to synchronously inject bridges:', err);

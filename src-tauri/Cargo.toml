@@ -1,6 +1,6 @@
 [package]
 name = "anhe-player"
-version = "1.0.82"
+version = "1.0.83"
 description = "AnhePlayer Tauri v2 Core"
 authors = ["raclen"]
 edition = "2021"
@@ -17,6 +17,7 @@ tauri-plugin-dialog = "2.0"
 tauri-plugin-updater = "=2.14.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 tokio = { version = "1.38", features = ["full"] }
 futures-util = "0.3"
 semver = "1.0"

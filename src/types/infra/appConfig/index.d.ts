@@ -26,6 +26,13 @@ export type StartupPage =
     | 'netease-recommend'
     | 'radio';
 
+/** 可隐藏的侧边栏入口，取值与路由段常量保持一致 */
+export type HiddenNavItem =
+    | 'netease-recommend'
+    | 'radio'
+    | 'qq-music'
+    | 'qishui-music';
+
 interface _IAppConfig {
     '$schema-version': number;
     'normal.closeBehavior': 'exit_app' | 'minimize';
@@ -120,7 +127,9 @@ interface _IAppConfig {
     /** 定制：主窗口启动时打开的页面 */
     'customize.startupPage': StartupPage;
     /** 定制：侧边栏「在线」分组中需要隐藏的入口 */
-    'customize.hiddenNavItems': Array<'netease-recommend' | 'radio'>;
+    'customize.hiddenNavItems': HiddenNavItem[];
+    /** 定制：是否已完成「QQ / 汽水默认隐藏」的一次性偏好升级 */
+    'customize.hiddenNavDefaultsApplied': boolean;
 
     /** 恢复歌单时行为 */
     'backup.resumeBehavior': 'append' | 'overwrite';

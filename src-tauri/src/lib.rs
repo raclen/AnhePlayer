@@ -14,6 +14,7 @@ use commands::{
     local_meta::*,
     lyric_window::{self, sync_lyric_window, LyricWindowState},
     netease::*,
+    qq::*,
     system_util::*,
     updater::*,
     webdav::*,
@@ -108,6 +109,8 @@ pub fn run() {
         .manage(ForwarderPortState::default())
         .manage(DownloadCancelState::default())
         .manage(LyricWindowState::default())
+        .manage(commands::netease::NeteaseState::default())
+        .manage(commands::qq::QqState::default())
         .invoke_handler(tauri::generate_handler![
             // Global Context
             global_context_get,
@@ -190,6 +193,15 @@ pub fn run() {
             netease_session,
             netease_request,
             netease_logout,
+            // QQ Music Account（官方网页授权与私有接口）
+            qq_login_open,
+            qq_login_wait,
+            qq_login_close,
+            qq_session,
+            qq_logout,
+            qq_recommendations,
+            qq_playlists,
+            qq_playlist_songs,
         ])
         .setup(|app| {
             app.manage(wma::WmaState::new(app.path().app_cache_dir()?.join("wma")));

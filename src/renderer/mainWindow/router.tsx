@@ -8,6 +8,8 @@ import ToplistPage from './pages/ToplistPage';
 import ToplistDetailPage from './pages/ToplistDetailPage';
 import RecommendSheetsPage from './pages/RecommendSheetsPage';
 import NeteaseRecommendPage from './pages/NeteaseRecommendPage';
+import QqMusicPage from './pages/QqMusicPage';
+import QishuiMusicPage from './pages/QishuiMusicPage';
 import LocalSheetPage from './pages/LocalSheetPage';
 import SheetPage from './pages/SheetPage';
 import AlbumPage from './pages/AlbumPage';
@@ -58,6 +60,14 @@ const router = createHashRouter([
             {
                 path: RoutePaths.NeteaseRecommend,
                 Component: NeteaseRecommendPage,
+            },
+            {
+                path: RoutePaths.QqMusic,
+                Component: QqMusicPage,
+            },
+            {
+                path: RoutePaths.QishuiMusic,
+                Component: QishuiMusicPage,
             },
             {
                 path: RoutePaths.Radio,

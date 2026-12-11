@@ -18,6 +18,10 @@ export const RoutePaths = {
     RecommendSheets: 'recommend-sheets',
     /** 网易云推荐（私人雷达 / 每日推荐） */
     NeteaseRecommend: 'netease-recommend',
+    /** QQ 音乐账号（猜你喜欢 / 我的歌单） */
+    QqMusic: 'qq-music',
+    /** 汽水音乐账号（暂未接入账号能力） */
+    QishuiMusic: 'qishui-music',
     /** 全球网络电台 */
     Radio: 'radio',
     /** 搜索 — 需 :query */

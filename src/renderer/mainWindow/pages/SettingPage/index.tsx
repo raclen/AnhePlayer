@@ -11,6 +11,7 @@ import {
     Info,
     Network,
     WandSparkles,
+    Puzzle,
 } from 'lucide-react';
 import { TabBar, type TabItem } from '@renderer/mainWindow/components/ui/TabBar';
 import { GeneralSection } from './sections/GeneralSection';
@@ -21,6 +22,7 @@ import { PluginSection } from './sections/PluginSection';
 import { ShortcutSection } from './sections/ShortcutSection';
 import { NetworkSection } from './sections/NetworkSection';
 import { CustomizeSection } from './sections/CustomizeSection';
+import { ExtensionSection } from './sections/ExtensionSection';
 import { BackupSection } from './sections/BackupSection';
 import { AboutSection } from './sections/AboutSection';
 import './index.scss';
@@ -36,6 +38,7 @@ const SECTION_MAP: Record<string, () => ReactNode> = {
     shortcuts: () => <ShortcutSection />,
     network: () => <NetworkSection />,
     customize: () => <CustomizeSection />,
+    extensions: () => <ExtensionSection />,
     backup: () => <BackupSection />,
     about: () => <AboutSection />,
 };
@@ -86,6 +89,11 @@ export default function SettingPage() {
                 key: 'network',
                 label: t('settings.section_name.network'),
                 icon: <Network width={16} height={16} />,
+            },
+            {
+                key: 'extensions',
+                label: t('settings.section_name.extensions'),
+                icon: <Puzzle width={16} height={16} />,
             },
             {
                 key: 'customize',

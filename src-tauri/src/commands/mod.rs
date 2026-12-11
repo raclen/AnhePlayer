@@ -13,6 +13,7 @@ pub mod local_meta;
 pub mod lyric_window;
 pub mod netease;
 pub mod network;
+pub mod qq;
 pub mod system_util;
 pub mod tray;
 pub mod updater;

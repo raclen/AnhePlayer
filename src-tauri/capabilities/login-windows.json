@@ -1,0 +1,7 @@
+{
+    "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/v2.0/crates/tauri-config-schema/schema.json",
+    "identifier": "login-windows",
+    "description": "第三方账号登录窗口不授予任何 Tauri 命令权限；账号 IPC 同时只接受 main 视图",
+    "windows": ["netease-login", "qq-login"],
+    "permissions": []
+}
