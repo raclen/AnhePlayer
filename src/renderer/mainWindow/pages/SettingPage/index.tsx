@@ -5,7 +5,6 @@ import {
     PlayCircle,
     Download,
     Mic2,
-    Blocks,
     Keyboard,
     DatabaseBackup,
     Info,
@@ -18,7 +17,6 @@ import { GeneralSection } from './sections/GeneralSection';
 import { PlaybackSection } from './sections/PlaybackSection';
 import { DownloadSection } from './sections/DownloadSection';
 import { LyricSection } from './sections/LyricSection';
-import { PluginSection } from './sections/PluginSection';
 import { ShortcutSection } from './sections/ShortcutSection';
 import { NetworkSection } from './sections/NetworkSection';
 import { CustomizeSection } from './sections/CustomizeSection';
@@ -34,7 +32,6 @@ const SECTION_MAP: Record<string, () => ReactNode> = {
     playback: () => <PlaybackSection />,
     download: () => <DownloadSection />,
     lyrics: () => <LyricSection />,
-    plugins: () => <PluginSection />,
     shortcuts: () => <ShortcutSection />,
     network: () => <NetworkSection />,
     customize: () => <CustomizeSection />,
@@ -74,11 +71,6 @@ export default function SettingPage() {
                 key: 'lyrics',
                 label: t('settings.section_name.lyric'),
                 icon: <Mic2 width={16} height={16} />,
-            },
-            {
-                key: 'plugins',
-                label: t('settings.section_name.plugin'),
-                icon: <Blocks width={16} height={16} />,
             },
             {
                 key: 'shortcuts',
