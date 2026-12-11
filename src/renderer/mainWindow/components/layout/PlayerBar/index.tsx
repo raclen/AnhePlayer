@@ -3,29 +3,19 @@
 // ============================================================================
 
 import { useEffect } from 'react';
-import {
-    SkipBack,
-    SkipForward,
-    Play,
-    Pause,
-    ListMusic,
-    Maximize2,
-    Shuffle,
-    Loader2,
-} from 'lucide-react';
+import { SkipBack, SkipForward, ListMusic, Maximize2, Shuffle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { DesktopLyric } from '@renderer/common/icons';
 import { cn } from '@common/cn';
 import { isRadioMedia } from '@common/radioBrowser';
-import { PlayerState } from '@common/constant';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import appConfig from '@infra/appConfig/renderer';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { FavoriteButton } from '../../business/FavoriteButton';
 import { DownloadButton } from '../../business/DownloadButton';
+import { PlaybackToggleButton } from '../../business/PlaybackToggleButton';
 import {
     useCurrentMusic,
-    usePlayerState,
     useRepeatMode,
     usePlaybackSource,
 } from '@renderer/mainWindow/core/trackPlayer/hooks';
@@ -57,14 +47,11 @@ import './index.scss';
 export default function PlayerBar() {
     const { t } = useTranslation();
     const currentMusic = useCurrentMusic();
-    const playerState = usePlayerState();
     const repeatMode = useRepeatMode();
     const playbackSource = usePlaybackSource();
 
     const [enableDesktopLyric] = useConfigValue('lyric.enableDesktopLyric');
 
-    const isPlaying = playerState === PlayerState.Playing;
-    const isBuffering = playerState === PlayerState.Buffering;
     const isRadio = isRadioMedia(currentMusic);
     const hasMusic = currentMusic != null && !isRadio;
     const isLive = false;
@@ -187,27 +174,10 @@ export default function PlayerBar() {
                     >
                         <SkipBack size={17} fill="currentColor" />
                     </button>
-                    <button
+                    <PlaybackToggleButton
                         className="l-player-bar__ctrl-btn l-player-bar__ctrl-btn--play"
-                        type="button"
-                        title={
-                            isBuffering
-                                ? t('playback.buffering')
-                                : isPlaying
-                                  ? t('playback.pause')
-                                  : t('playback.play')
-                        }
-                        onClick={() => trackPlayer.togglePlayPause()}
-                    >
-                        {isBuffering ? (
-                            <Loader2 size={18} className="l-player-bar__buffering" />
-                        ) : isPlaying ? (
-                            <Pause size={18} fill="currentColor" />
-                        ) : (
-                            // 播放三角形视觉居中补偿 2px
-                            <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
-                        )}
-                    </button>
+                        iconSize={18}
+                    />
                     <button
                         className="l-player-bar__ctrl-btn l-player-bar__ctrl-btn--lg"
                         type="button"

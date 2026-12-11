@@ -1,0 +1,13 @@
+.playback-toggle-btn__spinner {
+    display: inline-flex;
+
+    @media (prefers-reduced-motion: no-preference) {
+        animation: playback-toggle-btn-spin 1s linear infinite;
+    }
+}
+
+@keyframes playback-toggle-btn-spin {
+    to {
+        transform: rotate(1turn);
+    }
+}

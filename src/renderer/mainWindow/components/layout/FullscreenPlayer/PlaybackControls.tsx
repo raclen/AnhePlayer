@@ -9,16 +9,15 @@
 // FullscreenProgressBar 独立 memo 子组件，隔离 useProgress 高频更新。
 
 import { memo } from 'react';
-import { SkipBack, SkipForward, Play, Pause } from 'lucide-react';
-import { PlayerState } from '@common/constant';
+import { SkipBack, SkipForward } from 'lucide-react';
 import { isRadioMedia } from '@common/radioBrowser';
 import formatDuration from '@common/formatDuration';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { useTranslation } from 'react-i18next';
 import { FavoriteButton } from '../../business/FavoriteButton';
+import { PlaybackToggleButton } from '../../business/PlaybackToggleButton';
 import {
     useCurrentMusic,
-    usePlayerState,
     useRepeatMode,
     useProgress,
 } from '@renderer/mainWindow/core/trackPlayer/hooks';
@@ -67,10 +66,8 @@ const FullscreenProgressBar = memo(function FullscreenProgressBar() {
 const PlaybackControls = memo(function PlaybackControls() {
     const { t } = useTranslation();
     const currentMusic = useCurrentMusic();
-    const playerState = usePlayerState();
     const repeatMode = useRepeatMode();
 
-    const isPlaying = playerState === PlayerState.Playing;
     const hasMusic = currentMusic != null;
     const isLive = isRadioMedia(currentMusic);
 
@@ -90,20 +87,11 @@ const PlaybackControls = memo(function PlaybackControls() {
                 >
                     <SkipBack size={22} fill="currentColor" />
                 </button>
-                <button
+                <PlaybackToggleButton
                     className="l-fullscreen-player__ctrl-btn l-fullscreen-player__ctrl-btn--play"
-                    type="button"
-                    title={isPlaying ? t('playback.pause') : t('playback.play')}
-                    aria-label={isPlaying ? t('playback.pause') : t('playback.play')}
-                    onClick={() => trackPlayer.togglePlayPause()}
-                >
-                    {isPlaying ? (
-                        <Pause size={28} fill="currentColor" />
-                    ) : (
-                        // 播放三角形视觉居中补偿 2px
-                        <Play size={28} fill="currentColor" style={{ marginLeft: 2 }} />
-                    )}
-                </button>
+                    iconSize={28}
+                    bufferingStatusClassName="l-fullscreen-player__buffering-status"
+                />
                 <button
                     className="l-fullscreen-player__ctrl-btn"
                     type="button"
