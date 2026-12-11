@@ -301,6 +301,8 @@ fn is_expired_cookie(cookie: &Cookie<'static>) -> bool {
 async fn read_cookies(app: &AppHandle) -> Result<Vec<Cookie<'static>>, String> {
     let window = main_window(app)?;
     let origins = [
+        "https://y.qq.com/n/ryqq_v2/profile/",
+        "https://y.qq.com/portal/wx_redirect.html",
         "https://y.qq.com/",
         "https://u.y.qq.com/",
         "https://c.y.qq.com/",
@@ -391,17 +393,20 @@ fn auth_from_cookies(cookies: &[Cookie<'static>]) -> Option<QqAuth> {
     if key.len() > 8192 {
         return None;
     }
-    let login_type = match values
-        .get("tmeLoginType")
-        .or_else(|| values.get("login_type"))
-    {
-        Some(value) if value.as_str() == "2" => 2,
-        Some(value) if value.as_str() == "1" => 1,
-        _ if values.contains_key("wxuin") || values.contains_key("wxopenid") => 2,
-        _ => 1,
+    // 网页 Cookie `login_type` 与账号接口 `tmeLoginType` 的 QQ / 微信取值恰好相反：
+    // tmeLoginType: 1 = 微信, 2 = QQ；网页 login_type: 1 = QQ, 2 = 微信。
+    let login_type = match values.get("tmeLoginType").map(String::as_str) {
+        Some("1") => 1,
+        Some("2") => 2,
+        _ => match values.get("login_type").map(String::as_str) {
+            Some("1") => 2,
+            Some("2") => 1,
+            _ if values.contains_key("wxuin") && !values.contains_key("qqmusic_uin") => 1,
+            _ => 2,
+        },
     };
-    let candidates: &[&str] = if login_type == 2 {
-        &["wxuin", "qqmusic_uin", "uin"]
+    let candidates: &[&str] = if login_type == 1 {
+        &["wxuin", "uin", "qqmusic_uin", "p_uin"]
     } else {
         &["qqmusic_uin", "uin", "p_uin"]
     };
@@ -410,7 +415,13 @@ fn auth_from_cookies(cookies: &[Cookie<'static>]) -> Option<QqAuth> {
         .find_map(|name| values.get(*name).and_then(|raw| qq_uid(raw)))?;
     let header = AUTH_COOKIES
         .iter()
-        .filter_map(|name| values.get(*name).map(|value| format!("{name}={value}")))
+        .filter_map(|name| {
+            if *name == "qqmusic_key" {
+                Some(format!("{name}={key}"))
+            } else {
+                values.get(*name).map(|value| format!("{name}={value}"))
+            }
+        })
         .collect::<Vec<_>>()
         .join("; ");
     Some(QqAuth {
@@ -1054,8 +1065,11 @@ pub async fn qq_login_wait(
     require_main(&window)?;
     let state = app.state::<QqState>();
     let mut failures = 0_u8;
-    // 过期会话只验证一次，等待官方页面写入新会话。
+    // 对同一个无效/过渡 Cookie 先允许有限次重试，避免服务端刚落完 Cookie 时永久锁死等待；
+    // 超过重试次数后暂缓轮询，定期复查。
     let mut stale_cookie: Option<String> = None;
+    let mut stale_attempts = 0_u8;
+    let mut stale_cooldown = 0_u8;
     loop {
         if app.get_webview_window(LOGIN_WINDOW_LABEL).is_none() {
             state.finish_login();
@@ -1077,8 +1091,15 @@ pub async fn qq_login_wait(
             Ok(Some(auth)) => {
                 let fingerprint = auth.fingerprint(state.salt());
                 if stale_cookie.as_deref() == Some(fingerprint.as_str()) {
-                    tokio::time::sleep(LOGIN_POLL_INTERVAL).await;
-                    continue;
+                    if stale_attempts >= 3 && stale_cooldown > 0 {
+                        stale_cooldown -= 1;
+                        tokio::time::sleep(LOGIN_POLL_INTERVAL).await;
+                        continue;
+                    }
+                } else {
+                    stale_cookie = Some(fingerprint.clone());
+                    stale_attempts = 0;
+                    stale_cooldown = 0;
                 }
                 match fetch_profile(&auth).await {
                     Ok(profile) => {
@@ -1091,6 +1112,8 @@ pub async fn qq_login_wait(
                         if ensure_auth_unchanged(&app, &fingerprint).await.is_err() {
                             failures = 0;
                             stale_cookie = None;
+                            stale_attempts = 0;
+                            stale_cooldown = 0;
                             tokio::time::sleep(LOGIN_POLL_INTERVAL).await;
                             continue;
                         }
@@ -1099,7 +1122,10 @@ pub async fn qq_login_wait(
                     }
                     Err(QqError::Expired | QqError::Invalid) => {
                         failures = 0;
-                        stale_cookie = Some(fingerprint);
+                        stale_attempts = stale_attempts.saturating_add(1);
+                        if stale_attempts >= 3 {
+                            stale_cooldown = 10;
+                        }
                     }
                     Err(QqError::Unavailable) => {
                         failures = failures.saturating_add(1);
@@ -1112,6 +1138,8 @@ pub async fn qq_login_wait(
             Ok(None) => {
                 failures = 0;
                 stale_cookie = None;
+                stale_attempts = 0;
+                stale_cooldown = 0;
             }
             Err(_) => return Err("读取 QQ 音乐 Cookie 失败，请重试".to_string()),
         }
@@ -1333,7 +1361,44 @@ mod tests {
         let auth = auth_from_cookies(&cookies).expect("auth");
         assert_eq!(auth.uid, "123456789");
         assert_eq!(auth.key, "qm-key");
-        assert_eq!(auth.login_type, 1);
+        // 网页 login_type=1 (QQ) 对应接口 tmeLoginType=2
+        assert_eq!(auth.login_type, 2);
+        assert!(auth.header.contains("qqmusic_key=qm-key"));
+        assert!(auth.header.contains("qm_keyst=qm-key"));
+    }
+
+    #[test]
+    fn web_login_type_and_tme_login_type_map_opposite_values() {
+        let qq_web = vec![
+            cookie("qqmusic_key", "qq-key"),
+            cookie("login_type", "1"),
+            cookie("qqmusic_uin", "54321"),
+            cookie("wxuin", "98765"),
+        ];
+        let qq_auth = auth_from_cookies(&qq_web).expect("qq auth");
+        assert_eq!(qq_auth.login_type, 2);
+        assert_eq!(qq_auth.uid, "54321");
+
+        let wechat_web = vec![
+            cookie("qqmusic_key", "wx-key"),
+            cookie("login_type", "2"),
+            cookie("qqmusic_uin", "54321"),
+            cookie("wxuin", "98765"),
+        ];
+        let wechat_auth = auth_from_cookies(&wechat_web).expect("wechat auth");
+        assert_eq!(wechat_auth.login_type, 1);
+        assert_eq!(wechat_auth.uid, "98765");
+
+        let wechat_explicit = vec![
+            cookie("qqmusic_key", "wx-key"),
+            cookie("tmeLoginType", "1"),
+            cookie("login_type", "1"),
+            cookie("uin", "o00054321"),
+            cookie("wxuin", "98765"),
+        ];
+        let wechat_explicit_auth = auth_from_cookies(&wechat_explicit).expect("wechat explicit");
+        assert_eq!(wechat_explicit_auth.login_type, 1);
+        assert_eq!(wechat_explicit_auth.uid, "98765");
     }
 
     #[test]

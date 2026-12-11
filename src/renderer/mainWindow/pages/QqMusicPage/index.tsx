@@ -361,7 +361,7 @@ export default function QqMusicPage() {
         setIsLoggingIn(true);
         try {
             const result = await qqAccount.openLogin();
-            if (result === 'connected') await refresh(true);
+            if (result === 'connected') await refresh(false);
         } catch {
             showToast(t('qq.login_failed'), { type: 'warn' });
         } finally {
