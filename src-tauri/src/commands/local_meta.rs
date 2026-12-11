@@ -641,13 +641,16 @@ pub async fn local_export_cover_sidecar(
     audio_path: String,
     cover_source: Option<String>,
 ) -> Result<String, String> {
-    let resolved_bytes: Option<(Vec<u8>, &'static str)> = match cover_source
+    let resolved_bytes = match cover_source
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     {
         Some(src) if src.starts_with("http://") || src.starts_with("https://") => {
             let (bytes, mime) = super::audio_tag::download_cover(&src).await?;
-            let ext = mime.ext().unwrap_or_else(|| sniff_image_ext(&bytes));
+            let ext = mime
+                .ext()
+                .unwrap_or_else(|| sniff_image_ext(&bytes))
+                .to_owned();
             Some((bytes, ext))
         }
         Some(src) if Path::new(&src).is_file() => {
@@ -655,7 +658,7 @@ pub async fn local_export_cover_sidecar(
             if bytes.is_empty() {
                 return Err("封面文件为空".to_string());
             }
-            let ext = sniff_image_ext(&bytes);
+            let ext = sniff_image_ext(&bytes).to_owned();
             Some((bytes, ext))
         }
         _ => None,
@@ -668,7 +671,7 @@ pub async fn local_export_cover_sidecar(
 
 fn export_sidecar_inner(
     audio_path: &str,
-    resolved: Option<(Vec<u8>, &'static str)>,
+    resolved: Option<(Vec<u8>, String)>,
 ) -> Result<String, String> {
     let audio = Path::new(audio_path);
     let parent = audio
@@ -702,7 +705,8 @@ fn export_sidecar_inner(
             let ext = picture
                 .mime_type()
                 .and_then(|m| m.ext())
-                .unwrap_or_else(|| sniff_image_ext(&data));
+                .unwrap_or_else(|| sniff_image_ext(&data))
+                .to_owned();
             (data, ext)
         }
     };
