@@ -264,7 +264,8 @@ fn decode_utf8_mojibake(bytes: &[u8]) -> Option<String> {
     }
     if has_non_ascii
         && all_latin1_supplement
-        && (has_ascii_letter || decode_double_byte_mojibake(bytes, encoding_rs::GB18030, true).is_none())
+        && (has_ascii_letter
+            || decode_double_byte_mojibake(bytes, encoding_rs::GB18030, true).is_none())
     {
         return Some(decoded.to_string());
     }
@@ -590,9 +591,11 @@ pub async fn local_cache_artwork_url(cache_key: String, url: String) -> Result<S
         return Err("仅支持缓存 HTTP(S) 封面地址".to_string());
     }
     let (bytes, mime) = super::audio_tag::download_cover(&url).await?;
-    tauri::async_runtime::spawn_blocking(move || cache_matched_cover_bytes(&cache_key, &bytes, &mime))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        cache_matched_cover_bytes(&cache_key, &bytes, &mime)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn matched_cover_dir() -> PathBuf {

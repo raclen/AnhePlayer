@@ -31,7 +31,10 @@ pub async fn write_audio_meta(
     let lyrics = lyrics.filter(|t| !t.trim().is_empty());
 
     // 封面支持在线 URL 或本机已有图片文件路径；失败仅意味着这次只写歌词
-    let cover = match cover_url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()) {
+    let cover = match cover_url
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+    {
         Some(src) if src.starts_with("http://") || src.starts_with("https://") => {
             download_cover(&src).await.ok()
         }
@@ -183,7 +186,9 @@ fn write_tags(
     }
 
     if fs::rename(&tmp_path, src).is_err() {
-        let copy_res = fs::copy(&tmp_path, src).map(|_| ()).map_err(|e| e.to_string());
+        let copy_res = fs::copy(&tmp_path, src)
+            .map(|_| ())
+            .map_err(|e| e.to_string());
         let _ = fs::remove_file(&tmp_path);
         return copy_res;
     }

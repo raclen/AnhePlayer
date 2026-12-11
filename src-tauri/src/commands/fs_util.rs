@@ -100,7 +100,10 @@ pub fn fs_read_file(path: String, encoding: Option<String>) -> Result<serde_json
     if encoding.is_some() {
         return Ok(serde_json::Value::String(decode_text_bytes(&bytes)));
     }
-    let json_bytes: Vec<serde_json::Value> = bytes.into_iter().map(|b| serde_json::Value::from(b)).collect();
+    let json_bytes: Vec<serde_json::Value> = bytes
+        .into_iter()
+        .map(|b| serde_json::Value::from(b))
+        .collect();
     Ok(serde_json::Value::Array(json_bytes))
 }
 
