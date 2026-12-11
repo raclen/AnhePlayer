@@ -48,6 +48,11 @@ pub struct AudioMetaResult {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub year: Option<String>,
+    pub track: Option<u32>,
+    pub disc: Option<u32>,
+    pub genre: Option<String>,
     /// 时长（秒）
     pub duration: Option<f64>,
 }
@@ -209,22 +214,143 @@ fn parse_meta_inner(file_path: &str) -> Result<AudioMetaResult, String> {
         ..Default::default()
     };
 
-    if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-        result.title = tag
-            .title()
-            .map(|s| repair_mojibake(s.as_ref()))
-            .filter(|s| !s.trim().is_empty());
-        result.artist = tag
-            .artist()
-            .map(|s| repair_mojibake(s.as_ref()))
-            .filter(|s| !s.trim().is_empty());
-        result.album = tag
-            .album()
-            .map(|s| repair_mojibake(s.as_ref()))
-            .filter(|s| !s.trim().is_empty());
+    // 主标签可能只有部分字段（例如只有标题的 ID3v2），缺失字段逐项回退到文件里的其他标签。
+    let mut tags: Vec<&lofty::tag::Tag> = Vec::new();
+    if let Some(primary) = tagged.primary_tag() {
+        tags.push(primary);
+    }
+    for tag in tagged.tags() {
+        if tags
+            .first()
+            .is_some_and(|primary| std::ptr::eq(*primary, tag))
+        {
+            continue;
+        }
+        tags.push(tag);
+    }
+    if tags.is_empty() {
+        return Ok(result);
     }
 
+    result.title = first_tag_field(&tags, |tag| clean_meta_text(tag.title().as_deref()));
+    result.album = first_tag_field(&tags, |tag| clean_meta_text(tag.album().as_deref()));
+    result.artist = first_tag_field(&tags, tag_artist);
+    result.album_artist = first_tag_field(&tags, tag_album_artist);
+    result.year = first_tag_field(&tags, tag_year);
+    result.track = first_tag_field(&tags, |tag| tag.track());
+    result.disc = first_tag_field(&tags, |tag| tag.disk());
+    result.genre = first_tag_field(&tags, tag_genre);
+
     Ok(result)
+}
+
+/// 逐字段从主标签向备用标签回退；返回第一个能提供有效值的标签。
+fn first_tag_field<T, F>(tags: &[&lofty::tag::Tag], getter: F) -> Option<T>
+where
+    F: Fn(&lofty::tag::Tag) -> Option<T>,
+{
+    tags.iter().find_map(|tag| getter(tag))
+}
+
+fn clean_meta_text(raw: Option<&str>) -> Option<String> {
+    let repaired = repair_mojibake(raw?);
+    let trimmed = repaired.trim();
+    if trimmed.is_empty() || is_meta_placeholder(trimmed) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn is_meta_placeholder(value: &str) -> bool {
+    let normalized = value.trim().to_lowercase();
+    matches!(
+        normalized.as_str(),
+        "<unknown>"
+            | "unknown"
+            | "unknown artist"
+            | "unknown album"
+            | "unknown title"
+            | "未知"
+            | "未知歌手"
+            | "未知专辑"
+            | "未知艺术家"
+            | "n/a"
+            | "null"
+    )
+}
+
+fn collect_multi_text(tag: &lofty::tag::Tag, key: ItemKey) -> Vec<String> {
+    let mut values = Vec::new();
+    for value in tag.get_strings(key) {
+        if let Some(clean) = clean_meta_text(Some(value)) {
+            if !values.iter().any(|existing| existing == &clean) {
+                values.push(clean);
+            }
+        }
+    }
+    values
+}
+
+fn join_meta_values(values: Vec<String>) -> Option<String> {
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.join(" / "))
+    }
+}
+
+fn tag_artist(tag: &lofty::tag::Tag) -> Option<String> {
+    let mut values = collect_multi_text(tag, ItemKey::TrackArtist);
+    if values.is_empty() {
+        // 部分标签把多歌手写在自定义 ARTISTS 键，TrackArtist 反而是空或占位符
+        values = collect_multi_text(tag, ItemKey::TrackArtists);
+    }
+    if values.is_empty() {
+        if let Some(value) = clean_meta_text(tag.get_string(ItemKey::AlbumArtist)) {
+            values.push(value);
+        }
+    }
+    join_meta_values(values)
+}
+
+fn tag_album_artist(tag: &lofty::tag::Tag) -> Option<String> {
+    let mut values = collect_multi_text(tag, ItemKey::AlbumArtists);
+    if values.is_empty() {
+        values = collect_multi_text(tag, ItemKey::AlbumArtist);
+    }
+    join_meta_values(values)
+}
+
+fn tag_year(tag: &lofty::tag::Tag) -> Option<String> {
+    for key in [ItemKey::RecordingDate, ItemKey::Year] {
+        if let Some(value) = tag.get_string(key) {
+            if let Some(year) = extract_year(value) {
+                return Some(year);
+            }
+        }
+    }
+    None
+}
+
+/// 从日期文本中找第一个四位数年份，兼容 "2024"、"2024-05-01" 与 "01/02/2023"。
+fn extract_year(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    for window in bytes.windows(4) {
+        if !window.iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let Ok(year) = std::str::from_utf8(window).ok()?.parse::<u16>() else {
+            continue;
+        };
+        if (1000..=9999).contains(&year) {
+            return Some(year.to_string());
+        }
+    }
+    None
+}
+
+fn tag_genre(tag: &lofty::tag::Tag) -> Option<String> {
+    join_meta_values(collect_multi_text(tag, ItemKey::Genre))
 }
 
 fn is_cjk_or_fullwidth(ch: char) -> bool {
@@ -241,6 +367,37 @@ fn is_meaningful_non_latin_script(ch: char) -> bool {
     is_cjk_or_fullwidth(ch)
         || (0x3040..=0x30FF).contains(&code)
         || (0xAC00..=0xD7AF).contains(&code)
+}
+
+fn is_cjk_ideograph(ch: char) -> bool {
+    let code = ch as u32;
+    (0x3400..=0x4DBF).contains(&code)
+        || (0x4E00..=0x9FFF).contains(&code)
+        || (0xF900..=0xFAFF).contains(&code)
+        || (0x20000..=0x2FA1F).contains(&code)
+}
+
+fn is_private_use(ch: char) -> bool {
+    let code = ch as u32;
+    code == 0xFFFD
+        || (0xE000..=0xF8FF).contains(&code)
+        || (0xF0000..=0xFFFFD).contains(&code)
+        || (0x100000..=0x10FFFD).contains(&code)
+}
+
+/// 至少有一个 CJK 字符没有被西文字母/数字紧贴。
+/// `Naïve`、`Éric`、`Björk`、`Sigur Rós` 等正常西文经 GBK/BIG5 误解码后，
+/// 产生的假 CJK 往往紧贴原词剩下的 ASCII 字母；真实中文标签通常有独立 CJK 字符。
+fn has_clean_cjk(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    chars.iter().enumerate().any(|(index, ch)| {
+        if !is_cjk_ideograph(*ch) {
+            return false;
+        }
+        let prev_ascii = index > 0 && chars[index - 1].is_ascii_alphanumeric();
+        let next_ascii = index + 1 < chars.len() && chars[index + 1].is_ascii_alphanumeric();
+        !prev_ascii && !next_ascii
+    })
 }
 
 fn decode_utf8_mojibake(bytes: &[u8]) -> Option<String> {
@@ -264,8 +421,7 @@ fn decode_utf8_mojibake(bytes: &[u8]) -> Option<String> {
     }
     if has_non_ascii
         && all_latin1_supplement
-        && (has_ascii_letter
-            || decode_double_byte_mojibake(bytes, encoding_rs::GB18030, true).is_none())
+        && (has_ascii_letter || decode_double_byte_mojibake(bytes, encoding_rs::GB18030).is_none())
     {
         return Some(decoded.to_string());
     }
@@ -279,50 +435,40 @@ fn decode_utf8_mojibake(bytes: &[u8]) -> Option<String> {
     None
 }
 
+/// 尝试把伪 Latin-1 字节按 GB18030/BIG5 还原；只有候选足够像真实中文时才接受。
 fn decode_double_byte_mojibake(
     bytes: &[u8],
     encoding: &'static encoding_rs::Encoding,
-    is_gb: bool,
 ) -> Option<String> {
     let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
-    if had_errors || !decoded.chars().any(is_cjk_or_fullwidth) {
+    if had_errors {
+        return None;
+    }
+    if decoded.chars().any(is_private_use) {
+        return None;
+    }
+    if decoded
+        .chars()
+        .any(|c| (c as u32) < 0x20 && c != '\n' && c != '\r' && c != '\t')
+    {
         return None;
     }
 
-    let mut has_c1_control_byte = false;
-    let mut has_high_high_pair = false;
-    let mut swallowed_ascii_letter = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b0 = bytes[i];
-        if b0 < 0x80 {
-            i += 1;
-            continue;
-        }
-        if (0x80..=0x9F).contains(&b0) {
-            has_c1_control_byte = true;
-        }
-        if i + 1 >= bytes.len() {
-            return None;
-        }
-        let b1 = bytes[i + 1];
-        if (0x80..=0x9F).contains(&b1) {
-            has_c1_control_byte = true;
-        }
-        if is_gb && (0x30..=0x39).contains(&b1) && i + 3 < bytes.len() {
-            i += 4;
-            continue;
-        }
-        if b0 >= 0xA1 && b1 >= 0xA1 {
-            has_high_high_pair = true;
-        }
-        if b1.is_ascii_alphabetic() {
-            swallowed_ascii_letter = true;
-        }
-        i += 2;
+    let cjk_count = decoded.chars().filter(|ch| is_cjk_ideograph(*ch)).count();
+    if cjk_count == 0 {
+        return None;
     }
-
-    if swallowed_ascii_letter && !has_c1_control_byte && !has_high_high_pair {
+    // 西文重音词误解码通常只会产生一两个被字母包围的假 CJK；真实中文标签常有多字。
+    let has_ascii_letter = bytes.iter().any(|b| b.is_ascii_alphabetic());
+    if cjk_count < 2 && has_ascii_letter {
+        return None;
+    }
+    if !has_clean_cjk(&decoded) {
+        return None;
+    }
+    // 解码后按同一编码回写必须与原始字节一致，避免 decoder 的宽松替换造成误判。
+    let (encoded, _, encode_errors) = encoding.encode(&decoded);
+    if encode_errors || encoded.as_ref() != bytes {
         return None;
     }
     Some(decoded.into_owned())
@@ -352,10 +498,10 @@ pub(crate) fn repair_mojibake(raw: &str) -> String {
     if let Some(fixed) = decode_utf8_mojibake(&bytes) {
         return fixed;
     }
-    if let Some(fixed) = decode_double_byte_mojibake(&bytes, encoding_rs::GB18030, true) {
+    if let Some(fixed) = decode_double_byte_mojibake(&bytes, encoding_rs::GB18030) {
         return fixed;
     }
-    if let Some(fixed) = decode_double_byte_mojibake(&bytes, encoding_rs::BIG5, false) {
+    if let Some(fixed) = decode_double_byte_mojibake(&bytes, encoding_rs::BIG5) {
         return fixed;
     }
     raw.to_string()
@@ -739,9 +885,10 @@ fn read_lyric_inner(file_path: &str) -> Result<Option<String>, String> {
     let text = tag
         .get_string(ItemKey::UnsyncLyrics)
         .or_else(|| tag.get_string(ItemKey::Lyrics))
-        .map(|s| s.to_string());
+        .map(repair_mojibake)
+        .map(|s| s.trim().to_string());
 
-    Ok(text.filter(|s| !s.trim().is_empty()))
+    Ok(text.filter(|s| !s.is_empty()))
 }
 
 /// 扫描完整性回归：只用临时目录，不触碰用户曲库，也不做真实扫描。
@@ -827,5 +974,23 @@ mod scan_tests {
         assert_eq!(repair_mojibake("Éric"), "Éric");
         assert_eq!(repair_mojibake("Naïve"), "Naïve");
         assert_eq!(repair_mojibake("石头记"), "石头记");
+        // 常见西文重音词不能被 GB18030/BIG5 误判为乱码
+        assert_eq!(repair_mojibake("Füße"), "Füße");
+        assert_eq!(repair_mojibake("Süß"), "Süß");
+        assert_eq!(repair_mojibake("Été"), "Été");
+        assert_eq!(repair_mojibake("Sigur Rós"), "Sigur Rós");
+        assert_eq!(repair_mojibake("Björk"), "Björk");
+        assert_eq!(repair_mojibake("Motörhead"), "Motörhead");
+    }
+
+    #[test]
+    fn metadata_helpers_clean_placeholders_and_extract_year() {
+        assert_eq!(clean_meta_text(Some("<unknown>")), None);
+        assert_eq!(clean_meta_text(Some("未知歌手")), None);
+        assert_eq!(clean_meta_text(Some("  ")), None);
+        assert_eq!(clean_meta_text(Some("专辑名")), Some("专辑名".to_string()));
+        assert_eq!(extract_year("2024-05-01"), Some("2024".to_string()));
+        assert_eq!(extract_year("01/02/2023"), Some("2023".to_string()));
+        assert_eq!(extract_year("未知年份"), None);
     }
 }

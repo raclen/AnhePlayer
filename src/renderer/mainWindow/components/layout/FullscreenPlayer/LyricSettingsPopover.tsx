@@ -131,6 +131,14 @@ export default memo(function LyricSettingsPopover({
                     setLocalAudioPath(meta.downloadData.path);
                     return;
                 }
+                // 重启后播放队列的 raw 缓存里仍保留 localPath，优先于歌单快照查询。
+                const queuedItem = trackPlayer
+                    .getPlayQueue()
+                    .getRawItem(currentMusic as IMedia.IMediaBase);
+                if (queuedItem?.localPath) {
+                    setLocalAudioPath(queuedItem.localPath);
+                    return;
+                }
                 const rawItem = await musicSheet.getRawMusicItem(
                     currentMusic.platform,
                     String(currentMusic.id),
@@ -238,7 +246,7 @@ export default memo(function LyricSettingsPopover({
     /** 保存到歌曲同目录 .lrc */
     const handleSaveSidecarLrc = useCallback(async () => {
         const parser = lyricState?.parser;
-        if (!parser || !localAudioPath) return;
+        if (!parser || !localAudioPath || !currentMusic) return;
         const content = parser.toString({ withTimestamp: true, type: 'raw' });
         if (!content?.trim()) {
             showToast(t('lyric.no_lyric_to_save'), { type: 'warn' });
@@ -250,16 +258,21 @@ export default memo(function LyricSettingsPopover({
         const targetPath = `${dir}${stem}.lrc`;
         try {
             await fsUtil.writeFile(targetPath, content, { encoding: 'utf-8' });
+            // 清除旧关联缓存并立刻刷新，让新同目录 LRC 优先展示
+            await mediaMeta.setMeta(currentMusic.platform, String(currentMusic.id), {
+                associatedLyric: null,
+            });
+            await trackPlayer.refreshLyric();
             showToast(t('lyric.saved_sidecar'));
         } catch {
             showToast(t('lyric.save_failed'), { type: 'warn' });
         }
-    }, [localAudioPath, lyricState, t]);
+    }, [currentMusic, localAudioPath, lyricState, t]);
 
     /** 写入音频内嵌歌词 */
     const handleEmbedLyric = useCallback(async () => {
         const parser = lyricState?.parser;
-        if (!parser || !localAudioPath) return;
+        if (!parser || !localAudioPath || !currentMusic) return;
         const dot = localAudioPath.lastIndexOf('.');
         const ext = dot >= 0 ? localAudioPath.slice(dot).toLowerCase() : '';
         if (!new Set(['.mp3', '.m4a', '.flac', '.ogg', '.opus']).has(ext)) {
@@ -277,11 +290,16 @@ export default memo(function LyricSettingsPopover({
                 coverUrl: null,
                 lyrics: content,
             });
+            // 内嵌成功后清掉旧关联缓存，避免继续展示在线匹配歌词
+            await mediaMeta.setMeta(currentMusic.platform, String(currentMusic.id), {
+                associatedLyric: null,
+            });
+            await trackPlayer.refreshLyric();
             showToast(t('lyric.embedded_success'));
         } catch {
             showToast(t('lyric.save_failed'), { type: 'warn' });
         }
-    }, [localAudioPath, lyricState, t]);
+    }, [currentMusic, localAudioPath, lyricState, t]);
 
     /** 打开封面管理 */
     const handleManageCover = useCallback(() => {

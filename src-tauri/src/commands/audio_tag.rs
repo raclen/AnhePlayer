@@ -16,21 +16,85 @@ use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{ItemKey, Tag};
+use lofty::tag::items::Timestamp;
+use lofty::tag::{Accessor, ItemKey, Tag};
 
 use super::network;
 
 static TAG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 落盘时同时写入的音频文本标签；所有字段可选，旧调用方不传即保持原行为。
+#[derive(Default)]
+struct TextTags {
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    year: Option<u16>,
+    track: Option<u32>,
+    disc: Option<u32>,
+    genre: Option<String>,
+}
+
+impl TextTags {
+    fn has_any(&self) -> bool {
+        self.title.is_some()
+            || self.artist.is_some()
+            || self.album.is_some()
+            || self.year.is_some()
+            || self.track.is_some()
+            || self.disc.is_some()
+            || self.genre.is_some()
+    }
+}
+
+fn clean_text(value: Option<String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+/// 只取前四位连续数字作为年份，避免把 "2024-05-01" 整体塞进 ID3 日期字段。
+fn parse_year(value: &str) -> Option<u16> {
+    let bytes = value.as_bytes();
+    for window in bytes.windows(4) {
+        if !window.iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let Ok(year) = std::str::from_utf8(window).ok()?.parse::<u16>() else {
+            continue;
+        };
+        if (1000..=9999).contains(&year) {
+            return Some(year);
+        }
+    }
+    None
+}
 
 #[tauri::command]
 pub async fn write_audio_meta(
     file_path: String,
     cover_url: Option<String>,
     lyrics: Option<String>,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    year: Option<String>,
+    track: Option<u32>,
+    disc: Option<u32>,
+    genre: Option<String>,
 ) -> Result<(), String> {
-    let lyrics = lyrics.filter(|t| !t.trim().is_empty());
+    let lyrics = clean_text(lyrics);
+    let text_tags = TextTags {
+        title: clean_text(title),
+        artist: clean_text(artist),
+        album: clean_text(album),
+        year: clean_text(year).and_then(|value| parse_year(&value)),
+        track: track.filter(|value| *value > 0),
+        disc: disc.filter(|value| *value > 0),
+        genre: clean_text(genre),
+    };
 
-    // 封面支持在线 URL 或本机已有图片文件路径；失败仅意味着这次只写歌词
+    // 封面支持在线 URL 或本机已有图片文件路径；失败仅意味着这次只写文本
     let cover = match cover_url
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty())
@@ -42,12 +106,12 @@ pub async fn write_audio_meta(
         _ => None,
     };
 
-    if cover.is_none() && lyrics.is_none() {
+    if cover.is_none() && lyrics.is_none() && !text_tags.has_any() {
         return Ok(());
     }
 
     // lofty 读写是同步 IO，放到阻塞线程池执行
-    tauri::async_runtime::spawn_blocking(move || write_tags(&file_path, cover, lyrics))
+    tauri::async_runtime::spawn_blocking(move || write_tags(&file_path, cover, lyrics, text_tags))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -121,6 +185,7 @@ fn write_tags(
     file_path: &str,
     cover: Option<(Vec<u8>, MimeType)>,
     lyrics: Option<String>,
+    text_tags: TextTags,
 ) -> Result<(), String> {
     let src = Path::new(file_path);
     let parent = src
@@ -151,6 +216,32 @@ fn write_tags(
         let tag = tagged
             .primary_tag_mut()
             .ok_or_else(|| "无法创建标签容器".to_string())?;
+
+        // 文本标签只在调用方传入非空值时写入，避免把已有标签清空。
+        if let Some(value) = text_tags.title {
+            tag.set_title(value);
+        }
+        if let Some(value) = text_tags.artist {
+            tag.set_artist(value);
+        }
+        if let Some(value) = text_tags.album {
+            tag.set_album(value);
+        }
+        if let Some(value) = text_tags.genre {
+            tag.set_genre(value);
+        }
+        if let Some(value) = text_tags.track {
+            tag.set_track(value);
+        }
+        if let Some(value) = text_tags.disc {
+            tag.set_disk(value);
+        }
+        if let Some(year) = text_tags.year {
+            tag.set_date(Timestamp {
+                year,
+                ..Default::default()
+            });
+        }
 
         if let Some(text) = lyrics {
             // UnsyncLyrics：ID3v2 → USLT 帧，MP4 → ©lyr，Vorbis → UNSYNCEDLYRICS

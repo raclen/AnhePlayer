@@ -198,6 +198,7 @@ export default function CoverManageModal({
 
                 await mediaMeta.setMeta(targetMusic.platform, String(targetMusic.id), {
                     matchedArtwork: finalStored,
+                    matchedArtworkSource: 'manual',
                 });
                 setMatchedArtwork(finalStored);
                 setPreviewArtwork(displayUrl);

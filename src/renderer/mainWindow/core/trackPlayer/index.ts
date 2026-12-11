@@ -27,6 +27,8 @@ import {
 } from '@infra/radio/favorites';
 import { resolveStationStreams } from '@infra/radio/streams';
 import musicSheet from '@infra/musicSheet/renderer';
+import mediaMeta from '@infra/mediaMeta/renderer';
+import localMusic from '@infra/localMusic/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
 import { canReuseMusicId } from '@infra/pluginManager/common/mediaUtil';
 import {
@@ -132,6 +134,99 @@ interface PlaybackTask extends PlaybackWindow {
     autoAdvanceAt?: number;
 }
 
+/** Rust local_parse_meta 的返回结构（camelCase） */
+interface ILocalAudioMeta {
+    title?: string | null;
+    artist?: string | null;
+    album?: string | null;
+    albumArtist?: string | null;
+    year?: string | null;
+    track?: number | null;
+    disc?: number | null;
+    genre?: string | null;
+    duration?: number | null;
+}
+
+/** 本地标签里的占位文案不算有效元数据 */
+const META_PLACEHOLDERS = new Set([
+    '<unknown>',
+    'unknown',
+    'unknown artist',
+    'unknown album',
+    'unknown title',
+    '未知',
+    '未知歌手',
+    '未知专辑',
+    '未知艺术家',
+    'n/a',
+    'null',
+]);
+
+function pickMetaText(...values: unknown[]): string | undefined {
+    for (const value of values) {
+        if (typeof value !== 'string') continue;
+        const trimmed = value.trim();
+        if (trimmed && !META_PLACEHOLDERS.has(trimmed.toLowerCase())) return trimmed;
+    }
+    return undefined;
+}
+
+function pickPositiveNumber(...values: unknown[]): number | undefined {
+    for (const value of values) {
+        if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+        if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) {
+            const parsed = Number(value);
+            if (parsed > 0) return parsed;
+        }
+    }
+    return undefined;
+}
+
+function pickPositiveInt(...values: unknown[]): number | undefined {
+    const value = pickPositiveNumber(...values);
+    return value !== undefined ? Math.floor(value) : undefined;
+}
+
+/**
+ * 本地文件曲目合并：内嵌标签与本地封面优先，在线 getMusicInfo 只填补空缺。
+ * 下载歌曲保留原始 platform/id，避免破坏歌单、收藏与下载记录。
+ */
+function mergeLocalFirstInfo(
+    base: IMusic.IMusicItem,
+    localMeta: ILocalAudioMeta | null,
+    localInfo: Partial<IMusic.IMusicItem> | null,
+    onlineInfo: Partial<IMusic.IMusicItem> | null,
+): IMusic.IMusicItem {
+    const local = localMeta ?? {};
+    const localPatch = localInfo && typeof localInfo === 'object' ? localInfo : null;
+    const online = onlineInfo && typeof onlineInfo === 'object' ? onlineInfo : null;
+
+    const merged: IMusic.IMusicItem = {
+        ...base,
+        title: pickMetaText(local.title, base.title, online?.title) ?? base.title ?? '',
+        artist: pickMetaText(local.artist, base.artist, online?.artist) ?? base.artist ?? '',
+        album: pickMetaText(local.album, base.album, online?.album) ?? base.album ?? '',
+        artwork: pickMetaText(localPatch?.artwork, base.artwork, online?.artwork),
+        platform: base.platform,
+        id: base.id,
+    };
+
+    const duration = pickPositiveNumber(local.duration, base.duration, online?.duration);
+    if (duration !== undefined) merged.duration = duration;
+    const albumArtist = pickMetaText(local.albumArtist, base.albumArtist, online?.albumArtist);
+    if (albumArtist !== undefined) merged.albumArtist = albumArtist;
+    const year = pickMetaText(local.year, base.year, online?.year);
+    if (year !== undefined) merged.year = year;
+    const track = pickPositiveInt(local.track, base.track, online?.track);
+    if (track !== undefined) merged.track = track;
+    const disc = pickPositiveInt(local.disc, base.disc, online?.disc);
+    if (disc !== undefined) merged.disc = disc;
+    const genre = pickMetaText(local.genre, base.genre, online?.genre);
+    if (genre !== undefined) merged.genre = genre;
+
+    return merged;
+}
+
 // ─── AppSync 桥接 ───
 
 /**
@@ -235,6 +330,8 @@ class TrackPlayer {
     private announcedSource: TrackSource | null = null;
     private historyPending = false;
     private nextAddress: NextAddressAttempt | null = null;
+    /** 本地曲库重建后同步队列展示快照 */
+    private disposeLocalLibraryListener: (() => void) | null = null;
 
     // ─── 启动恢复 ───
 
@@ -277,6 +374,12 @@ class TrackPlayer {
 
         // 3. 恢复播放队列（异步 IPC）
         await this.playQueue.setup();
+
+        // 3.1 本地曲库重扫后刷新队列与当前歌曲的展示快照
+        this.disposeLocalLibraryListener?.();
+        this.disposeLocalLibraryListener = localMusic.onLibraryChanged(() => {
+            void this.refreshLocalLibrarySnapshots();
+        });
 
         // 3.5 恢复 Shuffle 状态（纯内存导航，需在 setup 后重建）
         if (repeatMode === RepeatMode.Shuffle) {
@@ -1496,6 +1599,7 @@ class TrackPlayer {
 
     /**
      * 向插件请求补充元数据（如本地歌的内嵌封面），成功时更新当前歌曲。
+     * 已下载/本地文件曲目优先读取内嵌标签与本地封面，在线结果只补空。
      * 仅当仍是同一首歌时才落地，避免异步结果覆盖后切换的歌曲。
      */
     private async enrichMusicInfo(
@@ -1503,27 +1607,125 @@ class TrackPlayer {
         updateHistory = false,
     ): Promise<void> {
         const actionId = this.playbackActionId;
-        const info = await pluginManager.callPluginMethod({
-            platform: musicItem.platform,
-            method: 'getMusicInfo',
-            args: [musicItem],
-        });
-        if (
-            !info ||
-            typeof info !== 'object' ||
-            actionId !== this.playbackActionId ||
-            !this.isCurrentMusic(musicItem)
-        )
-            return;
-        const enriched = {
-            ...musicItem,
-            ...info,
-            platform: musicItem.platform,
-            id: musicItem.id,
-        };
+        const localPath = await this.resolveEnrichLocalPath(musicItem);
+
+        const onlineInfoPromise =
+            musicItem.platform !== LOCAL_PLUGIN_NAME
+                ? pluginManager
+                      .callPluginMethod({
+                          platform: musicItem.platform,
+                          method: 'getMusicInfo',
+                          args: [musicItem],
+                      })
+                      .catch((): null => null)
+                : Promise.resolve(null);
+
+        const localMetaPromise = localPath
+            ? this.readLocalAudioMeta(localPath)
+            : Promise.resolve(null);
+
+        // 本地插件按 localPath 重新解析内嵌/同目录/手动封面，下载歌曲同样适用
+        const localInfoPromise = localPath
+            ? pluginManager
+                  .callPluginMethod({
+                      platform: LOCAL_PLUGIN_NAME,
+                      method: 'getMusicInfo',
+                      args: [{ ...musicItem, localPath }],
+                  })
+                  .catch((): null => null)
+            : Promise.resolve(null);
+
+        const [onlineInfo, localMeta, localInfo] = await Promise.all([
+            onlineInfoPromise,
+            localMetaPromise,
+            localInfoPromise,
+        ]);
+        if (actionId !== this.playbackActionId || !this.isCurrentMusic(musicItem)) return;
+
+        const onlinePatch =
+            onlineInfo && typeof onlineInfo === 'object' && !Array.isArray(onlineInfo)
+                ? (onlineInfo as Partial<IMusic.IMusicItem>)
+                : null;
+        const enriched = localPath
+            ? mergeLocalFirstInfo(musicItem, localMeta, localInfo, onlinePatch)
+            : {
+                  ...musicItem,
+                  ...(onlinePatch ?? {}),
+                  platform: musicItem.platform,
+                  id: musicItem.id,
+              };
         this.setCurrentMusic(enriched, false);
         if (updateHistory && !musicItem.artwork && enriched.artwork) {
             addToRecentlyPlayed(enriched).catch(() => {});
+        }
+    }
+
+    /** 解析可读的本地文件路径：本地歌曲直接取，下载歌曲回退到下载记录 / mediaMeta */
+    private async resolveEnrichLocalPath(musicItem: IMusic.IMusicItem): Promise<string | null> {
+        const direct = resolveLocalPathOf(musicItem);
+        if (direct) return direct;
+        if (musicItem.platform === LOCAL_PLUGIN_NAME) return null;
+
+        const downloaded = downloadManager.isDownloaded({
+            platform: musicItem.platform,
+            id: String(musicItem.id),
+        });
+        if (downloaded?.path) return downloaded.path;
+        try {
+            const meta = await mediaMeta.getMeta(musicItem.platform, String(musicItem.id));
+            const path = meta?.downloadData?.path;
+            return typeof path === 'string' && path ? path : null;
+        } catch {
+            return null;
+        }
+    }
+
+    /** 读取文件内嵌标签；失败时返回 null，由调用方保留已有展示字段 */
+    private async readLocalAudioMeta(filePath: string): Promise<ILocalAudioMeta | null> {
+        try {
+            return (await tauriInvoke<ILocalAudioMeta>('local_parse_meta', { filePath })) ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * 本地曲库重扫后刷新播放队列与当前歌曲的展示快照。
+     * 持久化快照由 localMusicStore 回写 musicSheetStore，这里负责内存队列与当前歌曲。
+     */
+    private async refreshLocalLibrarySnapshots(): Promise<void> {
+        try {
+            await this.playQueue.refreshFromStorage();
+        } catch {
+            /* 队列重载失败时保留内存快照 */
+        }
+
+        const current = store.get(currentMusicAtom);
+        if (!current || isRadioMedia(current)) return;
+        try {
+            const allItems = await localMusic.getAllMusicItems();
+            const matched = allItems.find((item) => isSameMedia(item, current));
+            if (!matched) return;
+
+            const cachedRaw = this.playQueue.getRawItem(current);
+            const savedRaw = syncKV.get('player.currentMusic');
+            const raw = cachedRaw ?? (savedRaw && isSameMedia(savedRaw, current) ? savedRaw : null);
+            const next: IMusic.IMusicItem = {
+                ...(raw ?? (current as IMusic.IMusicItem)),
+                title: pickMetaText(matched.title, current.title) ?? current.title,
+                artist: pickMetaText(matched.artist, current.artist) ?? current.artist,
+                album: pickMetaText(matched.album, current.album) ?? current.album ?? '',
+            };
+            const duration = pickPositiveNumber(matched.duration, current.duration);
+            if (duration !== undefined) next.duration = duration;
+            for (const field of ['albumArtist', 'year', 'track', 'disc', 'genre'] as const) {
+                const value = matched[field];
+                if (value !== undefined && value !== null && value !== '') next[field] = value;
+            }
+            if (matched.artwork) next.artwork = matched.artwork;
+            this.setCurrentMusic(next, false);
+        } catch {
+            /* 曲库读取失败不影响播放 */
         }
     }
 

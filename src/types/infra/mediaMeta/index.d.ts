@@ -27,11 +27,15 @@ export interface IMediaMeta {
         krc?: string;
         /** 结构化歌词（已校验、毫秒时间轴） */
         lines?: ILyric.ILyricLine[];
+        /** 歌词来源：手动关联优先于本地歌词，自动在线匹配只能兜底；旧记录缺省按手动兼容 */
+        source?: 'manual' | 'auto';
     };
     /** 用户设置的歌词时间偏移（秒），正值歌词提前，负值延后 */
     lyricOffset?: number;
     /** 为无本地封面的曲目自动匹配并缓存的在线封面 URL */
     matchedArtwork?: string;
+    /** 封面来源：手动选择优先于本地/自动匹配；旧记录缺省按自动匹配兼容 */
+    matchedArtworkSource?: 'manual' | 'auto';
 }
 
 /** setMeta patch 类型：null 表示删除该字段（RFC 7396） */

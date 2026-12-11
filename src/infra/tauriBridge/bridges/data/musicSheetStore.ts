@@ -48,6 +48,7 @@ import { mergeSyncedTrackIds } from '@infra/musicSheet/common/sourceBinding';
 import { asyncKV } from '@renderer/common/kvStore';
 import { JsonFileStore } from './jsonFile';
 import { getUserDataFile } from './tauriFs';
+import { pathKey } from './pathUtils';
 
 // ─── 存储结构 ───
 
@@ -80,6 +81,23 @@ interface IStoredMusicItem {
     duration: number | null;
     artwork: string | null;
     raw: string | null;
+}
+
+/** 本地曲库扫描后回写歌单快照的最小字段集。 */
+interface ILocalMetadataUpdate {
+    platform: string;
+    id: string;
+    filePath: string;
+    title: string;
+    artist: string;
+    album: string;
+    duration: number | null;
+    artwork?: string | null;
+    albumArtist?: string;
+    year?: string;
+    track?: number;
+    disc?: number;
+    genre?: string;
 }
 
 interface IStoredStarred {
@@ -791,6 +809,92 @@ class MusicSheetStore {
             }
         }
         return results;
+    }
+
+    /**
+     * 本地标签重读后，把最新展示字段回写到歌单/队列里的旧 raw 快照与 slim 缓存。
+     * raw 明确指向另一首文件时跳过，避免误改同 id 的在线歌曲；
+     * 下载歌曲（保留原始 platform/id）即使 raw 里没有 localPath，也按键更新展示字段。
+     */
+    public async syncLocalMusicMetadata(rows: ILocalMetadataUpdate[]): Promise<number> {
+        if (rows.length === 0) return 0;
+        const data = await this.init();
+        let changed = 0;
+
+        for (const row of rows) {
+            const stored = data.items[compositeKey(row.platform, String(row.id))];
+            if (!stored) continue;
+            let raw: IMusic.IMusicItem | null = null;
+            if (stored.raw) {
+                try {
+                    raw = JSON.parse(stored.raw);
+                } catch {
+                    /* raw 损坏时只更新 slim 展示字段 */
+                }
+                if (raw?.localPath && pathKey(raw.localPath) !== pathKey(row.filePath)) continue;
+            }
+
+            const nextDuration = row.duration ?? raw?.duration ?? stored.duration;
+            const nextArtwork = row.artwork ?? raw?.artwork ?? stored.artwork;
+            const rawChanged =
+                !!raw &&
+                (raw.title !== row.title ||
+                    raw.artist !== row.artist ||
+                    raw.album !== row.album ||
+                    raw.duration !== nextDuration ||
+                    (nextArtwork !== undefined && raw.artwork !== nextArtwork) ||
+                    raw.albumArtist !== row.albumArtist ||
+                    raw.year !== row.year ||
+                    raw.track !== row.track ||
+                    raw.disc !== row.disc ||
+                    raw.genre !== row.genre ||
+                    raw.localPath !== row.filePath);
+            const slimChanged =
+                stored.title !== row.title ||
+                stored.artist !== row.artist ||
+                stored.album !== row.album ||
+                stored.duration !== nextDuration ||
+                (nextArtwork !== undefined && stored.artwork !== nextArtwork);
+            if (!rawChanged && !slimChanged) continue;
+
+            if (raw) {
+                const nextRaw = {
+                    ...raw,
+                    title: row.title,
+                    artist: row.artist,
+                    album: row.album,
+                    duration: nextDuration,
+                    localPath: row.filePath,
+                } as IMusic.IMusicItem & Record<string, unknown>;
+                for (const field of ['albumArtist', 'year', 'track', 'disc', 'genre'] as const) {
+                    if (row[field] !== undefined) {
+                        nextRaw[field] = row[field];
+                    }
+                }
+                if (row.artwork !== undefined && row.artwork !== null) {
+                    nextRaw.artwork = row.artwork;
+                }
+                try {
+                    stored.raw = JSON.stringify(nextRaw);
+                } catch {
+                    continue;
+                }
+            }
+            stored.title = row.title;
+            stored.artist = row.artist;
+            stored.album = row.album;
+            stored.duration = nextDuration ?? null;
+            if (nextArtwork !== undefined && nextArtwork !== null) {
+                stored.artwork = nextArtwork;
+            }
+            changed += 1;
+        }
+
+        if (changed > 0) {
+            this.save();
+            this.broadcast({ origin: 'internal' });
+        }
+        return changed;
     }
 
     // ─── 星标远程歌单 ───

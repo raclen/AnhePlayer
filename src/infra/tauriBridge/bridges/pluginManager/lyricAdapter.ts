@@ -6,12 +6,12 @@
  * - axios（lrcUrl 抓取）→ Tauri http_request（带原生 fetch 回退）
  * - path 操作 → 共用的跨平台路径工具
  *
- * 多步获取顺序与原版保持一致：
- * 0. mediaMeta.associatedLyric → 1. 本地同名 .ttml / .lrc/-tr（有本地路径时优先 TTML）
- * 2. musicItem.rawLrc（非本地曲目保留快路径） → 3. 插件 getLyric → 4. lrcUrl 抓取 → 5. 自动匹配搜索
+ * 多步获取顺序：
+ * 0. 手动关联歌词 → 1. 本地同名 .ttml / .lrc/-tr / 音频内嵌歌词（有本地路径时优先）
+ * 2. 自动在线匹配缓存（不得压过本地歌词） → 3. musicItem.rawLrc（非本地曲目快路径）
+ * 4. 插件 getLyric → 5. lrcUrl 抓取 → 6. 自动匹配搜索
  * 富歌词字段（ttml / yrc / qrc / krc / romanization / lines）全程透传并写入关联缓存。
  */
-import { LOCAL_PLUGIN_NAME } from '@common/constant';
 import { isSameMedia } from '@common/mediaKey';
 import type { IMediaMeta } from '@appTypes/infra/mediaMeta';
 import { normalizeLyricLines } from '@infra/pluginManager/main/normalizer';
@@ -248,7 +248,6 @@ function stripExt(name: string): string {
  * 1. mediaMeta 中的 downloadData.path（已下载歌曲）
  * 2. musicItem.localPath（本地扫描歌曲，完整对象时可用）
  * 3. 从 musicSheet DB 查 raw JSON 取 localPath（slim fallback）
- *    非本地曲目已有 rawLrc 时会跳过这一步，保留原有快路径。
  */
 async function getLocalPath(
     musicItem: IMusic.IMusicItem,
@@ -272,6 +271,20 @@ async function getLocalPath(
     return null;
 }
 
+function hasLyricContent(source: ILyric.ILyricSource | null): source is ILyric.ILyricSource {
+    return !!source && (hasRichOriginal(source) || !!source.translation);
+}
+
+/** 读取音频内嵌歌词（ID3v2 USLT / MP4 ©lyr / Vorbis UNSYNCEDLYRICS）。 */
+async function readEmbeddedLyric(filePath: string): Promise<string | null> {
+    try {
+        const content = await tauriInvoke<string | null>('local_read_lyric', { filePath });
+        return typeof content === 'string' && content.trim() ? content : null;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * getLyric 适配器（Tauri 渲染进程版）。
  * 依次尝试多种歌词获取方式。
@@ -287,64 +300,57 @@ export async function getLyricAdapterWeb(
     let translation: string | undefined;
     let romanization: string | undefined;
 
-    // ─── Step 0: 用户关联歌词优先 ───
+    // ─── Step 0: 用户手动关联歌词优先；自动匹配缓存留到本地歌词之后 ───
     const associated = await deps.mediaMeta.getAssociatedLyric(
         musicItem.platform,
         String(musicItem.id),
     );
+    let autoAssociated: IMediaMeta['associatedLyric'] | null = null;
     if (associated) {
-        // 0a: 有缓存的歌词内容（旧 rawLrc 或新的富歌词字段），直接返回
-        const cachedSource = toLyricSource(associated, true);
-        if (
-            cachedSource &&
-            (associated.rawLrc ||
-                cachedSource.ttml ||
-                cachedSource.yrc ||
-                cachedSource.qrc ||
-                cachedSource.krc ||
-                cachedSource.lines?.length)
-        ) {
-            return cachedSource;
-        }
-
-        // 0b: 有关联的 musicItem 但无缓存文本，调用其所属插件的 getLyric
-        //     自引用保护：关联歌曲不能是自己（避免死循环）
-        if (associated.musicItem && !isSameMedia(associated.musicItem, musicItem)) {
-            try {
-                const linkedSource = toLyricSource(
-                    await deps.callPluginMethod({
-                        platform: associated.musicItem.platform,
-                        method: 'getLyric',
-                        args: [associated.musicItem],
-                    }),
-                    true,
-                );
-
-                if (linkedSource) {
-                    // 回写缓存到 mediaMeta，下次无需再调插件
-                    await deps.mediaMeta.setMeta(musicItem.platform, String(musicItem.id), {
-                        associatedLyric: {
-                            musicItem: associated.musicItem,
-                            ...toCachedLyric(linkedSource),
-                        },
-                    });
-
-                    return linkedSource;
-                }
-            } catch {
-                // 关联歌词插件调用失败，继续后续步骤
+        if (associated.source !== 'auto') {
+            // 0a: 有缓存的歌词内容（旧 rawLrc 或新的富歌词字段），直接返回
+            const cachedSource = toLyricSource(associated, true);
+            if (hasLyricContent(cachedSource)) {
+                return cachedSource;
             }
+
+            // 0b: 有关联的 musicItem 但无缓存文本，调用其所属插件的 getLyric
+            //     自引用保护：关联歌曲不能是自己（避免死循环）
+            if (associated.musicItem && !isSameMedia(associated.musicItem, musicItem)) {
+                try {
+                    const linkedSource = toLyricSource(
+                        await deps.callPluginMethod({
+                            platform: associated.musicItem.platform,
+                            method: 'getLyric',
+                            args: [associated.musicItem],
+                        }),
+                        true,
+                    );
+
+                    if (linkedSource) {
+                        // 回写缓存到 mediaMeta，明确标记为用户手动关联
+                        await deps.mediaMeta.setMeta(musicItem.platform, String(musicItem.id), {
+                            associatedLyric: {
+                                musicItem: associated.musicItem,
+                                ...toCachedLyric(linkedSource),
+                                source: 'manual',
+                            },
+                        });
+
+                        return linkedSource;
+                    }
+                } catch {
+                    // 关联歌词插件调用失败，继续后续步骤
+                }
+            }
+        } else {
+            autoAssociated = associated;
         }
     }
 
-    // ─── Step 1: 本地同名歌词优先；非本地曲目保留 rawLrc 快路径 ───
-    // 有本地路径时先看同名 TTML，避免 musicItem.rawLrc 提前挡住 sidecar TTML。
-    const localPath = await getLocalPath(
-        musicItem,
-        deps.mediaMeta,
-        deps.musicItemProvider,
-        !rawLrc || musicItem.platform === LOCAL_PLUGIN_NAME,
-    );
+    // ─── Step 1: 本地同名歌词与音频内嵌歌词优先 ───
+    // 只要存在本地文件，就必须检查本地歌词，不能被 rawLrc 或旧自动缓存挡住。
+    const localPath = await getLocalPath(musicItem, deps.mediaMeta, deps.musicItemProvider, true);
     if (localPath) {
         const { dir, base } = splitPath(localPath);
         const fileName = stripExt(base);
@@ -360,39 +366,78 @@ export async function getLyricAdapterWeb(
             }
         }
 
-        // 有自带 rawLrc 且没有本地 TTML 时保持原有快路径，不额外读取 sidecar LRC。
-        if (!rawLrc || ttml) {
-            let sidecarRawLrc: string | undefined;
-            let sidecarTranslation: string | undefined;
-
-            for (const ext of ['.lrc', '.LRC', '.txt']) {
-                const lrcFilePath = lrcPathWithoutExt + ext;
-                if (await isFile(lrcFilePath)) {
-                    sidecarRawLrc = (await readTextFile(lrcFilePath)) ?? undefined;
-                    if (sidecarRawLrc) {
-                        const trFilePath = lrcTranslationPathWithoutExt + ext;
-                        if (await isFile(trFilePath)) {
-                            sidecarTranslation = (await readTextFile(trFilePath)) ?? undefined;
-                        }
-                        break;
+        let sidecarRawLrc: string | undefined;
+        let sidecarTranslation: string | undefined;
+        for (const ext of ['.lrc', '.LRC', '.txt']) {
+            const lrcFilePath = lrcPathWithoutExt + ext;
+            if (await isFile(lrcFilePath)) {
+                sidecarRawLrc = (await readTextFile(lrcFilePath)) ?? undefined;
+                if (sidecarRawLrc) {
+                    const trFilePath = lrcTranslationPathWithoutExt + ext;
+                    if (await isFile(trFilePath)) {
+                        sidecarTranslation = (await readTextFile(trFilePath)) ?? undefined;
                     }
+                    break;
                 }
             }
+        }
 
-            // TTML 有效时 parser 优先用它；无效时用同名 LRC 或自带 rawLrc 回退
-            const finalRawLrc = sidecarRawLrc ?? rawLrc;
-            if (ttml || finalRawLrc) {
-                return {
-                    ...(ttml ? { ttml } : {}),
-                    ...(finalRawLrc ? { rawLrc: finalRawLrc } : {}),
-                    ...(sidecarTranslation ? { translation: sidecarTranslation } : {}),
-                    lrc: lrcUrl,
-                };
+        // TTML 有效时 parser 优先用它；同名 LRC 优先于 musicItem 自带的 rawLrc。
+        const finalRawLrc = sidecarRawLrc ?? (ttml ? rawLrc : undefined);
+        if (ttml || sidecarRawLrc) {
+            return {
+                ...(ttml ? { ttml } : {}),
+                ...(finalRawLrc ? { rawLrc: finalRawLrc } : {}),
+                ...(sidecarTranslation ? { translation: sidecarTranslation } : {}),
+                lrc: lrcUrl,
+            };
+        }
+
+        // 同目录没有 TTML/LRC 时，再读音频内嵌歌词；顺序仍高于在线缓存。
+        const embeddedLyric = await readEmbeddedLyric(localPath);
+        if (embeddedLyric) {
+            return {
+                rawLrc: embeddedLyric,
+                lrc: lrcUrl,
+            };
+        }
+    }
+
+    // ─── Step 2: 自动在线匹配缓存只能在本地歌词缺失时兜底 ───
+    if (autoAssociated) {
+        const cachedSource = toLyricSource(autoAssociated, true);
+        if (hasLyricContent(cachedSource)) {
+            return cachedSource;
+        }
+
+        if (autoAssociated.musicItem && !isSameMedia(autoAssociated.musicItem, musicItem)) {
+            try {
+                const linkedSource = toLyricSource(
+                    await deps.callPluginMethod({
+                        platform: autoAssociated.musicItem.platform,
+                        method: 'getLyric',
+                        args: [autoAssociated.musicItem],
+                    }),
+                    true,
+                );
+
+                if (linkedSource) {
+                    await deps.mediaMeta.setMeta(musicItem.platform, String(musicItem.id), {
+                        associatedLyric: {
+                            musicItem: autoAssociated.musicItem,
+                            ...toCachedLyric(linkedSource),
+                            source: 'auto',
+                        },
+                    });
+                    return linkedSource;
+                }
+            } catch {
+                // 自动缓存恢复失败，继续后续步骤
             }
         }
     }
 
-    // ─── Step 2: musicItem 自身已有 rawLrc，直接返回（非本地原快路径） ───
+    // ─── Step 3: musicItem 自身已有 rawLrc，直接返回（非本地快路径） ───
     if (rawLrc) {
         return {
             rawLrc,
@@ -400,7 +445,7 @@ export async function getLyricAdapterWeb(
         };
     }
 
-    // ─── Step 3: 调用插件 getLyric ───
+    // ─── Step 4: 调用插件 getLyric ───
     try {
         const lrcSource = await deps.callPluginMethod({
             platform: musicItem.platform,
@@ -421,7 +466,7 @@ export async function getLyricAdapterWeb(
         // 插件获取歌词失败，继续下一步
     }
 
-    // ─── Step 4: 通过 lrcUrl 远程获取 ───
+    // ─── Step 5: 通过 lrcUrl 远程获取 ───
     if (lrcUrl) {
         const text = await fetchText(lrcUrl);
         if (text) {
@@ -445,7 +490,7 @@ export async function getLyricAdapterWeb(
         }
     }
 
-    // ─── Step 5: 自动匹配——跨平台精确搜索匹配歌词并缓存 ───
+    // ─── Step 6: 自动匹配——跨平台精确搜索匹配歌词并缓存 ───
     const autoMatchEnabled = deps.isAutoMatchEnabled ? await deps.isAutoMatchEnabled() : false;
     if (autoMatchEnabled && musicItem.title && deps.listLyricSearchPlugins) {
         const plugins = deps.listLyricSearchPlugins();
@@ -467,11 +512,12 @@ export async function getLyricAdapterWeb(
         });
 
         if (matched) {
-            // 回写缓存到 mediaMeta，下次无需再联网
+            // 回写自动匹配缓存；source=auto 保证后续不会压过本地歌词
             await deps.mediaMeta.setMeta(musicItem.platform, String(musicItem.id), {
                 associatedLyric: {
                     musicItem: matched.candidate,
                     ...toCachedLyric(matched.result),
+                    source: 'auto',
                 },
             });
 

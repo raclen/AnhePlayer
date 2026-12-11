@@ -7,7 +7,7 @@
  *   扫描时逐首解析会让曲库体积与内存暴涨，且当前歌曲对象会写入 localStorage，
  *   内嵌封面最大接近 900KB（base64 后 ×1.33），必须走缓存文件 + asset URL
  * - 播放 URL 使用 Tauri asset 协议（支持大文件流式播放，避免整文件读入内存）
- * - 歌词仅透传 rawLrc，同名 .lrc 文件由 lyricAdapter Step 2 处理（优先于内嵌歌词）
+ * - 歌词仅透传 rawLrc；同目录 .lrc 与音频内嵌歌词由 lyricAdapter 按本地优先级读取
  */
 import { LOCAL_PLUGIN_NAME, SUPPORTED_AUDIO_EXTS } from '@common/constant';
 import { tauriInvoke } from '../../ipc';
@@ -28,7 +28,17 @@ export interface ILocalPluginDeps {
     listMusicSearchPlugins: () => Array<{ platform: string }>;
     isAutoMatchCoverEnabled: () => Promise<boolean> | boolean;
     getMatchedArtwork: (platform: string, musicId: string) => Promise<string | null>;
-    saveMatchedArtwork: (platform: string, musicId: string, artwork: string) => Promise<void>;
+    /** 查询缓存封面来源；旧记录缺失时按自动匹配处理 */
+    getMatchedArtworkSource?: (
+        platform: string,
+        musicId: string,
+    ) => Promise<'manual' | 'auto' | null> | 'manual' | 'auto' | null;
+    saveMatchedArtwork: (
+        platform: string,
+        musicId: string,
+        artwork: string,
+        source?: 'manual' | 'auto',
+    ) => Promise<void>;
     cacheMatchedArtwork?: (cacheKey: string, url: string) => Promise<string | null>;
     isReadableFile?: (path: string) => Promise<boolean>;
 }
@@ -107,6 +117,39 @@ async function isReadableFile(filePath: string): Promise<boolean> {
     } catch {
         return false;
     }
+}
+
+/** 把缓存封面里的绝对路径 / file URL / asset URL 还原成本机路径；在线/内联地址返回 null。 */
+function storedArtworkLocalPath(value: string): string | null {
+    if (isAbsolutePath(value)) return value;
+    if (/^file:\/\//i.test(value)) {
+        try {
+            const path = fileUrlToPath(value);
+            return isAbsolutePath(path) ? path : null;
+        } catch {
+            return null;
+        }
+    }
+    const assetMatch = value.match(/^(?:https?|asset):\/\/asset\.localhost\/([^?#]+)/i);
+    if (assetMatch) {
+        try {
+            const path = decodeURIComponent(assetMatch[1]);
+            return isAbsolutePath(path) ? path : null;
+        } catch {
+            return null;
+        }
+    }
+    return null;
+}
+
+/** 缓存封面只有在本地文件仍存在时才继续使用；在线地址原样返回。 */
+async function resolveStoredArtwork(
+    artwork: string,
+    checkFile: (path: string) => Promise<boolean>,
+): Promise<string | null> {
+    const localPath = storedArtworkLocalPath(artwork);
+    if (!localPath) return artwork;
+    return (await checkFile(localPath)) ? toAssetUrl(localPath) : null;
 }
 
 /** 读取同目录同名图片或通用 `cover.*` / `folder.*` 封面 */
@@ -191,7 +234,7 @@ const localPluginDefine: IPlugin.IPluginInstance = {
         };
     },
     async getLyric(musicItem) {
-        // 同名 .lrc 文件由 lyricAdapter 的 Step 2 统一处理（优先于内嵌歌词）
+        // 同目录 .lrc 与内嵌歌词由 lyricAdapter 按本地优先级统一读取
         if ((musicItem as any)?.rawLrc) {
             return {
                 rawLrc: (musicItem as any).rawLrc,
@@ -211,9 +254,37 @@ const localPluginDefine: IPlugin.IPluginInstance = {
     },
     async getMusicInfo(musicItem) {
         // 播放时异步补封面（trackPlayer 在 setCurrentMusic 后调用）。
-        // 已有 artwork 时直接返回，避免重复导出缓存文件。
-        if ((musicItem as any)?.artwork) return null;
         const localPath = resolveLocalPath(musicItem);
+        const deps = localPluginDeps;
+        const platform = musicItem.platform || LOCAL_PLUGIN_NAME;
+        const musicId =
+            musicItem?.id !== undefined && musicItem?.id !== null ? String(musicItem.id) : '';
+        const checkFile = deps?.isReadableFile ?? isReadableFile;
+
+        let cachedArtwork: string | null = null;
+        let cachedSource: 'manual' | 'auto' | null = null;
+        if (deps && musicId) {
+            try {
+                cachedArtwork = await deps.getMatchedArtwork(platform, musicId);
+            } catch {
+                cachedArtwork = null;
+            }
+            if (cachedArtwork && deps.getMatchedArtworkSource) {
+                try {
+                    cachedSource = await deps.getMatchedArtworkSource(platform, musicId);
+                } catch {
+                    cachedSource = null;
+                }
+            }
+        }
+
+        // 1. 用户手动选择的封面优先，且要校验缓存文件未被清理
+        if (cachedArtwork && cachedSource === 'manual') {
+            const resolved = await resolveStoredArtwork(cachedArtwork, checkFile);
+            if (resolved) return { artwork: resolved };
+        }
+
+        // 2. 内嵌封面 / 同目录封面优先于自动匹配封面
         if (localPath) {
             const embedded = await readEmbeddedCover(localPath);
             if (embedded) return { artwork: embedded };
@@ -222,12 +293,23 @@ const localPluginDefine: IPlugin.IPluginInstance = {
             if (sidecar) return { artwork: sidecar };
         }
 
-        const deps = localPluginDeps;
-        if (!deps || !musicItem?.id) return null;
-        const platform = musicItem.platform || LOCAL_PLUGIN_NAME;
-        const musicId = String(musicItem.id);
+        // 3. 自动匹配/旧版缓存封面；本地缓存被 30 天清理后不再短路，继续重新匹配
+        if (cachedArtwork) {
+            const resolved = await resolveStoredArtwork(cachedArtwork, checkFile);
+            if (resolved) return { artwork: resolved };
+        }
+
+        // 4. 当前 artwork 仍有效时保持，避免自动匹配覆盖在线封面
+        const currentArtwork =
+            typeof (musicItem as any)?.artwork === 'string' ? (musicItem as any).artwork : '';
+        if (currentArtwork) {
+            const currentLocalPath = storedArtworkLocalPath(currentArtwork);
+            if (!currentLocalPath || (await checkFile(currentLocalPath))) return null;
+        }
+
+        // 5. 自动在线匹配
+        if (!deps || !musicId) return null;
         const cacheKey = localPath || `${platform}:${musicId}`;
-        const checkFile = deps.isReadableFile ?? isReadableFile;
 
         const persistRemoteCover = async (remoteUrl: string): Promise<string> => {
             if (
@@ -238,7 +320,12 @@ const localPluginDefine: IPlugin.IPluginInstance = {
                     const localCoverPath = await deps.cacheMatchedArtwork(cacheKey, remoteUrl);
                     if (localCoverPath) {
                         try {
-                            await deps.saveMatchedArtwork(platform, musicId, localCoverPath);
+                            await deps.saveMatchedArtwork(
+                                platform,
+                                musicId,
+                                localCoverPath,
+                                'auto',
+                            );
                         } catch {
                             /* 持久化失败不影响本次返回 */
                         }
@@ -249,30 +336,12 @@ const localPluginDefine: IPlugin.IPluginInstance = {
                 }
             }
             try {
-                await deps.saveMatchedArtwork(platform, musicId, remoteUrl);
+                await deps.saveMatchedArtwork(platform, musicId, remoteUrl, 'auto');
             } catch {
                 /* 持久化失败不影响本次返回 */
             }
             return remoteUrl;
         };
-
-        let cached: string | null = null;
-        try {
-            cached = await deps.getMatchedArtwork(platform, musicId);
-        } catch {
-            cached = null;
-        }
-        if (cached) {
-            if (isAbsolutePath(cached)) {
-                if (await checkFile(cached)) {
-                    return { artwork: toAssetUrl(cached) };
-                }
-            } else if (cached.startsWith('http://') || cached.startsWith('https://')) {
-                return { artwork: await persistRemoteCover(cached) };
-            } else {
-                return { artwork: cached };
-            }
-        }
 
         const enabled = await deps.isAutoMatchCoverEnabled();
         if (!enabled) return null;

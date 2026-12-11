@@ -418,12 +418,59 @@ class DownloadStore {
                     ? musicItem.artwork
                     : null;
 
-            if (!lyrics && !coverUrl) return;
+            // 下载时同步写入标题/歌手/专辑等文本标签，后续本地扫描可直接读取。
+            const textOf = (value: unknown): string | undefined => {
+                if (typeof value === 'string' && value.trim()) return value.trim();
+                if (Array.isArray(value)) {
+                    const joined = value
+                        .filter((item): item is string => typeof item === 'string' && !!item.trim())
+                        .join(' / ');
+                    return joined || undefined;
+                }
+                return undefined;
+            };
+            const positiveIntOf = (value: unknown): number | undefined => {
+                const source =
+                    typeof value === 'number'
+                        ? value
+                        : typeof value === 'string'
+                          ? Number.parseInt(value, 10)
+                          : Number.NaN;
+                return Number.isFinite(source) && source > 0 ? Math.trunc(source) : undefined;
+            };
+            const title = textOf(musicItem.title) ?? textOf(task.title);
+            const artist = textOf(musicItem.artist) ?? textOf(task.artist);
+            const album = textOf(musicItem.album) ?? textOf(task.album);
+            const year = textOf(musicItem.year) ?? textOf(musicItem.releaseDate);
+            const track = positiveIntOf(musicItem.track);
+            const disc = positiveIntOf(musicItem.disc);
+            const genre = textOf(musicItem.genre);
+
+            if (
+                !lyrics &&
+                !coverUrl &&
+                !title &&
+                !artist &&
+                !album &&
+                !year &&
+                !track &&
+                !disc &&
+                !genre
+            ) {
+                return;
+            }
 
             await tauriInvoke('write_audio_meta', {
                 filePath: task.filePath,
                 coverUrl,
                 lyrics,
+                title,
+                artist,
+                album,
+                year,
+                track,
+                disc,
+                genre,
             });
         } catch (err) {
             console.warn('[download] 写入封面/歌词标签失败:', err);

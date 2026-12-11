@@ -65,6 +65,11 @@ class PlayQueue {
         return this._isShuffleActive;
     }
 
+    /** 本地曲库元数据变化后，从持久化存储重新加载展示快照。 */
+    async refreshFromStorage(): Promise<void> {
+        await this.reloadFromDB();
+    }
+
     // ─── 初始化（启动恢复） ───
 
     async setup(): Promise<void> {

@@ -198,6 +198,7 @@ export default function SearchLyricModal({ close }: SearchLyricModalProps) {
                         qrc: content.qrc,
                         krc: content.krc,
                         lines: content.lines,
+                        source: 'manual',
                     },
                 });
 

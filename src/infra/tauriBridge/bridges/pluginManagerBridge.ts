@@ -338,9 +338,20 @@ class TauriPluginManagerService {
                     ? meta.matchedArtwork
                     : null;
             },
-            saveMatchedArtwork: async (platform, musicId, artwork) => {
+            getMatchedArtworkSource: async (platform, musicId) => {
                 const mod = (window as any)[META_KEY];
-                await mod?.setMeta?.(platform, musicId, { matchedArtwork: artwork });
+                const meta = await mod?.getMeta?.(platform, musicId);
+                return meta?.matchedArtworkSource === 'manual' ||
+                    meta?.matchedArtworkSource === 'auto'
+                    ? meta.matchedArtworkSource
+                    : null;
+            },
+            saveMatchedArtwork: async (platform, musicId, artwork, source) => {
+                const mod = (window as any)[META_KEY];
+                await mod?.setMeta?.(platform, musicId, {
+                    matchedArtwork: artwork,
+                    ...(source ? { matchedArtworkSource: source } : {}),
+                });
             },
             cacheMatchedArtwork: async (cacheKey, url) => {
                 try {

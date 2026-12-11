@@ -2,7 +2,20 @@
  * 检测本地曲库记录中是否仍保留了疑似 Latin-1 错解码的中文乱码或替换符 `\uFFFD`，
  * 以便扫描器在增量扫描时自动按原路径重新解析修复，不丢失歌单关联。
  */
-const SAFE_WESTERN_LATIN1 = new Set(['café', 'éric', 'naïve', 'señor', 'björk', 'beyoncé']);
+const SAFE_WESTERN_LATIN1 = new Set([
+    'café',
+    'éric',
+    'naïve',
+    'señor',
+    'björk',
+    'beyoncé',
+    'füße',
+    'süß',
+    'été',
+    'sigur rós',
+    // 完整单词加入白名单，避免后续收紧检测规则时把西文重音词误判为乱码
+    'motörhead',
+]);
 
 export function looksLikeTagMojibake(value: unknown): boolean {
     if (typeof value !== 'string' || !value.trim()) return false;
