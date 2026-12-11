@@ -92,12 +92,21 @@
         align-items: center;
         justify-content: space-between;
         width: 100%;
+        flex-wrap: wrap;
+        gap: 16px;
     }
 
     &__unlogged-left {
         display: flex;
         align-items: center;
         gap: 16px;
+        flex: 1 1 320px;
+    }
+
+    &__login-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
     }
 
     &__unlogged-icon {

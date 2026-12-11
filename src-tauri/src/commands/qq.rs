@@ -65,6 +65,36 @@ const LOGIN_ALLOWED_HOSTS: &[&str] = &[
     "login.weixin.qq.com",
 ];
 
+/// 只选择官方页面可见的登录方式；不构造授权参数或读取二维码。
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QqLoginMethod {
+    QqQr,
+    WechatQr,
+    #[default]
+    Web,
+}
+
+impl QqLoginMethod {
+    fn title(self) -> &'static str {
+        match self {
+            Self::QqQr => "QQ 音乐 · QQ 扫码（可在官方页面手动切换）",
+            Self::WechatQr => "QQ 音乐 · 微信扫码（可在官方页面手动切换）",
+            Self::Web => "QQ 音乐 · 官方网页登录",
+        }
+    }
+
+    fn entry_script(self) -> String {
+        let method = match self {
+            Self::QqQr => "qq-qr",
+            Self::WechatQr => "wechat-qr",
+            // 网页登录不操作官方 UI，保留完全手动的授权路径。
+            Self::Web => return String::new(),
+        };
+        include_str!("qq_login.js").replace("__ANHE_QQ_LOGIN_METHOD__", method)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct QqProfile {
@@ -938,8 +968,13 @@ fn parse_playlist_id(value: IdParam) -> Result<i64, String> {
 }
 
 #[tauri::command]
-pub async fn qq_login_open(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+pub async fn qq_login_open(
+    app: AppHandle,
+    window: WebviewWindow,
+    method: Option<QqLoginMethod>,
+) -> Result<(), String> {
     require_main(&window)?;
+    let method = method.unwrap_or_default();
     let state = app.state::<QqState>();
     if let Some(login) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
         let _ = login.show();
@@ -961,13 +996,15 @@ pub async fn qq_login_open(app: AppHandle, window: WebviewWindow) -> Result<(), 
         LOGIN_WINDOW_LABEL,
         WebviewUrl::External(initial_url),
     )
-    .title("QQ 音乐账号登录")
+    .title(method.title())
     .inner_size(width, height)
     .min_inner_size(720.0, 520.0)
     .resizable(true)
     .center()
     .focused(true)
     .user_agent(QQ_LOGIN_UA)
+    // 在各帧自己的来源里选择可见控件，不跨站读取 iframe 内容。
+    .initialization_script_for_all_frames(method.entry_script())
     .on_navigation(|url| url.as_str() == "about:blank" || is_login_allowed(url))
     .on_new_window(|url, _features| {
         if is_login_allowed(&url) {
@@ -1261,6 +1298,24 @@ pub async fn qq_playlist_songs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_method_accepts_only_official_entry_modes() {
+        assert!(matches!(
+            serde_json::from_str::<QqLoginMethod>("\"qq-qr\"").unwrap(),
+            QqLoginMethod::QqQr
+        ));
+        assert!(matches!(
+            serde_json::from_str::<QqLoginMethod>("\"wechat-qr\"").unwrap(),
+            QqLoginMethod::WechatQr
+        ));
+        assert!(matches!(
+            serde_json::from_str::<QqLoginMethod>("\"web\"").unwrap(),
+            QqLoginMethod::Web
+        ));
+        assert!(serde_json::from_str::<QqLoginMethod>("\"invalid\"").is_err());
+        assert!(QqLoginMethod::default().entry_script().is_empty());
+    }
 
     fn cookie(name: &'static str, value: &'static str) -> Cookie<'static> {
         Cookie::new(name, value)

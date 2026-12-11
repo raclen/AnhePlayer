@@ -12,16 +12,19 @@ import { useTranslation } from 'react-i18next';
 import {
     ArrowLeft,
     FolderPlus,
+    Globe,
     ListMusic,
-    LogIn,
     LogOut,
+    MessageCircle,
     Music2,
+    QrCode,
     RotateCw,
     Sparkles,
     User,
 } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
 import { isQqSessionChanged } from '@infra/qqAccount/common/constant';
+import type { QqLoginMethod } from '@appTypes/infra/qqAccount';
 import qqAccount, { useQqAccountStatus } from '@infra/qqAccount/renderer';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { TabBar, type TabItem } from '../../components/ui/TabBar';
@@ -41,6 +44,17 @@ import './index.scss';
 
 type QqTab = 'recommend' | 'playlists';
 type PlaylistScope = 'created' | 'collected';
+
+const LOGIN_METHODS = [
+    { method: 'qq-qr', labelKey: 'qq.qq_qr_login', hintKey: 'qq.qq_qr_hint', icon: QrCode },
+    {
+        method: 'wechat-qr',
+        labelKey: 'qq.wechat_qr_login',
+        hintKey: 'qq.wechat_qr_hint',
+        icon: MessageCircle,
+    },
+    { method: 'web', labelKey: 'qq.web_login', hintKey: 'qq.web_login_hint', icon: Globe },
+] as const;
 
 interface PlaylistGridItem extends IMediaGridItem {
     creator?: string;
@@ -104,7 +118,8 @@ export default function QqMusicPage() {
 
     const [searchValue, setSearchValue] = useState('');
     const deferredSearch = useDeferredValue(searchValue);
-    const [isLoggingIn, setIsLoggingIn] = useState(false);
+    const [loggingInMethod, setLoggingInMethod] = useState<QqLoginMethod | null>(null);
+    const isLoggingIn = loggingInMethod !== null;
     const [isLoggingOut, setIsLoggingOut] = useState(false);
 
     // 会话代数 + 请求序号：账号切换、退出登录、切换歌单范围时都能丢弃迟到响应
@@ -356,18 +371,21 @@ export default function QqMusicPage() {
         }
     }, [userId, activeTab, playlistScope, playlistDetail, playlistStatus, loadPlaylists]);
 
-    const handleLogin = useCallback(async () => {
-        if (isLoggingIn) return;
-        setIsLoggingIn(true);
-        try {
-            const result = await qqAccount.openLogin();
-            if (result === 'connected') await refresh(true);
-        } catch {
-            showToast(t('qq.login_failed'), { type: 'warn' });
-        } finally {
-            setIsLoggingIn(false);
-        }
-    }, [isLoggingIn, refresh, t]);
+    const handleLogin = useCallback(
+        async (method: QqLoginMethod) => {
+            if (isLoggingIn) return;
+            setLoggingInMethod(method);
+            try {
+                const result = await qqAccount.openLogin(method);
+                if (result === 'connected') await refresh(true);
+            } catch {
+                showToast(t('qq.login_failed'), { type: 'warn' });
+            } finally {
+                setLoggingInMethod(null);
+            }
+        },
+        [isLoggingIn, refresh, t],
+    );
 
     const handleLogout = useCallback(async () => {
         if (isLoggingOut) return;
@@ -605,15 +623,22 @@ export default function QqMusicPage() {
                                 <p>{t('qq.login_tip_desc')}</p>
                             </div>
                         </div>
-                        <Button
-                            variant="primary"
-                            size="md"
-                            icon={<LogIn size={16} />}
-                            loading={isLoggingIn}
-                            onClick={() => void handleLogin()}
-                        >
-                            {t('qq.login')}
-                        </Button>
+                        <div className="p-qq-music__login-actions">
+                            {LOGIN_METHODS.map(({ method, labelKey, hintKey, icon: Icon }) => (
+                                <Button
+                                    key={method}
+                                    variant={method === 'qq-qr' ? 'primary' : 'secondary'}
+                                    size="md"
+                                    icon={<Icon size={16} />}
+                                    title={t(hintKey)}
+                                    loading={loggingInMethod === method}
+                                    disabled={isLoggingIn}
+                                    onClick={() => void handleLogin(method)}
+                                >
+                                    {t(labelKey)}
+                                </Button>
+                            ))}
+                        </div>
                     </div>
                 )}
             </div>
@@ -622,15 +647,7 @@ export default function QqMusicPage() {
                 <div className="p-qq-music__empty-card">
                     <Music2 size={48} strokeWidth={1.5} color="var(--color-text-secondary)" />
                     <p>{t('qq.empty_guide')}</p>
-                    <Button
-                        variant="primary"
-                        size="md"
-                        icon={<LogIn size={16} />}
-                        loading={isLoggingIn}
-                        onClick={() => void handleLogin()}
-                    >
-                        {t('qq.login_btn')}
-                    </Button>
+                    <p>{t('qq.login_manual_hint')}</p>
                 </div>
             ) : (
                 !isLoggingOut && (

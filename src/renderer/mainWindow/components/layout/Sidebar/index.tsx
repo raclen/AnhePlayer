@@ -21,7 +21,6 @@ import {
     Podcast,
     Import as ImportIcon,
     Music2,
-    AudioLines,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router';
@@ -140,15 +139,6 @@ export default function Sidebar() {
                             route={RoutePaths.QqMusic}
                             icon={Music2}
                             text={t('qq.nav_title')}
-                            activeSegment={activeSegment}
-                            navigate={navigate}
-                        />
-                    )}
-                    {!hiddenNavSet.has(RoutePaths.QishuiMusic) && (
-                        <NavItem
-                            route={RoutePaths.QishuiMusic}
-                            icon={AudioLines}
-                            text={t('qishui.nav_title')}
                             activeSegment={activeSegment}
                             navigate={navigate}
                         />

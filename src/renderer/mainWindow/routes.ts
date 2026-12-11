@@ -20,7 +20,7 @@ export const RoutePaths = {
     NeteaseRecommend: 'netease-recommend',
     /** QQ 音乐账号（猜你喜欢 / 我的歌单） */
     QqMusic: 'qq-music',
-    /** 汽水音乐账号（暂未接入账号能力） */
+    /** 旧汽水账号路由，仅保留兼容重定向，不开放账号专区 */
     QishuiMusic: 'qishui-music',
     /** 全球网络电台 */
     Radio: 'radio',

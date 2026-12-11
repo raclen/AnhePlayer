@@ -9,7 +9,7 @@ const ts = require('typescript');
 
 const src = path.resolve(__dirname, '../src');
 
-function loadTs(file) {
+function loadTs(file, requireModule = require, windowObject) {
     const { outputText } = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
         compilerOptions: {
             module: ts.ModuleKind.CommonJS,
@@ -18,13 +18,102 @@ function loadTs(file) {
         },
     });
     const module = { exports: {} };
-    new Function('exports', 'module', 'require', outputText)(module.exports, module, require);
+    new Function('exports', 'module', 'require', 'window', outputText)(
+        module.exports,
+        module,
+        requireModule,
+        windowObject,
+    );
     return module.exports;
 }
 
 const normalize = loadTs(path.join(src, 'infra/qqAccount/common/normalize.ts'));
 const qqConstants = loadTs(path.join(src, 'infra/qqAccount/common/constant.ts'));
 const migrate = loadTs(path.join(src, 'infra/appConfig/common/migrate.ts'));
+
+// 仅验证原生 IPC 传参与会话代数，不创建 DOM、登录窗口或 UI 测试脚手架。
+function accountBridge(invoke) {
+    const windowObject = {};
+    const dependencies = {
+        '@infra/qqAccount/common/constant': qqConstants,
+        '@infra/qqAccount/common/normalize': normalize,
+        '../ipc': { tauriInvoke: invoke },
+    };
+    const bridge = loadTs(
+        path.join(src, 'infra/tauriBridge/bridges/qqAccountBridge.ts'),
+        (name) => dependencies[name] ?? require(name),
+        windowObject,
+    );
+    bridge.registerQqAccountBridge();
+    return windowObject[qqConstants.CONTEXT_BRIDGE_KEY];
+}
+
+for (const method of ['qq-qr', 'wechat-qr', 'web', undefined]) {
+    test(`QQ 登录 IPC 传递 ${method ?? '默认网页登录'}，验证后只返回展示资料`, async () => {
+        const calls = [];
+        const bridge = accountBridge(async (command, args) => {
+            calls.push({ command, args });
+            if (command === qqConstants.QQ_COMMANDS.loginWait) {
+                return { userId: '12345', nickname: '当前账号', cookie: 'must-not-leak' };
+            }
+            return null;
+        });
+        const statuses = [];
+        bridge.onStatusChanged((status) => statuses.push(status));
+        assert.equal(await bridge.openLogin(method), 'connected');
+        assert.deepEqual(calls[0], {
+            command: qqConstants.QQ_COMMANDS.loginOpen,
+            args: { method: method ?? 'web' },
+        });
+        assert.equal(calls.at(-1).command, qqConstants.QQ_COMMANDS.loginClose);
+        assert.deepEqual(statuses, [
+            {
+                connected: true,
+                profile: { userId: '12345', nickname: '当前账号', avatarUrl: '' },
+            },
+        ]);
+    });
+}
+
+test('QQ 并发登录入口只共用一次官方授权等待，不额外创建窗口', async () => {
+    const calls = [];
+    let finish;
+    const wait = new Promise((resolve) => {
+        finish = resolve;
+    });
+    const bridge = accountBridge(async (command, args) => {
+        calls.push({ command, args });
+        return command === qqConstants.QQ_COMMANDS.loginWait ? wait : null;
+    });
+    const first = bridge.openLogin('qq-qr');
+    const second = bridge.openLogin('wechat-qr');
+    assert.equal(first, second);
+    finish({ userId: '12345', nickname: '当前账号' });
+    assert.equal(await first, 'connected');
+    assert.equal(
+        calls.filter(({ command }) => command === qqConstants.QQ_COMMANDS.loginOpen).length,
+        1,
+    );
+    assert.deepEqual(calls[0].args, { method: 'qq-qr' });
+});
+
+test('QQ 退出后丢弃迟到的登录资料，不重新连接旧账号', async () => {
+    let finish;
+    const wait = new Promise((resolve) => {
+        finish = resolve;
+    });
+    const bridge = accountBridge(async (command) =>
+        command === qqConstants.QQ_COMMANDS.loginWait ? wait : null,
+    );
+    const statuses = [];
+    bridge.onStatusChanged((status) => statuses.push(status));
+    const login = bridge.openLogin('qq-qr');
+    await Promise.resolve();
+    await bridge.logout();
+    finish({ userId: '12345', nickname: '旧账号' });
+    assert.equal(await login, 'cancelled');
+    assert.deepEqual(statuses, [{ connected: false, profile: null }]);
+});
 
 test('QQ 原始歌曲字段归一化为 tx 播放所需字段', () => {
     const song = normalize.normalizeQqSong({

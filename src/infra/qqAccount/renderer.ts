@@ -7,6 +7,7 @@ import type {
     IQqPlaylistSongs,
     IQqPlaylistsParams,
     IQqPlaylistSongsParams,
+    QqLoginMethod,
 } from '@appTypes/infra/qqAccount';
 
 // Tauri bridge 在入口模块加载时同步注入
@@ -22,9 +23,9 @@ class QqAccountRenderer {
         return mod.getStatus(force);
     }
 
-    public async openLogin(): Promise<'connected' | 'cancelled'> {
+    public async openLogin(method: QqLoginMethod = 'web'): Promise<'connected' | 'cancelled'> {
         if (!mod) return 'cancelled';
-        return mod.openLogin();
+        return mod.openLogin(method);
     }
 
     public async logout(): Promise<boolean> {

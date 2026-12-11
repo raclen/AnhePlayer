@@ -25,6 +25,7 @@ import type {
     IQqPlaylistSongs,
     IQqPlaylistsParams,
     IQqPlaylistSongsParams,
+    QqLoginMethod,
 } from '@appTypes/infra/qqAccount';
 import { tauriInvoke } from '../ipc';
 
@@ -100,10 +101,10 @@ export function registerQqAccountBridge(): void {
         }
     };
 
-    const runLogin = async (): Promise<'connected' | 'cancelled'> => {
+    const runLogin = async (method: QqLoginMethod): Promise<'connected' | 'cancelled'> => {
         const started = ++generation;
         try {
-            await tauriInvoke(QQ_COMMANDS.loginOpen);
+            await tauriInvoke(QQ_COMMANDS.loginOpen, { method });
             if (started !== generation) return 'cancelled';
             // 原生侧已负责轮询窗口/Cookie，单次等待即可拿到资料或 null。
             const profile = normalizeQqProfile(await tauriInvoke<unknown>(QQ_COMMANDS.loginWait));
@@ -125,10 +126,10 @@ export function registerQqAccountBridge(): void {
     const mod: IQqAccountBridge = {
         getStatus: refreshStatus,
 
-        openLogin: () => {
+        openLogin: (method = 'web') => {
             if (loginTask) return loginTask;
             if (signingOut) return Promise.resolve('cancelled');
-            loginTask = runLogin().finally(() => {
+            loginTask = runLogin(method).finally(() => {
                 loginTask = null;
             });
             return loginTask;
