@@ -1,17 +1,8 @@
 import { useState, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-    SlidersHorizontal,
-    PlayCircle,
-    Download,
-    Mic2,
-    Keyboard,
-    DatabaseBackup,
-    Info,
-    Network,
-    WandSparkles,
-    Puzzle,
-} from 'lucide-react';
+import { SlidersHorizontal, PlayCircle, Download, Mic2, Puzzle } from 'lucide-react';
+import { cn } from '@common/cn';
+import { Select } from '@renderer/mainWindow/components/ui/Select';
 import { TabBar, type TabItem } from '@renderer/mainWindow/components/ui/TabBar';
 import { GeneralSection } from './sections/GeneralSection';
 import { PlaybackSection } from './sections/PlaybackSection';
@@ -50,7 +41,7 @@ export default function SettingPage() {
     const { t } = useTranslation();
     const [activeKey, setActiveKey] = useState('general');
 
-    const sectionTabs: TabItem[] = useMemo(
+    const primaryTabs: TabItem[] = useMemo(
         () => [
             {
                 key: 'general',
@@ -73,34 +64,25 @@ export default function SettingPage() {
                 icon: <Mic2 width={16} height={16} />,
             },
             {
-                key: 'shortcuts',
-                label: t('settings.section_name.shortcut'),
-                icon: <Keyboard width={16} height={16} />,
-            },
-            {
-                key: 'network',
-                label: t('settings.section_name.network'),
-                icon: <Network width={16} height={16} />,
-            },
-            {
                 key: 'extensions',
                 label: t('settings.section_name.extensions'),
                 icon: <Puzzle width={16} height={16} />,
             },
-            {
-                key: 'customize',
-                label: t('settings.section_name.customize'),
-                icon: <WandSparkles width={16} height={16} />,
-            },
-            {
-                key: 'backup',
-                label: t('settings.section_name.backup'),
-                icon: <DatabaseBackup width={16} height={16} />,
-            },
-            { key: 'about', label: t('common.about'), icon: <Info width={16} height={16} /> },
         ],
         [t],
     );
+
+    const moreOptions = useMemo(
+        () => [
+            { value: 'shortcuts', label: t('settings.section_name.shortcut') },
+            { value: 'network', label: t('settings.section_name.network') },
+            { value: 'customize', label: t('settings.section_name.customize') },
+            { value: 'backup', label: t('settings.section_name.backup') },
+            { value: 'about', label: t('common.about') },
+        ],
+        [t],
+    );
+    const moreActive = moreOptions.some((option) => option.value === activeKey);
 
     const sectionContent = useMemo(() => {
         const factory = SECTION_MAP[activeKey];
@@ -115,7 +97,37 @@ export default function SettingPage() {
                     <h2 className="p-setting__title">{t('settings.title')}</h2>
                 </div>
 
-                <TabBar items={sectionTabs} activeKey={activeKey} onChange={setActiveKey} />
+                <nav
+                    className="p-setting__nav"
+                    aria-label={t('settings.title')}
+                    onKeyDown={(event) => {
+                        // 保留按钮的原生激活，不同时触发播放器快捷键。
+                        if (
+                            (event.key === ' ' || event.key === 'Enter') &&
+                            !event.altKey &&
+                            !event.ctrlKey &&
+                            !event.metaKey &&
+                            !event.shiftKey
+                        ) {
+                            event.stopPropagation();
+                        }
+                    }}
+                >
+                    <TabBar
+                        className={cn('p-setting__primary-tabs', moreActive && 'is-inactive')}
+                        mode="scroll"
+                        items={primaryTabs}
+                        activeKey={activeKey}
+                        onChange={setActiveKey}
+                    />
+                    <Select
+                        className={cn('p-setting__more', moreActive && 'is-active')}
+                        options={moreOptions}
+                        value={activeKey}
+                        placeholder={t('common.more')}
+                        onChange={setActiveKey}
+                    />
+                </nav>
             </div>
 
             {/* 独立滚动区域 */}
