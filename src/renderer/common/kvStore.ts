@@ -25,6 +25,7 @@ export interface ISyncKVSchema {
     'player.currentProgress': number;
     'player.currentQuality': IMusic.IQualityKey;
     'player.lyricFontScale': number;
+    'player.lyricLineSpacing': number;
     'player.showLyricTranslation': boolean;
     'player.viewStyle': PlayerViewStyle;
     'search.history': string[];

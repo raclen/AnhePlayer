@@ -13,4 +13,9 @@
     .amll-lyric-player {
         mix-blend-mode: normal;
     }
+
+    // 0.7.2 官方行块默认上下各 0.4em；只缩放块间留白，不动翻译内距、对唱和背景行。
+    .amll-lyric-player > [data-amll-role='line-wrapper'] {
+        padding-block: calc(0.4em * clamp(0.5, var(--anhe-lyric-line-spacing, 1), 2));
+    }
 }

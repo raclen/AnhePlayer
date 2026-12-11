@@ -345,6 +345,8 @@
         "unlinked": "已取消关联",
         "unlink": "取消关联",
         "font_scale": "字号",
+        "line_spacing": "行间距",
+        "reset_scale": "将{{label}}恢复为 100%",
         "lyric_offset": "歌词进度",
         "no_offset": "无偏移",
         "download_lyric": "下载歌词",

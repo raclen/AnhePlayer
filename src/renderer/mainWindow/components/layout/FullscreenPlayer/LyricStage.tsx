@@ -4,6 +4,7 @@ import './LyricStage.scss';
 
 interface LyricStageProps {
     fontScale: number;
+    lineSpacing: number;
     showTranslation: boolean;
 }
 

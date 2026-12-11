@@ -1,6 +1,11 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { LyricPlayer, type LyricPlayerRef } from '@applemusic-like-lyrics/react';
-import type { LyricLine, LyricLineMouseEvent } from '@applemusic-like-lyrics/core';
+import {
+    DomLyricPlayer,
+    LayoutReason,
+    type LyricLine,
+    type LyricLineMouseEvent,
+} from '@applemusic-like-lyrics/core';
 import { lyricFrameInterval } from '@common/lyricEffects';
 import '@applemusic-like-lyrics/core/style.css';
 import './index.scss';
@@ -42,10 +47,33 @@ const AMLLLyricView = memo(function AMLLLyricView({
         return () => query.removeEventListener('change', update);
     }, []);
 
-    // 刷新歌词或切换翻译导致引擎重建时，在绘制前对齐真实时钟。
+    // 刷新歌词或切换翻译导致歌词视图重建时，在绘制前对齐真实时钟。
     useLayoutEffect(() => {
         playerRef.current?.lyricPlayer?.setCurrentTime(Math.round(getTimeRef.current()));
     }, [lines]);
+
+    // 外观变化只重新测量，不重建歌词或改时钟；新挂载的行由引擎按当时的样式测量。
+    useLayoutEffect(() => {
+        const frame = requestAnimationFrame(() => {
+            const player = playerRef.current?.lyricPlayer;
+            if (!(player instanceof DomLyricPlayer)) return;
+
+            // 默认观察 content-box 会漏掉 padding 变化；只调整当前挂载的行块，由引擎更新高度缓存。
+            for (const line of player
+                .getElement()
+                .querySelectorAll('[data-amll-role="line-wrapper"]')) {
+                player.resizeObserver.observe(line, { box: 'border-box' });
+            }
+            const previousFontSize = player.baseFontSize;
+            player.onResize();
+            if (player.baseFontSize !== previousFontSize) {
+                // 仅改字号时刷新逐字遮罩的几何尺寸；拖行距不必逐字测宽。
+                player.setWordFadeWidth(player.getWordFadeWidth());
+            }
+            player.calcLayout(LayoutReason.ConfigChange);
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [style]);
 
     useEffect(() => {
         let frame = 0;

@@ -20,7 +20,7 @@
         width: 100%;
         border: none;
         background: none;
-        padding: var(--space-3) 0;
+        padding: calc(var(--space-3) * var(--anhe-lyric-line-spacing, 1)) 0;
         font: inherit;
         font-weight: var(--font-weight-semibold);
         line-height: var(--text-title-leading);

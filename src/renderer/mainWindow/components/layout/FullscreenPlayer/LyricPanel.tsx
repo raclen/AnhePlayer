@@ -1,4 +1,12 @@
-import { Component, lazy, memo, Suspense, type CSSProperties, type ReactNode } from 'react';
+import {
+    Component,
+    lazy,
+    memo,
+    Suspense,
+    useMemo,
+    type CSSProperties,
+    type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { isRadioMedia } from '@common/radioBrowser';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
@@ -9,6 +17,7 @@ const AMLLLyricView = lazy(() => import('@renderer/common/components/AMLLLyricVi
 
 interface LyricPanelProps {
     fontScale: number;
+    lineSpacing: number;
     showTranslation: boolean;
     stage?: boolean;
 }
@@ -34,6 +43,7 @@ class LyricRenderBoundary extends Component<
 
 const LyricPanel = memo(function LyricPanel({
     fontScale,
+    lineSpacing,
     showTranslation,
     stage = false,
 }: LyricPanelProps) {
@@ -42,20 +52,25 @@ const LyricPanel = memo(function LyricPanel({
     const effectsEnabled = enableEffects === true;
     const { currentMusic, parser, currentLrc, lines, getCurrentTime, onLineClick, playing } =
         useAMLLLyrics(showTranslation, effectsEnabled);
-    const scale = Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1;
     const isLive = isRadioMedia(currentMusic);
     const isEmpty = !parser?.getLyricItems().length || (stage && !parser?.hasTimedLyrics);
-    const style = {
-        '--amll-lp-font-size': stage
-            ? `calc(clamp(36px, 4.4vw, 64px) * ${scale})`
-            : `${32 * scale}px`,
-    } as CSSProperties;
+    const style = useMemo(
+        () =>
+            ({
+                '--amll-lp-font-size': stage
+                    ? `calc(clamp(36px, 4.4vw, 64px) * ${fontScale})`
+                    : `${32 * fontScale}px`,
+                '--anhe-lyric-line-spacing': lineSpacing,
+            }) as CSSProperties,
+        [fontScale, lineSpacing, stage],
+    );
     const fallback = parser ? (
         <PlainLyricView
             parser={parser}
             currentLrc={currentLrc}
             showTranslation={showTranslation}
-            fontScale={scale}
+            fontScale={fontScale}
+            lineSpacing={lineSpacing}
             stage={stage}
         />
     ) : null;
@@ -65,7 +80,7 @@ const LyricPanel = memo(function LyricPanel({
             <div className="l-fullscreen-player__lyric-empty">
                 <span
                     className="l-fullscreen-player__lyric-empty-text"
-                    style={{ fontSize: `${22 * scale}px` }}
+                    style={{ fontSize: `${22 * fontScale}px` }}
                 >
                     {t(
                         isLive

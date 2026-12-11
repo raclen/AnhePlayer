@@ -19,6 +19,7 @@ import { currentLyricAtom, currentMusicAtom } from '@renderer/mainWindow/core/tr
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { syncKV, type PlayerViewStyle } from '@renderer/common/kvStore';
 import { fullscreenPlayerOpenAtom, closeFullscreenPlayer } from './fullscreenPlayerState';
+import { useLyricLayoutScale } from './useLyricLayoutScale';
 import LyricPanel from './LyricPanel';
 import LyricStage from './LyricStage';
 import LyricSettingsPopover from './LyricSettingsPopover';
@@ -67,7 +68,8 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
 
     // 歌词设置状态
     const [settingsOpen, setSettingsOpen] = useState(false);
-    const [fontScale, setFontScale] = useState(() => syncKV.get('player.lyricFontScale') ?? 1);
+    const [fontScale, setFontScale] = useLyricLayoutScale('fontSize');
+    const [lineSpacing, setLineSpacing] = useLyricLayoutScale('lineSpacing');
     const [showTranslation, setShowTranslation] = useState(
         () => syncKV.get('player.showLyricTranslation') ?? true,
     );
@@ -91,12 +93,6 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
             setSettingsOpen(false);
         }
     }, [open, isLive]);
-
-    /** 字号缩放变化 — 持久化到 SyncKV */
-    const handleFontScaleChange = useCallback((scale: number) => {
-        setFontScale(scale);
-        syncKV.set('player.lyricFontScale', scale);
-    }, []);
 
     /** 翻译开关变化 — 持久化到 SyncKV */
     const handleShowTranslationChange = useCallback((show: boolean) => {
@@ -218,11 +214,13 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
                                 {isLyricStage ? (
                                     <LyricStage
                                         fontScale={fontScale}
+                                        lineSpacing={lineSpacing}
                                         showTranslation={showTranslation}
                                     />
                                 ) : (
                                     <LyricPanel
                                         fontScale={fontScale}
+                                        lineSpacing={lineSpacing}
                                         showTranslation={showTranslation}
                                     />
                                 )}
@@ -289,7 +287,9 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
                                         onClose={handleSettingsClose}
                                         triggerRef={settingsTriggerRef}
                                         fontScale={fontScale}
-                                        onFontScaleChange={handleFontScaleChange}
+                                        onFontScaleChange={setFontScale}
+                                        lineSpacing={lineSpacing}
+                                        onLineSpacingChange={setLineSpacing}
                                     />
                                 </div>
                             </div>

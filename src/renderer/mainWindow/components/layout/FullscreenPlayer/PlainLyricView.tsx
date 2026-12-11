@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, type CSSProperties } from 'react';
 import type LyricParser from '@common/lyricParser';
 import type { IParsedLrcItem } from '@common/lyricParser';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
@@ -9,6 +9,7 @@ interface PlainLyricViewProps {
     currentLrc?: IParsedLrcItem;
     showTranslation: boolean;
     fontScale: number;
+    lineSpacing: number;
     stage: boolean;
 }
 
@@ -18,6 +19,7 @@ const PlainLyricView = memo(function PlainLyricView({
     currentLrc,
     showTranslation,
     fontScale,
+    lineSpacing,
     stage,
 }: PlainLyricViewProps) {
     const containerRef = useRef<HTMLDivElement>(null);
@@ -54,7 +56,7 @@ const PlainLyricView = memo(function PlainLyricView({
         if (line)
             container.scrollTop =
                 line.offsetTop - container.clientHeight / 2 + line.clientHeight / 2;
-    }, [parser, activeIndex, stage, showTranslation, fontScale]);
+    }, [parser, activeIndex, stage, showTranslation, fontScale, lineSpacing]);
 
     const handleClick = useCallback(
         (item: IParsedLrcItem) => {
@@ -71,11 +73,14 @@ const PlainLyricView = memo(function PlainLyricView({
         <div
             ref={containerRef}
             className={stage ? 'plain-lyric-view plain-lyric-view--stage' : 'plain-lyric-view'}
-            style={{
-                fontSize: stage
-                    ? `calc(clamp(36px, 4.4vw, 64px) * ${fontScale})`
-                    : `${22 * fontScale}px`,
-            }}
+            style={
+                {
+                    fontSize: stage
+                        ? `calc(clamp(36px, 4.4vw, 64px) * ${fontScale})`
+                        : `${22 * fontScale}px`,
+                    '--anhe-lyric-line-spacing': lineSpacing,
+                } as CSSProperties
+            }
             onWheel={() => {
                 userScrollUntil.current = Date.now() + 4000;
             }}

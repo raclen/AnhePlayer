@@ -2,7 +2,7 @@
 // LyricSettingsPopover — 歌词设置气泡面板
 // ============================================================================
 //
-// 绝对定位气泡，包含字号调节、翻译开关、下载歌词、搜索替换歌词等功能。
+// 绝对定位气泡，包含字号、行间距、歌词偏移、下载与搜索替换等功能。
 
 import { useCallback, useRef, useEffect, useState, memo, type RefObject } from 'react';
 import { Download, Image, Library, Search, Unlink } from 'lucide-react';
@@ -22,6 +22,7 @@ import mediaMeta from '@infra/mediaMeta/renderer';
 import musicSheet from '@infra/musicSheet/renderer';
 import { tauriInvoke } from '@infra/tauriBridge/ipc';
 import { splitPath } from '@infra/tauriBridge/bridges/data/pathUtils';
+import { lyricLayoutScales, type LyricLayoutScale } from './useLyricLayoutScale';
 
 interface LyricSettingsPopoverProps {
     /** 是否打开 */
@@ -30,10 +31,56 @@ interface LyricSettingsPopoverProps {
     onClose: () => void;
     /** 触发按钮的 ref，外部点击判断时需排除 */
     triggerRef: RefObject<HTMLButtonElement | null>;
-    /** 当前字号缩放 (0.8 ~ 1.3) */
     fontScale: number;
-    /** 字号变化回调 */
     onFontScaleChange: (scale: number) => void;
+    lineSpacing: number;
+    onLineSpacingChange: (scale: number) => void;
+}
+
+function LyricScaleControl({
+    name,
+    label,
+    value,
+    onChange,
+}: {
+    name: LyricLayoutScale;
+    label: string;
+    value: number;
+    onChange: (scale: number) => void;
+}) {
+    const { t } = useTranslation();
+    const { min, max } = lyricLayoutScales[name];
+    const percent = `${Math.round(value * 100)}%`;
+    const resetLabel = t('lyric.reset_scale', { label });
+
+    return (
+        <div className="l-fullscreen-player__settings-section">
+            <div className="l-fullscreen-player__settings-row">
+                <span className="l-fullscreen-player__settings-label">{label}</span>
+                <button
+                    type="button"
+                    className="l-fullscreen-player__settings-reset"
+                    title={resetLabel}
+                    aria-label={resetLabel}
+                    onClick={() => onChange(1)}
+                    disabled={value === 1}
+                >
+                    {percent}
+                </button>
+            </div>
+            <input
+                type="range"
+                aria-label={label}
+                aria-valuetext={percent}
+                min={min}
+                max={max}
+                step={0.05}
+                value={value}
+                onChange={(event) => onChange(event.currentTarget.valueAsNumber)}
+                className="l-fullscreen-player__settings-slider"
+            />
+        </div>
+    );
 }
 
 export default memo(function LyricSettingsPopover({
@@ -42,6 +89,8 @@ export default memo(function LyricSettingsPopover({
     triggerRef,
     fontScale,
     onFontScaleChange,
+    lineSpacing,
+    onLineSpacingChange,
 }: LyricSettingsPopoverProps) {
     const { t } = useTranslation();
     const lyricState = useLyric();
@@ -260,31 +309,18 @@ export default memo(function LyricSettingsPopover({
         <div ref={panelRef} className="l-fullscreen-player__settings">
             <div className="l-fullscreen-player__settings-title">{t('lyric.settings')}</div>
 
-            {/* 字号调节 */}
-            <div className="l-fullscreen-player__settings-section">
-                <div className="l-fullscreen-player__settings-row">
-                    <span className="l-fullscreen-player__settings-label">
-                        {t('lyric.font_scale')}
-                    </span>
-                    <button
-                        type="button"
-                        className="l-fullscreen-player__settings-reset"
-                        onClick={() => onFontScaleChange(1)}
-                        disabled={fontScale === 1}
-                    >
-                        {Math.round(fontScale * 100)}%
-                    </button>
-                </div>
-                <input
-                    type="range"
-                    min="0.8"
-                    max="1.3"
-                    step="0.05"
-                    value={fontScale}
-                    onChange={(e) => onFontScaleChange(Number(e.target.value))}
-                    className="l-fullscreen-player__settings-slider"
-                />
-            </div>
+            <LyricScaleControl
+                name="fontSize"
+                label={t('lyric.font_scale')}
+                value={fontScale}
+                onChange={onFontScaleChange}
+            />
+            <LyricScaleControl
+                name="lineSpacing"
+                label={t('lyric.line_spacing')}
+                value={lineSpacing}
+                onChange={onLineSpacingChange}
+            />
 
             {/* 歌词进度偏移 */}
             <div className="l-fullscreen-player__settings-section">

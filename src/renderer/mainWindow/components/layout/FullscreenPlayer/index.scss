@@ -501,6 +501,9 @@
         right: 0;
         bottom: calc(var(--size-control-lg) + var(--space-4));
         width: 260px;
+        max-height: 50vh;
+        overflow-y: auto;
+        overscroll-behavior: contain;
         border-radius: var(--radius-modal);
         background-color: var(--color-bg-overlay);
         border: 1px solid var(--color-border-default);
