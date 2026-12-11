@@ -6,6 +6,7 @@ pub mod dialog;
 pub mod download;
 pub mod forwarder;
 mod forwarder_icy;
+mod forwarder_upstream;
 pub mod fs_util;
 pub mod global_context;
 pub mod http_proxy;

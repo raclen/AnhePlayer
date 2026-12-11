@@ -8,15 +8,20 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE};
 use serde_json::{json, Value};
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::{diagnostics, forwarder_icy::IcyStream, network};
+use super::{
+    diagnostics,
+    forwarder_icy::IcyStream,
+    forwarder_upstream::{request_upstream, UpstreamError, UpstreamRoute},
+    network,
+};
 
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -155,74 +160,7 @@ pub fn init_forwarder(app: AppHandle) {
     });
 }
 
-fn is_public_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(a == 0
-        || a == 10
-        || a == 127
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 169 && b == 254)
-        || (a == 172 && (16..=31).contains(&b))
-        || (a == 192 && b == 0 && (c == 0 || c == 2))
-        || (a == 192 && b == 168)
-        || (a == 198 && (b == 18 || b == 19))
-        || (a == 198 && b == 51 && c == 100)
-        || (a == 203 && b == 0 && c == 113)
-        || a >= 224)
-}
-
-fn is_public_ipv6(ip: Ipv6Addr) -> bool {
-    let segments = ip.segments();
-    !(ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (segments[0] & 0xfe00) == 0xfc00
-        || (segments[0] & 0xffc0) == 0xfe80
-        || (segments[0] & 0xffc0) == 0xfec0
-        || ip
-            .to_ipv4_mapped()
-            .is_some_and(|mapped| !is_public_ipv4(mapped)))
-}
-
-fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => is_public_ipv4(ip),
-        IpAddr::V6(ip) => is_public_ipv6(ip),
-    }
-}
-
-fn resolve_public_target(url: &reqwest::Url) -> Option<(String, Option<SocketAddr>)> {
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return None;
-    }
-    let host = url.host_str()?;
-    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
-    if normalized == "localhost"
-        || normalized.ends_with(".localhost")
-        || normalized.ends_with(".local")
-        || normalized.ends_with(".localdomain")
-    {
-        return None;
-    }
-    let port = url.port_or_known_default().unwrap_or(80);
-    if let Ok(ip) = normalized.parse::<IpAddr>() {
-        return is_public_ip(ip).then_some((normalized, None));
-    }
-
-    let addresses: Vec<SocketAddr> = (normalized.as_str(), port)
-        .to_socket_addrs()
-        .ok()?
-        .collect();
-    if addresses.is_empty() || addresses.iter().any(|address| !is_public_ip(address.ip())) {
-        return None;
-    }
-    Some((normalized, addresses.into_iter().next()))
-}
-
-fn icy_interval(value: &reqwest::header::HeaderValue) -> Option<usize> {
+fn icy_interval(value: &HeaderValue) -> Option<usize> {
     let interval = value.to_str().ok()?.trim().parse::<usize>().ok()?;
     (1..=1024 * 1024).contains(&interval).then_some(interval)
 }
@@ -247,16 +185,17 @@ fn handle_request(request: tiny_http::Request, app: AppHandle) {
     };
     let public_only = params.get("publicOnly").is_some_and(|value| value == "1");
     let range = request.headers().iter().find(|h| h.field.equiv("Range"));
-    // 只为受公共地址限制的直播请求协商 ICY；非零 Range 继续透传，不在未知偏移剥离元数据。
-    let icy_token = params.get("radioIcy").filter(|token| {
+    let radio_token = params.get("radioIcy").filter(|token| {
         public_only
             && request.method() == &tiny_http::Method::Get
-            && range.is_none_or(|header| header.value.as_str() == "bytes=0-")
             && token.len() == 24
             && token
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
     });
+    // 非零 Range 继续透传，不在未知偏移剥离元数据。
+    let icy_token =
+        radio_token.filter(|_| range.is_none_or(|header| header.value.as_str() == "bytes=0-"));
     let parsed_target = match reqwest::Url::parse(&target_url) {
         Ok(url) if matches!(url.scheme(), "http" | "https") => url,
         _ => {
@@ -275,23 +214,19 @@ fn handle_request(request: tiny_http::Request, app: AppHandle) {
             "publicOnly": public_only
         }),
     );
-    let public_resolution = if public_only {
-        match resolve_public_target(&parsed_target) {
-            Some(resolution) => Some(resolution),
-            None => {
-                diagnostics::record(
-                    "warn",
-                    "forwarder-rejected",
-                    json!({
-                        "request": request_context, "status": 403, "stage": "public-address-check"
-                    }),
-                );
-                respond_plain(request, 403, "target url is not a public HTTP(S) address");
-                return;
-            }
+    // 只给明确标记的全球渐进流启用受控跳转，不改变国内受控域名和 HLS 清单基址。
+    let follow_redirects = radio_token.is_some()
+        && params
+            .get("radioRedirect")
+            .is_some_and(|value| value == "1");
+    let route = if follow_redirects {
+        UpstreamRoute::Radio {
+            next_hop_deadline: started_at + Duration::from_secs(6),
         }
+    } else if public_only {
+        UpstreamRoute::Public
     } else {
-        None
+        UpstreamRoute::Plugin
     };
 
     let extra_headers: HashMap<String, String> = params
@@ -300,56 +235,36 @@ fn handle_request(request: tiny_http::Request, app: AppHandle) {
         .unwrap_or_default();
 
     let settings = network::read_settings();
-    let mut client_builder = network::apply_blocking(
-        reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)),
-        &settings,
-    );
-    if let Some((host, resolved_address)) = &public_resolution {
-        client_builder = client_builder.redirect(reqwest::redirect::Policy::none());
-        if let Some(address) = resolved_address {
-            // 将校验过的 DNS 结果固定到实际连接，阻止校验后 DNS rebinding。
-            client_builder = client_builder.resolve(host, *address);
-        }
-    } else {
-        // 插件音源保留原有局域网与有限重定向能力。
-        client_builder = client_builder.redirect(reqwest::redirect::Policy::limited(10));
-    }
-    let client = match client_builder.build() {
-        Ok(client) => client,
-        Err(err) => {
-            diagnostics::record(
-                "error",
-                "forwarder-client-failed",
-                json!({ "request": request_context }),
-            );
-            respond_plain(request, 500, &format!("client build failed: {err}"));
-            return;
-        }
-    };
-
     let send = |request_icy: bool| {
-        let mut upstream = client.get(parsed_target.clone());
+        let mut headers = HeaderMap::new();
         for (key, value) in &extra_headers {
             if is_forbidden_header(key)
-                || (icy_token.is_some() && key.eq_ignore_ascii_case("icy-metadata"))
+                || (radio_token.is_some() && key.eq_ignore_ascii_case("icy-metadata"))
             {
                 continue;
             }
             if let (Ok(name), Ok(val)) = (
-                reqwest::header::HeaderName::from_bytes(key.as_bytes()),
-                reqwest::header::HeaderValue::from_str(value),
+                HeaderName::from_bytes(key.as_bytes()),
+                HeaderValue::from_str(value),
             ) {
-                upstream = upstream.header(name, val);
+                headers.append(name, val);
             }
         }
         if request_icy {
-            upstream = upstream.header("Icy-MetaData", "1");
+            headers.insert("icy-metadata", HeaderValue::from_static("1"));
         }
-        if let Some(range) = range {
+        if let Some(range) =
+            range.and_then(|header| HeaderValue::from_str(header.value.as_str()).ok())
+        {
             // 透传客户端 Range（音频 seek）。
-            upstream = upstream.header("Range", range.value.as_str());
+            headers.insert(RANGE, range);
         }
-        upstream.send()
+        request_upstream(parsed_target.clone(), headers, route, || {
+            network::apply_blocking(
+                reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(15)),
+                &settings,
+            )
+        })
     };
 
     let first = send(icy_token.is_some());
@@ -362,7 +277,10 @@ fn handle_request(request: tiny_http::Request, app: AppHandle) {
                         status == 206 || (status == 200 && icy_interval(value).is_none())
                     })
             }
-            Err(error) => error.is_request() && !error.is_timeout() && !error.is_connect(),
+            Err(UpstreamError::Request(error)) => {
+                error.is_request() && !error.is_timeout() && !error.is_connect()
+            }
+            Err(_) => false,
         };
     let (response, icy_token) = if retry_plain {
         // 上游拒绝 ICY 协商或只返回部分内容时，按原有请求方式尝试一次。
@@ -373,7 +291,7 @@ fn handle_request(request: tiny_http::Request, app: AppHandle) {
     };
     let response = match response {
         Ok(response) => response,
-        Err(err) => {
+        Err(UpstreamError::Request(err)) => {
             diagnostics::record(
                 "error",
                 "forwarder-upstream-failed",
@@ -384,7 +302,32 @@ fn handle_request(request: tiny_http::Request, app: AppHandle) {
                     "status": err.status().map(|status| status.as_u16())
                 }),
             );
-            respond_plain(request, 502, &format!("upstream failed: {err}"));
+            respond_plain(request, 502, "upstream request failed");
+            return;
+        }
+        Err(error) => {
+            let (status, stage, message) = match error {
+                UpstreamError::TargetDenied => {
+                    (403, "public-address-check", "target is not allowed")
+                }
+                UpstreamError::InvalidRedirect => {
+                    (502, "redirect-invalid", "invalid upstream redirect")
+                }
+                UpstreamError::RedirectLimit => {
+                    (502, "redirect-limit", "too many upstream redirects")
+                }
+                UpstreamError::RedirectTimeout => {
+                    (504, "redirect-timeout", "upstream redirect timed out")
+                }
+                UpstreamError::Client => (500, "client-build", "upstream client unavailable"),
+                UpstreamError::Request(_) => unreachable!(),
+            };
+            diagnostics::record(
+                "warn",
+                "forwarder-rejected",
+                json!({ "request": request_context, "status": status, "stage": stage }),
+            );
+            respond_plain(request, status, message);
             return;
         }
     };

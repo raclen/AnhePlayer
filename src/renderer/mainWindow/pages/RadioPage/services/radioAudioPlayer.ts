@@ -6,6 +6,7 @@ import { chooseHlsPlayback } from '@common/hlsPlayback';
 import { canUseMp3Mse, isMp3RadioStream } from '@common/mp3Stream';
 import {
     DOMESTIC_RADIO_PLATFORM,
+    RADIO_BROWSER_PLATFORM,
     type IRadioStation,
     type IRadioStream,
 } from '@common/radioBrowser';
@@ -352,7 +353,10 @@ class RadioAudioPlayer {
             const token = nanoid(24);
             this.icyTitleHandlers.set(token, acceptTitle);
             stopObservingTitle = () => this.icyTitleHandlers.delete(token);
-            return requestForwarder.buildProxyUrl(stream.url, undefined, true, undefined, token);
+            return requestForwarder.buildProxyUrl(stream.url, undefined, true, undefined, {
+                icyToken: token,
+                followRedirects: session.station.platform === RADIO_BROWSER_PLATFORM,
+            });
         };
         const clearStall = () => {
             clearTimeout(stallTimer);

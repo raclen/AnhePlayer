@@ -480,6 +480,43 @@ test('国际 HLS 使用通用转发 loader，清单与分片都经过 publicOnly
     assert.equal(new URL(requested[0]).searchParams.get('publicOnly'), '1');
 });
 
+test('只有显式启用的全球渐进直播生成受控跳转参数，国内仍可使用 ICY', async () => {
+    const { CONTEXT_BRIDGE_KEY } = load('infra/requestForwarder/common/constant');
+    const previousWindow = globalThis.window;
+    globalThis.window = {
+        [CONTEXT_BRIDGE_KEY]: { getPort: async () => 9000, onPortChanged() {} },
+    };
+    let forwarder;
+    try {
+        forwarder = load('infra/requestForwarder/renderer').default;
+    } finally {
+        if (previousWindow === undefined) delete globalThis.window;
+        else globalThis.window = previousWindow;
+    }
+    await forwarder.setup();
+    const source = 'http://radio.example.org/live.aac';
+    const icyToken = 'a'.repeat(24);
+
+    function options(publicOnly, radio) {
+        const url = forwarder.buildProxyUrl(source, undefined, publicOnly, undefined, radio);
+        return Object.fromEntries(new URL(url).searchParams);
+    }
+
+    assert.deepEqual(options(true, { icyToken, followRedirects: true }), {
+        url: source,
+        publicOnly: '1',
+        radioIcy: icyToken,
+        radioRedirect: '1',
+    });
+    assert.deepEqual(options(true, { icyToken, followRedirects: false }), {
+        url: source,
+        publicOnly: '1',
+        radioIcy: icyToken,
+    });
+    assert.deepEqual(options(true), { url: source, publicOnly: '1' });
+    assert.deepEqual(options(false, { icyToken, followRedirects: true }), { url: source });
+});
+
 test('起播只保留胜出的线路，快速失败才换线且并发最多两路', async () => {
     const started = [];
     const disposed = [];
