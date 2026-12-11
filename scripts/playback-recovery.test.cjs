@@ -434,6 +434,9 @@ function trackPlayer({
         '@infra/musicSheet/renderer': {
             getRawMusicItem: async (_platform, id) => playlist.find((song) => song.id === id),
         },
+        // 这些用例只验证在线歌曲播放，不访问本地曲库或 WebView 存储。
+        '@infra/mediaMeta/renderer': { getMeta: async () => null },
+        '@infra/localMusic/renderer': {},
         '@infra/pluginManager/renderer': {
             getPluginByPlatform: () => original,
             getSortedSupportedPlugin: () => [original, backup],

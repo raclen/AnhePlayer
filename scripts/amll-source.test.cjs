@@ -337,7 +337,7 @@ test('本地 TTML 无效时 parser 回退同名 LRC 与翻译', async () => {
     assert.equal(parser.getLyricItems()[0].translation, '译文');
 });
 
-test('本地 sidecar TTML 优先于 musicItem.rawLrc；非本地仍走 rawLrc 快路径', async () => {
+test('本地 sidecar TTML 优先于 musicItem.rawLrc；真正在线曲目仍回退自带 rawLrc', async () => {
     const files = new Map([
         ['C:\\music\\song.ttml', '<ttml>local</ttml>'],
         ['C:\\music\\song.lrc', '[00:01.00]sidecar'],
@@ -404,7 +404,7 @@ test('本地 sidecar TTML 优先于 musicItem.rawLrc；非本地仍走 rawLrc �
     assert.equal(ttmlOnly.ttml, '<ttml>only</ttml>');
     assert.equal(ttmlOnly.rawLrc, '[00:09.00]builtin');
 
-    // 非本地曲目仍保留 rawLrc 快路径：不查 DB、不读 sidecar 文件
+    // 平台仍为在线不代表没有下载副本；先查一次 raw 对象排除本地路径，再返回自带歌词。
     let rawItemCalls = 0;
     const fastReads = [];
     const fastAdapter = createAdapterLoader(
@@ -437,8 +437,56 @@ test('本地 sidecar TTML 优先于 musicItem.rawLrc；非本地仍走 rawLrc �
         }),
     );
     assert.equal(fastResult.rawLrc, '[00:09.00]builtin');
-    assert.equal(rawItemCalls, 0);
+    assert.equal(rawItemCalls, 1);
     assert.deepEqual(fastReads, []);
+});
+
+test('在线平台的下载副本无 sidecar 时优先读取内嵌歌词，不复用旧在线歌词或自动缓存', async () => {
+    const nativeCalls = [];
+    let rawItemCalls = 0;
+    const adapter = createAdapterLoader(
+        async (command, args) => {
+            nativeCalls.push([command, args]);
+            if (command === 'fs_is_file') return false;
+            if (command === 'local_read_lyric') return '[00:01.00]embedded download';
+            assert.fail(`下载歌词不应触发其他原生调用：${command}`);
+        },
+        async () => assert.fail('内嵌歌词命中后不应自动在线匹配'),
+    )('infra/tauriBridge/bridges/pluginManager/lyricAdapter');
+
+    const result = await adapter.getLyricAdapterWeb(
+        {
+            musicItem: {
+                id: 'downloaded-track',
+                platform: 'tx',
+                title: 'song',
+                rawLrc: '[00:09.00]old online lyric',
+            },
+        },
+        baseDeps({
+            mediaMeta: {
+                getDownloadData: () => ({ path: 'C:\\music\\song.mp3', quality: 'low' }),
+                getAssociatedLyric: () => ({
+                    source: 'auto',
+                    rawLrc: '[00:08.00]old auto cache',
+                }),
+            },
+            musicItemProvider: {
+                getRawMusicItem: () => {
+                    rawItemCalls += 1;
+                    return null;
+                },
+            },
+            callPluginMethod: async () => assert.fail('下载内嵌歌词命中后不应调用插件'),
+        }),
+    );
+
+    assert.equal(result.rawLrc, '[00:01.00]embedded download');
+    assert.equal(rawItemCalls, 0);
+    assert.deepEqual(
+        nativeCalls.filter(([command]) => command === 'local_read_lyric'),
+        [['local_read_lyric', { filePath: 'C:\\music\\song.mp3' }]],
+    );
 });
 
 test('adapter 的 rich-only 结果可直接作为 LyricParser.lyricSource', async () => {

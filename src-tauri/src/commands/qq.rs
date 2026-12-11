@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::hash_map::RandomState;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::{Mutex, MutexGuard};
@@ -35,10 +35,14 @@ const QQ_LOGIN_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit
 /// 私有接口沿用 Android `QqAccountApi` 的移动 UA。
 const QQ_API_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(18);
+const PROFILE_VERIFY_TIMEOUT: Duration = Duration::from_secs(16);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const LOGIN_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const LOGIN_WAIT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const LOGIN_CALLBACK_TIMEOUT: Duration = Duration::from_secs(30);
+const LOGIN_BASELINE_TIMEOUT: Duration = Duration::from_secs(6);
+const LOGIN_PROFILE_ATTEMPTS: u8 = 3;
+const LOGIN_TOTAL_PROFILE_ATTEMPTS: usize = 12;
 const QQ_LOGIN_TIMEOUT: &str = "QQ_LOGIN_TIMEOUT";
 const QQ_LOGIN_CALLBACK_FAILED: &str = "QQ_LOGIN_CALLBACK_FAILED";
 const PAGE_SIZE: usize = 30;
@@ -46,6 +50,18 @@ const MAX_OFFSET: i64 = 100_000;
 const MAX_RESPONSE_BODY: usize = 4_000_000;
 const ACCOUNT_IPC_FORBIDDEN: &str = "ACCOUNT_IPC_FORBIDDEN";
 const QQ_SESSION_CHANGED: &str = "QQ_SESSION_CHANGED";
+
+// 只读取应用 WebView 中这些官方地址各自可见的会话，不合并不同地址的 Cookie。
+const QQ_MUSIC_COOKIE_URLS: &[&str] = &[
+    "https://y.qq.com/",
+    LOGIN_URL,
+    "https://y.qq.com/portal/wx_redirect.html",
+    "https://c.y.qq.com/",
+    "https://c6.y.qq.com/",
+    "https://u.y.qq.com/",
+    "https://u6.y.qq.com/",
+];
+const QQ_MUSIC_KEY_NAMES: &[&str] = &["qqmusic_key", "qm_keyst"];
 
 /// 只发送/删除 QQ 音乐授权需要的 Cookie，不碰同一浏览器会话里的其他 QQ 服务。
 const AUTH_COOKIES: &[&str] = &[
@@ -157,6 +173,7 @@ enum QqError {
     Expired,
     Unavailable,
     Invalid,
+    IdentityMismatch,
 }
 
 impl QqError {
@@ -165,30 +182,31 @@ impl QqError {
             Self::Expired => "QQ 音乐登录已失效，请重新登录",
             Self::Unavailable => "QQ 音乐请求失败，请检查网络后重试",
             Self::Invalid => "QQ 音乐接口响应异常，请稍后重试",
+            Self::IdentityMismatch => "QQ 音乐当前账号与本次登录不一致，请重新登录",
         }
     }
 }
 
-#[derive(Debug, Clone)]
 struct QqAuth {
     header: String,
     key: String,
     uid: String,
     login_type: u8,
+    source_index: usize,
 }
 
 impl QqAuth {
     /// 仅用于进程内缓存匹配的带盐指纹，不返回给前端。
     fn fingerprint(&self, salt: &str) -> String {
         let mut hasher = Sha256::new();
-        hasher.update(b"anhe-player/qq-session/v1\0");
+        hasher.update(b"anhe-player/qq-session/v2\0");
         hasher.update(salt.as_bytes());
         hasher.update(b"\0");
         hasher.update(self.uid.as_bytes());
         hasher.update(b"\0");
         hasher.update([self.login_type]);
         hasher.update(b"\0");
-        hasher.update(self.key.as_bytes());
+        hasher.update(self.header.as_bytes());
         let digest = hasher.finalize();
         let mut id = String::with_capacity(64);
         for byte in digest {
@@ -215,7 +233,9 @@ impl Default for QqState {
 #[derive(Default)]
 struct QqStateInner {
     cached: Option<CachedProfile>,
-    login: Option<watch::Sender<LoginPhase>>,
+    login: Option<LoginAttempt>,
+    session_generation: u64,
+    signing_out: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +243,12 @@ enum LoginPhase {
     AwaitingUser(Instant),
     Verifying(Instant),
     Closed,
+}
+
+#[derive(Clone)]
+struct LoginAttempt {
+    phase: watch::Sender<LoginPhase>,
+    previous_keys: Option<HashSet<String>>,
 }
 
 fn mark_login_callback(login: &watch::Sender<LoginPhase>) {
@@ -240,6 +266,10 @@ fn mark_login_callback(login: &watch::Sender<LoginPhase>) {
 struct CachedProfile {
     fingerprint: String,
     profile: QqProfile,
+    source_index: usize,
+    login_type: u8,
+    accounts_by_scope: Vec<ScopedAccount>,
+    verified: bool,
 }
 
 impl QqState {
@@ -247,47 +277,115 @@ impl QqState {
         &self.salt
     }
 
-    fn inner(&self) -> MutexGuard<'_, QqStateInner> {
+    fn guard(&self) -> MutexGuard<'_, QqStateInner> {
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn begin_login(&self) -> watch::Sender<LoginPhase> {
+    fn begin_login(&self) -> Option<watch::Sender<LoginPhase>> {
+        let mut inner = self.guard();
+        if inner.signing_out {
+            return None;
+        }
         let login = watch::Sender::new(LoginPhase::AwaitingUser(
             Instant::now() + LOGIN_WAIT_TIMEOUT,
         ));
-        if let Some(previous) = self.inner().login.replace(login.clone()) {
-            previous.send_replace(LoginPhase::Closed);
+        let attempt = LoginAttempt {
+            phase: login.clone(),
+            previous_keys: None,
+        };
+        if let Some(previous) = inner.login.replace(attempt) {
+            previous.phase.send_replace(LoginPhase::Closed);
         }
-        login
+        Some(login)
+    }
+
+    fn set_login_baseline(&self, phase: &watch::Sender<LoginPhase>, keys: HashSet<String>) -> bool {
+        let mut inner = self.guard();
+        let Some(attempt) = inner
+            .login
+            .as_mut()
+            .filter(|attempt| attempt.phase.same_channel(phase))
+        else {
+            return false;
+        };
+        attempt.previous_keys = Some(keys);
+        true
+    }
+
+    fn cancel_attempt(&self, phase: &watch::Sender<LoginPhase>) {
+        let mut inner = self.guard();
+        if inner
+            .login
+            .as_ref()
+            .is_some_and(|attempt| attempt.phase.same_channel(phase))
+        {
+            inner.login = None;
+            phase.send_replace(LoginPhase::Closed);
+        }
     }
 
     fn finish_login(&self) {
-        if let Some(login) = self.inner().login.take() {
-            login.send_replace(LoginPhase::Closed);
+        if let Some(login) = self.guard().login.take() {
+            login.phase.send_replace(LoginPhase::Closed);
         }
     }
 
-    fn cached(&self, fingerprint: &str) -> Option<QqProfile> {
-        let inner = self.inner();
-        inner
-            .cached
-            .as_ref()
-            .filter(|cached| cached.fingerprint == fingerprint)
-            .map(|cached| cached.profile.clone())
+    fn session_snapshot(&self) -> Result<(u64, Option<CachedProfile>), String> {
+        let inner = self.guard();
+        if inner.signing_out {
+            return Err(QQ_SESSION_CHANGED.to_string());
+        }
+        Ok((inner.session_generation, inner.cached.clone()))
     }
 
-    fn cache(&self, fingerprint: String, profile: QqProfile) {
-        let mut inner = self.inner();
-        inner.cached = Some(CachedProfile {
-            fingerprint,
-            profile,
-        });
+    fn replace_cached(&self, generation: u64, next: CachedProfile) -> bool {
+        let mut inner = self.guard();
+        if inner.signing_out || inner.session_generation != generation {
+            return false;
+        }
+        inner.set_cached(Some(next));
+        true
     }
 
-    fn clear(&self) {
-        self.inner().cached = None;
+    fn invalidate_cached(&self, generation: u64) {
+        let mut inner = self.guard();
+        if inner.session_generation == generation {
+            if let Some(cached) = inner.cached.as_mut().filter(|cached| cached.verified) {
+                // 保留已选择的账号用于隔离其他作用域的旧会话，不再使用失效资料。
+                cached.verified = false;
+                inner.session_generation = inner.session_generation.wrapping_add(1);
+            }
+        }
+    }
+
+    fn begin_logout(&self) -> Option<QqLogoutGuard<'_>> {
+        let mut inner = self.guard();
+        if inner.signing_out {
+            return None;
+        }
+        inner.signing_out = true;
+        inner.set_cached(None);
+        if let Some(login) = inner.login.take() {
+            login.phase.send_replace(LoginPhase::Closed);
+        }
+        Some(QqLogoutGuard(self))
+    }
+}
+
+impl QqStateInner {
+    fn set_cached(&mut self, next: Option<CachedProfile>) {
+        self.session_generation = self.session_generation.wrapping_add(1);
+        self.cached = next;
+    }
+}
+
+struct QqLogoutGuard<'a>(&'a QqState);
+
+impl Drop for QqLogoutGuard<'_> {
+    fn drop(&mut self) {
+        self.0.guard().signing_out = false;
     }
 }
 
@@ -322,42 +420,33 @@ fn is_expired_cookie(cookie: &Cookie<'static>) -> bool {
     false
 }
 
-/// 读取 QQ 音乐相关域的 Cookie。登录窗口与主窗口共享同一 WebView 数据目录，
-/// 但这里只按官方来源读取，不访问外部浏览器。
-/// 按域名具体度排序，确保 `y.qq.com` 新写入的 Cookie 优先于 `.qq.com` 历史 Cookie。
-async fn read_cookies(app: &AppHandle) -> Result<Vec<Cookie<'static>>, String> {
+/// 登录窗口与主窗口共享应用的 WebView 数据目录，不读取外部浏览器。
+async fn read_cookie_scopes(
+    app: &AppHandle,
+    include_logout_domain: bool,
+) -> Result<Vec<Vec<Cookie<'static>>>, String> {
     let window = main_window(app)?;
-    let origins = [
-        "https://y.qq.com/n/ryqq_v2/profile/",
-        "https://y.qq.com/portal/wx_redirect.html",
-        "https://y.qq.com/",
-        "https://u.y.qq.com/",
-        "https://c.y.qq.com/",
-        "https://qq.com/",
-    ];
-    let urls: Vec<Url> = origins
+    let urls: Vec<Url> = QQ_MUSIC_COOKIE_URLS
         .iter()
+        .copied()
+        .chain(include_logout_domain.then_some("https://qq.com/"))
         .map(|origin| Url::parse(origin).map_err(|_| "internal origin invalid".to_string()))
         .collect::<Result<_, _>>()?;
-    let cookies = tauri::async_runtime::spawn_blocking(move || {
-        let mut all = Vec::new();
-        for url in urls {
-            all.extend(
-                window
+    tauri::async_runtime::spawn_blocking(move || {
+        urls.into_iter()
+            .map(|url| {
+                let mut cookies = window
                     .cookies_for_url(url)
-                    .map_err(|_| "读取 QQ 音乐 Cookie 失败".to_string())?,
-            );
-        }
-        Ok::<_, String>(all)
+                    .map_err(|_| "读取 QQ 音乐会话失败".to_string())?;
+                cookies.retain(|cookie| !is_expired_cookie(cookie));
+                // 同一地址下，具体的音乐域优先于父域的历史 Cookie。
+                cookies.sort_by_key(|cookie| cookie_domain_priority(cookie.domain()));
+                Ok(cookies)
+            })
+            .collect::<Result<_, String>>()
     })
     .await
-    .map_err(|_| "读取 QQ 音乐 Cookie 失败".to_string())??;
-    let mut live: Vec<Cookie<'static>> = cookies
-        .into_iter()
-        .filter(|cookie| !is_expired_cookie(cookie))
-        .collect();
-    live.sort_by_key(|cookie| cookie_domain_priority(cookie.domain()));
-    Ok(live)
+    .map_err(|_| "读取 QQ 音乐会话失败".to_string())?
 }
 
 fn cookie_domain_priority(domain: Option<&str>) -> u8 {
@@ -456,7 +545,120 @@ fn auth_from_cookies(cookies: &[Cookie<'static>]) -> Option<QqAuth> {
         key: key.clone(),
         uid,
         login_type,
+        source_index: 0,
     })
+}
+
+fn login_key_baseline(scopes: &[Vec<Cookie<'static>>]) -> HashSet<String> {
+    // 即便已有 Cookie 缺 UID 或登录方式，也不能在补齐后当成新授权。
+    scopes
+        .iter()
+        .flatten()
+        .filter(|cookie| QQ_MUSIC_KEY_NAMES.contains(&cookie.name()))
+        .map(Cookie::value)
+        .filter(|value| !value.is_empty() && value.len() <= 8192)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn scoped_auth_candidates(scopes: &[Vec<Cookie<'static>>]) -> Vec<QqAuth> {
+    scopes
+        .iter()
+        .enumerate()
+        .filter_map(|(source_index, cookies)| {
+            let mut auth = auth_from_cookies(cookies)?;
+            auth.source_index = source_index;
+            Some(auth)
+        })
+        .collect()
+}
+
+fn is_same_account(a: &QqAuth, b: &QqAuth) -> bool {
+    a.uid == b.uid && a.login_type == b.login_type
+}
+
+#[derive(Clone)]
+struct ScopedAccount {
+    source_index: usize,
+    uid: String,
+    login_type: u8,
+}
+
+fn snapshot_accounts(candidates: &[QqAuth]) -> Vec<ScopedAccount> {
+    candidates
+        .iter()
+        .map(|auth| ScopedAccount {
+            source_index: auth.source_index,
+            uid: auth.uid.clone(),
+            login_type: auth.login_type,
+        })
+        .collect()
+}
+
+fn is_known_account_at_scope(auth: &QqAuth, known: &[ScopedAccount]) -> bool {
+    known.iter().any(|account| {
+        account.source_index == auth.source_index
+            && account.uid == auth.uid
+            && account.login_type == auth.login_type
+    })
+}
+
+fn verified_candidate_is_current(
+    candidate: &QqAuth,
+    before: &[ScopedAccount],
+    after: &[QqAuth],
+) -> bool {
+    after
+        .iter()
+        .any(|auth| auth.source_index == candidate.source_index && auth.header == candidate.header)
+        && !after.iter().any(|auth| {
+            !is_same_account(auth, candidate) && !is_known_account_at_scope(auth, before)
+        })
+}
+
+fn preferred_auth_index(
+    candidates: &[QqAuth],
+    verified: Option<&CachedProfile>,
+    salt: &str,
+) -> Option<usize> {
+    let Some(verified) = verified else {
+        return (!candidates.is_empty()).then_some(0);
+    };
+    let same_account = |auth: &QqAuth| {
+        auth.uid == verified.profile.user_id && auth.login_type == verified.login_type
+    };
+    let same_snapshot = |auth: &QqAuth| auth.fingerprint(salt) == verified.fingerprint;
+    // 不让已知的旧账号顶替失效会话；其他作用域新出现的账号仍需重新验证。
+    candidates
+        .iter()
+        .position(|auth| {
+            !same_account(auth) && !is_known_account_at_scope(auth, &verified.accounts_by_scope)
+        })
+        .or_else(|| {
+            candidates
+                .iter()
+                .position(|auth| auth.source_index == verified.source_index && same_snapshot(auth))
+        })
+        .or_else(|| candidates.iter().position(same_snapshot))
+        .or_else(|| candidates.iter().position(same_account))
+}
+
+fn next_login_candidate<'a>(
+    candidates: &'a [QqAuth],
+    previous_keys: &HashSet<String>,
+    tried: &HashMap<String, u8>,
+    salt: &str,
+) -> Option<(&'a QqAuth, String)> {
+    candidates
+        .iter()
+        .filter(|auth| !previous_keys.contains(&auth.key))
+        .map(|auth| (auth, auth.fingerprint(salt)))
+        .filter_map(|(auth, fingerprint)| {
+            let count = tried.get(&fingerprint).copied().unwrap_or(0);
+            (count < LOGIN_PROFILE_ATTEMPTS).then_some((count, auth, fingerprint))
+        })
+        .min_by_key(|(count, _, _)| *count)
+        .map(|(_, auth, fingerprint)| (auth, fingerprint))
 }
 
 fn web_gtk(key: &str) -> i64 {
@@ -661,17 +863,41 @@ fn map_track_list(data: &Value, field: &str) -> Result<Vec<QqSong>, QqError> {
     Ok(songs)
 }
 
-fn map_profile(data: &Value, expected_uid: &str) -> Result<QqProfile, QqError> {
-    let creator = data.get("creator").ok_or(QqError::Invalid)?;
-    let uid = qq_uid(&text_of(creator, &["uin"])).ok_or(QqError::Invalid)?;
-    if uid != expected_uid {
-        return Err(QqError::Invalid);
+fn own_profile_creator(root: &Value) -> Result<&Value, QqError> {
+    // 只接受明确的业务码，不能把布尔值或小数当作登录成功。
+    match text_of(root, &["code"]).as_str() {
+        "0" => (),
+        "1000" => return Err(QqError::Expired),
+        _ => return Err(QqError::Invalid),
     }
-    Ok(QqProfile {
-        user_id: uid,
-        nickname: text_of(creator, &["nick", "nickname"]),
-        avatar_url: text_opt(creator, &["headpic"]).and_then(|url| normalize_qq_media_url(&url)),
-    })
+    let creator = root
+        .get("data")
+        .and_then(|data| data.get("creator"))
+        .filter(|creator| creator.is_object())
+        .ok_or(QqError::Invalid)?;
+    if !matches!(text_of(creator, &["ishost"]).as_str(), "1" | "true") {
+        return Err(QqError::IdentityMismatch);
+    }
+    Ok(creator)
+}
+
+fn matches_numeric_uid(creator: &Value, expected: &str) -> Result<bool, QqError> {
+    let mut matched = false;
+    for field in ["uin", "uin_web"] {
+        if let Some(uid) = qq_uid(&text_of(creator, &[field])) {
+            if uid != expected {
+                return Err(QqError::IdentityMismatch);
+            }
+            matched = true;
+        }
+    }
+    Ok(matched)
+}
+
+fn profile_identity_marker(creator: &Value) -> Option<&str> {
+    let marker = creator.get("encrypt_uin")?.as_str()?;
+    ((4..=256).contains(&marker.len()) && marker.bytes().all(|byte| byte.is_ascii_graphic()))
+        .then_some(marker)
 }
 
 fn map_playlists(
@@ -931,31 +1157,96 @@ async fn fetch_musicu(
     musicu_data(root)
 }
 
-fn self_profile_url(auth: &QqAuth) -> Result<Url, QqError> {
-    // 与官网个人页使用同一网页会话接口。userid 固定为 0（当前登录者），不查询指定用户的公开主页。
+fn profile_url(auth: &QqAuth, lookup_candidate: bool) -> Result<Url, QqError> {
+    let csrf = web_gtk(&auth.key).to_string();
     let mut url = Url::parse(QQ_SELF_PROFILE).map_err(|_| QqError::Invalid)?;
     url.query_pairs_mut()
         .append_pair("format", "json")
         .append_pair("cid", "205360838")
         .append_pair("ct", "24")
-        .append_pair("userid", "0")
+        .append_pair("userid", if lookup_candidate { &auth.uid } else { "0" })
         .append_pair("reqfrom", "1")
         .append_pair("reqtype", "0")
         .append_pair("hostUin", "0")
-        .append_pair("loginUin", &auth.uid)
         .append_pair("needNewCode", "0")
-        .append_pair("g_tk", &web_gtk(&auth.key).to_string());
+        .append_pair("g_tk", &csrf)
+        .append_pair("g_tk_new_20200303", &csrf);
     Ok(url)
 }
 
+async fn verify_profile<F: std::future::Future<Output = Result<Value, QqError>>>(
+    auth: &QqAuth,
+    mut fetch: impl FnMut(Url) -> F,
+) -> Result<QqProfile, QqError> {
+    // 第一跳只问官网当前登录者，不传候选 UID；公开资料不能作为登录证明。
+    let root = fetch(profile_url(auth, false)?).await?;
+    let own = own_profile_creator(&root)?;
+    if !matches_numeric_uid(own, &auth.uid)? {
+        // 官网可能隐藏数字 UIN（返回 0）。用同一已授权会话核对服务端标识，不比昵称或头像。
+        let marker = profile_identity_marker(own).ok_or(QqError::Invalid)?;
+        let lookup_root = fetch(profile_url(auth, true)?).await?;
+        let lookup = own_profile_creator(&lookup_root)?;
+        matches_numeric_uid(lookup, &auth.uid)?;
+        if profile_identity_marker(lookup) != Some(marker) {
+            return Err(QqError::IdentityMismatch);
+        }
+    }
+    Ok(QqProfile {
+        user_id: auth.uid.clone(),
+        nickname: text_of(own, &["nick", "nickname"]),
+        avatar_url: text_opt(own, &["headpic"]).and_then(|url| normalize_qq_media_url(&url)),
+    })
+}
+
 async fn fetch_profile(auth: &QqAuth) -> Result<QqProfile, QqError> {
-    let data = data_object(get_json(auth, self_profile_url(auth)?, QQ_LOGIN_UA).await?)?;
-    map_profile(&data, &auth.uid)
+    tokio::time::timeout(
+        PROFILE_VERIFY_TIMEOUT,
+        verify_profile(auth, |url| get_json(auth, url, QQ_LOGIN_UA)),
+    )
+    .await
+    .map_err(|_| QqError::Unavailable)?
+}
+
+async fn restore_profile<'a, F: std::future::Future<Output = Result<QqProfile, QqError>>>(
+    candidates: &'a [QqAuth],
+    preferred: &'a QqAuth,
+    cold_start: bool,
+    mut fetch: impl FnMut(&'a QqAuth) -> F,
+) -> Result<Option<(&'a QqAuth, QqProfile)>, QqError> {
+    let mut seen = HashSet::new();
+    let mut invalid_response = false;
+    // 冷启动时首个地址可能只有失效的旧会话。已有账号时，不能因校验失败回退到别的账号。
+    for auth in std::iter::once(preferred).chain(candidates) {
+        if (!cold_start && !is_same_account(auth, preferred)) || !seen.insert(auth.header.as_str())
+        {
+            continue;
+        }
+        match fetch(auth).await {
+            Ok(profile) => return Ok(Some((auth, profile))),
+            Err(QqError::Expired | QqError::IdentityMismatch) => (),
+            Err(QqError::Invalid) => invalid_response = true,
+            Err(QqError::Unavailable) => return Err(QqError::Unavailable),
+        }
+    }
+    if invalid_response {
+        Err(QqError::Invalid)
+    } else {
+        Ok(None)
+    }
+}
+
+async fn read_auth_candidates(app: &AppHandle) -> Result<Vec<QqAuth>, String> {
+    Ok(scoped_auth_candidates(
+        &read_cookie_scopes(app, false).await?,
+    ))
 }
 
 async fn read_auth(app: &AppHandle) -> Result<Option<QqAuth>, String> {
-    let cookies = read_cookies(app).await?;
-    Ok(auth_from_cookies(&cookies))
+    let state = app.state::<QqState>();
+    let candidates = read_auth_candidates(app).await?;
+    let (_, cached) = state.session_snapshot()?;
+    let index = preferred_auth_index(&candidates, cached.as_ref(), state.salt());
+    Ok(index.and_then(|index| candidates.into_iter().nth(index)))
 }
 
 fn normalize_expected(value: Option<String>) -> Result<Option<String>, String> {
@@ -986,17 +1277,15 @@ async fn require_auth(app: &AppHandle, expected: Option<&str>) -> Result<QqAuth,
 
 fn private_error(error: QqError) -> String {
     match error {
-        QqError::Expired => QQ_SESSION_CHANGED.to_string(),
+        QqError::Expired | QqError::IdentityMismatch => QQ_SESSION_CHANGED.to_string(),
         other => other.message().to_string(),
     }
 }
 
-/// 请求前后比较完整认证指纹（UID + 登录类型 + qqmusic_key），
-/// 同一 UID 重新登录但 key 换代也会命中，避免把旧会话的迟到数据返回给新会话。
+/// 请求前后比较完整认证指纹；同一 UID 换凭据也必须丢弃旧响应。
 async fn ensure_auth_unchanged(app: &AppHandle, expected_fingerprint: &str) -> Result<(), String> {
     let state = app.state::<QqState>();
-    let cookies = read_cookies(app).await?;
-    let Some(auth) = auth_from_cookies(&cookies) else {
+    let Some(auth) = read_auth(app).await? else {
         return Err(QQ_SESSION_CHANGED.to_string());
     };
     if auth.fingerprint(state.salt()) != expected_fingerprint {
@@ -1005,20 +1294,51 @@ async fn ensure_auth_unchanged(app: &AppHandle, expected_fingerprint: &str) -> R
     Ok(())
 }
 
+async fn complete_profile(
+    app: &AppHandle,
+    auth: &QqAuth,
+    profile: QqProfile,
+    before: &[ScopedAccount],
+) -> Result<Option<CachedProfile>, String> {
+    let after = read_auth_candidates(app).await?;
+    Ok(
+        verified_candidate_is_current(auth, before, &after).then(|| CachedProfile {
+            fingerprint: auth.fingerprint(app.state::<QqState>().salt()),
+            profile,
+            source_index: auth.source_index,
+            login_type: auth.login_type,
+            accounts_by_scope: snapshot_accounts(&after),
+            verified: true,
+        }),
+    )
+}
+
 async fn profile_for_session(app: &AppHandle, auth: &QqAuth) -> Result<QqProfile, String> {
     let state = app.state::<QqState>();
     let fingerprint = auth.fingerprint(state.salt());
-    if let Some(profile) = state.cached(&fingerprint) {
-        return Ok(profile);
+    let (generation, cached) = state.session_snapshot()?;
+    if let Some(cached) = cached
+        .as_ref()
+        .filter(|cached| cached.verified && cached.fingerprint == fingerprint)
+    {
+        return Ok(cached.profile.clone());
     }
-    match fetch_profile(auth).await {
-        Ok(profile) => {
-            state.cache(fingerprint, profile.clone());
-            Ok(profile)
-        }
-        Err(QqError::Expired | QqError::Invalid) => Err(QQ_SESSION_CHANGED.to_string()),
-        Err(QqError::Unavailable) => Err(QqError::Unavailable.message().to_string()),
+    let candidates = read_auth_candidates(app).await?;
+    if !preferred_auth_index(&candidates, cached.as_ref(), state.salt())
+        .is_some_and(|index| candidates[index].fingerprint(state.salt()) == fingerprint)
+    {
+        return Err(QQ_SESSION_CHANGED.to_string());
     }
+    let profile = fetch_profile(auth).await.map_err(private_error)?;
+    let Some(verified) =
+        complete_profile(app, auth, profile.clone(), &snapshot_accounts(&candidates)).await?
+    else {
+        return Err(QQ_SESSION_CHANGED.to_string());
+    };
+    if !state.replace_cached(generation, verified) {
+        return Err(QQ_SESSION_CHANGED.to_string());
+    }
+    Ok(profile)
 }
 
 fn parse_playlist_id(value: IdParam) -> Result<i64, String> {
@@ -1055,7 +1375,18 @@ pub async fn qq_login_open(
 
     let url = Url::parse(LOGIN_URL).map_err(|_| "QQ 音乐登录地址无效".to_string())?;
     let (width, height) = login_window_size(&app, (1000.0, 720.0), (720.0, 520.0));
-    let attempt = state.begin_login();
+    let Some(attempt) = state.begin_login() else {
+        return Ok(());
+    };
+    let baseline =
+        tokio::time::timeout(LOGIN_BASELINE_TIMEOUT, read_cookie_scopes(&app, false)).await;
+    let Ok(Ok(scopes)) = baseline else {
+        state.cancel_attempt(&attempt);
+        return Err("读取 QQ 音乐登录前的会话失败，请重试".to_string());
+    };
+    if !state.set_login_baseline(&attempt, login_key_baseline(&scopes)) {
+        return Ok(());
+    }
     let navigation = attempt.clone();
     let title = attempt.clone();
 
@@ -1106,21 +1437,22 @@ pub async fn qq_login_open(
     {
         Ok(login) => login,
         Err(_) => {
-            state.finish_login();
+            state.cancel_attempt(&attempt);
             return Err("无法打开 QQ 音乐登录窗口".to_string());
         }
     };
 
+    let window_closed = attempt.clone();
     login.on_window_event(move |event| {
         if matches!(event, tauri::WindowEvent::Destroyed) {
-            attempt.send_replace(LoginPhase::Closed);
+            window_closed.send_replace(LoginPhase::Closed);
         }
     });
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if network::configure_webkit(&login, network::read_settings(), Some(url)).is_err() {
         let _ = login.close();
-        state.finish_login();
+        state.cancel_attempt(&attempt);
         return Err("无法配置 QQ 音乐登录窗口网络".to_string());
     }
 
@@ -1144,7 +1476,7 @@ async fn wait_for_login<T, F: std::future::Future<Output = Result<T, String>>>(
         }
         tokio::select! {
             biased;
-            // 授权前可能正在验证残留的旧会话；收到回调后立即从最新 Cookie 重新开始。
+            // 回调后立即读最新会话；关闭窗口时取消当前验证，不重放官方回调。
             changed = phase.changed() => if changed.is_err() { return Ok(None); },
             _ = tokio::time::sleep_until(deadline.into()) => return Err(timeout.to_string()),
             result = verify() => return result.map(Some),
@@ -1160,88 +1492,79 @@ pub async fn qq_login_wait(
 ) -> Result<Option<QqProfile>, String> {
     require_main(&window)?;
     let state = app.state::<QqState>();
-    let Some(login) = state.inner().login.clone() else {
+    let Some(LoginAttempt {
+        phase,
+        previous_keys: Some(previous_keys),
+    }) = state.guard().login.clone()
+    else {
         return Ok(None);
     };
-    let verified = wait_for_login(login.subscribe(), || poll_login_profile(&app)).await?;
-    let mut inner = state.inner();
+    let verified = wait_for_login(phase.subscribe(), || {
+        poll_login_profile(&app, &previous_keys)
+    })
+    .await;
+    let mut inner = state.guard();
     if !inner
         .login
         .as_ref()
-        .is_some_and(|current| current.same_channel(&login))
-        || *login.borrow() == LoginPhase::Closed
+        .is_some_and(|current| current.phase.same_channel(&phase))
+        || *phase.borrow() == LoginPhase::Closed
     {
         return Ok(None);
     }
-    Ok(verified.map(|cached| {
+    Ok(verified?.map(|cached| {
         let profile = cached.profile.clone();
-        inner.cached = Some(cached);
+        inner.set_cached(Some(cached));
         profile
     }))
 }
 
-async fn poll_login_profile(app: &AppHandle) -> Result<CachedProfile, String> {
+async fn poll_login_profile(
+    app: &AppHandle,
+    previous_keys: &HashSet<String>,
+) -> Result<CachedProfile, String> {
     let state = app.state::<QqState>();
     let mut failures = 0_u8;
-    // 对同一个无效/过渡 Cookie 先允许有限次重试，避免服务端刚落完 Cookie 时永久锁死等待；
-    // 超过重试次数后暂缓轮询，定期复查。
-    let mut stale_cookie: Option<String> = None;
-    let mut stale_attempts = 0_u8;
-    let mut stale_cooldown = 0_u8;
+    let mut tried = HashMap::new();
+    let mut attempts = 0;
+    let mut observed = None;
     loop {
-        match read_auth(app).await {
-            Ok(Some(auth)) => {
-                let fingerprint = auth.fingerprint(state.salt());
-                if stale_cookie.as_deref() == Some(fingerprint.as_str()) {
-                    if stale_attempts >= 3 && stale_cooldown > 0 {
-                        stale_cooldown -= 1;
-                        tokio::time::sleep(LOGIN_POLL_INTERVAL).await;
-                        continue;
-                    }
-                } else {
-                    stale_cookie = Some(fingerprint.clone());
-                    stale_attempts = 0;
-                    stale_cooldown = 0;
-                }
-                match fetch_profile(&auth).await {
+        let candidates = read_auth_candidates(app).await?;
+        let next = next_login_candidate(&candidates, previous_keys, &tried, state.salt());
+        if let Some((auth, fingerprint)) = next {
+            // 回调会分次写入字段；同一快照连续两轮出现才请求，不隐藏官方网页。
+            if observed.as_ref() == Some(&fingerprint) {
+                attempts += 1;
+                *tried.entry(fingerprint.clone()).or_insert(0) += 1;
+                let before = snapshot_accounts(&candidates);
+                match fetch_profile(auth).await {
                     Ok(profile) => {
-                        // 网页回调期间可能仍在补写 tmeLoginType / qqmusic_key；
-                        // 若指纹刚发生变化则等待下一轮重新读取，不直接报错中断登录。
-                        if ensure_auth_unchanged(app, &fingerprint).await.is_err() {
-                            failures = 0;
-                            stale_cookie = None;
-                            stale_attempts = 0;
-                            stale_cooldown = 0;
-                            tokio::time::sleep(LOGIN_POLL_INTERVAL).await;
-                            continue;
-                        }
-                        return Ok(CachedProfile {
-                            fingerprint,
-                            profile,
-                        });
-                    }
-                    Err(QqError::Expired | QqError::Invalid) => {
                         failures = 0;
-                        stale_attempts = stale_attempts.saturating_add(1);
-                        if stale_attempts >= 3 {
-                            stale_cooldown = 10;
+                        if let Some(verified) =
+                            complete_profile(app, auth, profile, &before).await?
+                        {
+                            return Ok(verified);
                         }
                     }
-                    Err(QqError::Unavailable) => {
-                        failures = failures.saturating_add(1);
+                    Err(error) => {
+                        log::debug!("[qq-account] profile_verification: {error:?}");
+                        failures = if error == QqError::Unavailable {
+                            failures + 1
+                        } else {
+                            0
+                        };
                         if failures >= 3 {
                             return Err(QqError::Unavailable.message().to_string());
                         }
                     }
                 }
+                if attempts >= LOGIN_TOTAL_PROFILE_ATTEMPTS {
+                    return Err(QQ_LOGIN_CALLBACK_FAILED.to_string());
+                }
             }
-            Ok(None) => {
-                failures = 0;
-                stale_cookie = None;
-                stale_attempts = 0;
-                stale_cooldown = 0;
-            }
-            Err(_) => return Err("读取 QQ 音乐 Cookie 失败，请重试".to_string()),
+            observed = Some(fingerprint);
+        } else {
+            observed = None;
         }
         tokio::time::sleep(LOGIN_POLL_INTERVAL).await;
     }
@@ -1251,6 +1574,10 @@ async fn poll_login_profile(app: &AppHandle) -> Result<CachedProfile, String> {
 pub async fn qq_login_close(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     require_main(&window)?;
     app.state::<QqState>().finish_login();
+    close_login_window(&app).await
+}
+
+async fn close_login_window(app: &AppHandle) -> Result<(), String> {
     if let Some(login) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
         login
             .destroy()
@@ -1275,30 +1602,38 @@ pub async fn qq_session(
 ) -> Result<Option<QqProfile>, String> {
     require_main(&window)?;
     let state = app.state::<QqState>();
-    let auth = match read_auth(&app).await? {
-        Some(auth) => auth,
-        None => {
-            state.clear();
-            return Ok(None);
-        }
+    let (generation, cached) = state.session_snapshot()?;
+    let candidates = read_auth_candidates(&app).await?;
+    let Some(index) = preferred_auth_index(&candidates, cached.as_ref(), state.salt()) else {
+        state.invalidate_cached(generation);
+        return Ok(None);
     };
+    let auth = &candidates[index];
     let fingerprint = auth.fingerprint(state.salt());
-    let cached = state.cached(&fingerprint);
-    if let Some(profile) = cached.as_ref().filter(|_| !force.unwrap_or(false)) {
-        return Ok(Some(profile.clone()));
+    if let Some(cached) = cached.as_ref().filter(|cached| {
+        cached.verified && cached.fingerprint == fingerprint && !force.unwrap_or(false)
+    }) {
+        return Ok(Some(cached.profile.clone()));
     }
-    match fetch_profile(&auth).await {
-        Ok(profile) => {
-            ensure_auth_unchanged(&app, &fingerprint).await?;
-            state.cache(fingerprint, profile.clone());
-            Ok(Some(profile))
-        }
-        Err(QqError::Expired | QqError::Invalid) => {
-            state.clear();
-            Ok(None)
-        }
-        Err(QqError::Unavailable) => Err(QqError::Unavailable.message().to_string()),
+    let restored = tokio::time::timeout(
+        PROFILE_VERIFY_TIMEOUT,
+        restore_profile(&candidates, auth, cached.is_none(), fetch_profile),
+    )
+    .await
+    .map_err(|_| QqError::Unavailable.message().to_string())?
+    .map_err(|error| error.message().to_string())?;
+    let Some((auth, profile)) = restored else {
+        state.invalidate_cached(generation);
+        return Ok(None);
+    };
+    let before = snapshot_accounts(&candidates);
+    let Some(verified) = complete_profile(&app, auth, profile.clone(), &before).await? else {
+        return Err(QQ_SESSION_CHANGED.to_string());
+    };
+    if !state.replace_cached(generation, verified) {
+        return Err(QQ_SESSION_CHANGED.to_string());
     }
+    Ok(Some(profile))
 }
 
 /// 退出登录：只删除 QQ 音乐授权 Cookie，同时关闭登录窗口；不影响网易云或其他平台。
@@ -1306,15 +1641,14 @@ pub async fn qq_session(
 pub async fn qq_logout(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     require_main(&window)?;
     let state = app.state::<QqState>();
-    state.finish_login();
-    state.clear();
-    if let Some(login) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
-        let _ = login.destroy();
-    }
+    let Some(_logout) = state.begin_logout() else {
+        return Ok(());
+    };
+    close_login_window(&app).await?;
 
-    let cookies = read_cookies(&app).await?;
+    let scopes = read_cookie_scopes(&app, true).await?;
     let window = main_window(&app)?;
-    let auth_cookies = cookies.into_iter().filter(|cookie| {
+    let auth_cookies = scopes.into_iter().flatten().filter(|cookie| {
         AUTH_COOKIES.iter().any(|name| *name == cookie.name())
             || LOGOUT_EXTRA_COOKIES
                 .iter()
@@ -1510,22 +1844,329 @@ mod tests {
         assert_eq!(result, Ok(None));
     }
 
+    fn fixture_auth() -> QqAuth {
+        auth_from_cookies(&[
+            cookie("qqmusic_key", "test-key"),
+            cookie("qqmusic_uin", "12345"),
+        ])
+        .expect("auth fixture")
+    }
+
+    fn own_response(creator: Value) -> Value {
+        json!({"code": 0, "data": {"creator": creator}})
+    }
+
+    #[tokio::test]
+    async fn self_profile_uses_current_session_and_anonymous_response_is_not_accepted() {
+        let auth = fixture_auth();
+        let mut calls = 0;
+        for body in [
+            json!({"code": 1000}),
+            json!({"code": 0, "data": {"info": {"nick": "不证明本人"}}}),
+            json!({"code": 0.1, "data": {"creator": {"ishost": 1, "uin": "12345"}}}),
+        ] {
+            let expected = if body["code"] == 1000 {
+                QqError::Expired
+            } else {
+                QqError::Invalid
+            };
+            let result = verify_profile(&auth, |url| {
+                calls += 1;
+                let query: HashMap<_, _> = url.query_pairs().collect();
+                assert_eq!(url.scheme(), "https");
+                assert_eq!(url.host_str(), Some("c.y.qq.com"));
+                assert_eq!(url.path(), "/rsc/fcgi-bin/fcg_get_profile_homepage.fcg");
+                assert_eq!(query.get("userid").map(|value| value.as_ref()), Some("0"));
+                assert_eq!(query.get("hostUin").map(|value| value.as_ref()), Some("0"));
+                assert!(!query.contains_key("loginUin"));
+                assert!(!query.contains_key("uin"));
+                assert_eq!(query.get("g_tk"), query.get("g_tk_new_20200303"));
+                std::future::ready(Ok(body.clone()))
+            })
+            .await;
+            assert_eq!(result, Err(expected));
+        }
+        // 匿名、异常响应均不能发起按 UID 的第二次核对。
+        assert_eq!(calls, 3);
+    }
+
     #[test]
-    fn self_profile_uses_current_session_and_anonymous_response_is_not_accepted() {
+    fn login_candidates_use_single_scope_and_ignore_both_preexisting_keys() {
+        let scopes = vec![
+            vec![
+                cookie("qqmusic_key", "old-main"),
+                cookie("qm_keyst", "old-alias"),
+            ],
+            vec![cookie("qqmusic_uin", "12345")],
+        ];
+        let baseline = login_key_baseline(&scopes);
+        assert_eq!(baseline.len(), 2);
+        assert!(scoped_auth_candidates(&scopes).is_empty());
+
+        let candidates = scoped_auth_candidates(&[
+            vec![
+                cookie("qm_keyst", "old-alias"),
+                cookie("qqmusic_uin", "12345"),
+            ],
+            vec![
+                cookie("qqmusic_key", "new-main"),
+                cookie("qqmusic_uin", "54321"),
+            ],
+        ]);
+        let mut tried = HashMap::new();
+        let (selected, fingerprint) =
+            next_login_candidate(&candidates, &baseline, &tried, "salt").unwrap();
+        assert_eq!(selected.source_index, 1);
+        assert_eq!(selected.uid, "54321");
+        tried.insert(fingerprint, LOGIN_PROFILE_ATTEMPTS);
+        assert!(next_login_candidate(&candidates, &baseline, &tried, "salt").is_none());
+
+        let mut settled = auth_from_cookies(&[
+            cookie("qqmusic_key", "new-main"),
+            cookie("qqmusic_uin", "54321"),
+            cookie("tmeLoginType", "2"),
+        ])
+        .unwrap();
+        settled.source_index = 1;
+        assert!(next_login_candidate(&[settled], &baseline, &tried, "salt").is_some());
+    }
+
+    #[test]
+    fn validation_rechecks_scope_and_ignores_unrelated_cookie_rotation() {
+        let scopes = |root_key, secondary_key, secondary_uid| {
+            scoped_auth_candidates(&[
+                vec![
+                    cookie("qqmusic_key", root_key),
+                    cookie("qqmusic_uin", "12345"),
+                ],
+                vec![
+                    cookie("qqmusic_key", secondary_key),
+                    cookie("qqmusic_uin", secondary_uid),
+                ],
+            ])
+        };
+        let candidates = scopes("main-test", "secondary-test", "12345");
+        let before = snapshot_accounts(&candidates);
+        let candidate = &candidates[0];
+        let changed_other = scopes("main-test", "secondary-new", "12345");
+        assert!(verified_candidate_is_current(
+            candidate,
+            &before,
+            &changed_other
+        ));
+        let switched = scopes("main-test", "secondary-new", "54321");
+        assert!(!verified_candidate_is_current(
+            candidate, &before, &switched
+        ));
+        let changed_main = scopes("main-new", "main-test", "12345");
+        assert!(!verified_candidate_is_current(
+            candidate,
+            &before,
+            &changed_main
+        ));
+        let verified = CachedProfile {
+            fingerprint: candidate.fingerprint("salt"),
+            profile: QqProfile {
+                user_id: candidate.uid.clone(),
+                nickname: String::new(),
+                avatar_url: None,
+            },
+            source_index: candidate.source_index,
+            login_type: candidate.login_type,
+            accounts_by_scope: before,
+            verified: true,
+        };
+        assert_eq!(
+            preferred_auth_index(&changed_other, Some(&verified), "salt"),
+            Some(0)
+        );
+        assert_eq!(
+            preferred_auth_index(&switched, Some(&verified), "salt"),
+            Some(1)
+        );
+
+        let mut cached = verified;
+        cached.accounts_by_scope = snapshot_accounts(&switched);
+        cached.verified = false;
+        assert_eq!(
+            preferred_auth_index(&switched[1..], Some(&cached), "salt"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn profile_restore_can_skip_a_stale_scope_but_does_not_switch_a_known_account() {
+        let candidates = scoped_auth_candidates(&[
+            vec![
+                cookie("qqmusic_key", "old-test-key"),
+                cookie("qqmusic_uin", "12345"),
+            ],
+            vec![
+                cookie("qqmusic_key", "other-test-key"),
+                cookie("qqmusic_uin", "54321"),
+            ],
+        ]);
+        let mut requested = Vec::new();
+        let request = |auth: &QqAuth| {
+            requested.push(auth.uid.clone());
+            std::future::ready(if auth.uid == "12345" {
+                Err(QqError::Expired)
+            } else {
+                Ok(QqProfile {
+                    user_id: auth.uid.clone(),
+                    nickname: String::new(),
+                    avatar_url: None,
+                })
+            })
+        };
+        let (matched, _) = restore_profile(&candidates, &candidates[0], true, request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.source_index, 1);
+        assert_eq!(requested, ["12345", "54321"]);
+
+        let mut calls = 0;
+        let result = restore_profile(&candidates, &candidates[0], false, |_| {
+            calls += 1;
+            std::future::ready(Err(QqError::Expired))
+        })
+        .await
+        .unwrap();
+        assert!(result.is_none());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn old_login_and_session_reads_cannot_commit_after_logout() {
+        let state = QqState::default();
+        let previous = state.begin_login().unwrap();
+        let current = state.begin_login().unwrap();
+        assert_eq!(*previous.borrow(), LoginPhase::Closed);
+        assert!(!state.set_login_baseline(&previous, HashSet::new()));
+        state.cancel_attempt(&previous);
+        assert!(state.set_login_baseline(&current, HashSet::new()));
+        let (generation, _) = state.session_snapshot().unwrap();
+        let logout = state.begin_logout().unwrap();
+        assert_eq!(*current.borrow(), LoginPhase::Closed);
+        assert!(state.begin_login().is_none());
+        assert!(state.session_snapshot().is_err());
+        drop(logout);
+        let late = CachedProfile {
+            fingerprint: "old-fixture".to_owned(),
+            profile: QqProfile {
+                user_id: "12345".to_owned(),
+                nickname: String::new(),
+                avatar_url: None,
+            },
+            source_index: 0,
+            login_type: 2,
+            accounts_by_scope: Vec::new(),
+            verified: true,
+        };
+        assert!(!state.replace_cached(generation, late));
+        assert!(state.session_snapshot().unwrap().1.is_none());
+    }
+
+    #[tokio::test]
+    async fn current_profile_accepts_numeric_identity_only_when_it_matches() {
+        let auth = fixture_auth();
+        let result = verify_profile(&auth, |url| {
+            assert_eq!(
+                url.query_pairs()
+                    .find(|(key, _)| key == "userid")
+                    .unwrap()
+                    .1,
+                "0"
+            );
+            std::future::ready(Ok(own_response(json!({
+                "ishost": true,
+                "uin": "o00012345",
+                "nick": "当前账号",
+                "headpic": "//qlogo.cn/fixture.png"
+            }))))
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.user_id, "12345");
+        assert_eq!(result.nickname, "当前账号");
+        assert_eq!(
+            result.avatar_url.as_deref(),
+            Some("https://qlogo.cn/fixture.png")
+        );
+
+        for creator in [
+            json!({"ishost": 1, "uin": "54321", "uin_web": "12345"}),
+            json!({"ishost": false, "uin": "12345"}),
+        ] {
+            let mut calls = 0;
+            let result = verify_profile(&auth, |_| {
+                calls += 1;
+                std::future::ready(Ok(own_response(creator.clone())))
+            })
+            .await;
+            assert_eq!(result, Err(QqError::IdentityMismatch));
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn hidden_uin_requires_exact_server_identity_from_the_same_session() {
         let auth = auth_from_cookies(&[
             cookie("qqmusic_key", "test-key"),
             cookie("qqmusic_uin", "12345"),
         ])
         .expect("auth");
-        let url = self_profile_url(&auth).expect("current account endpoint");
-        let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
-        assert_eq!(url.host_str(), Some("c.y.qq.com"));
-        assert_eq!(query.get("userid").map(|value| value.as_ref()), Some("0"));
-        assert_eq!(
-            query.get("loginUin").map(|value| value.as_ref()),
-            Some("12345")
+        let own = own_response(
+            json!({"ishost": "1", "uin": 0, "uin_web": "", "encrypt_uin": "fixture-id==", "nick": "本人"}),
         );
-        assert_eq!(data_object(json!({"code": 1000})), Err(QqError::Expired));
+        for (lookup, pass) in [
+            (
+                json!({"ishost": 1, "uin": 0, "encrypt_uin": "fixture-id==", "nick": "不取此昵称"}),
+                true,
+            ),
+            (
+                json!({"ishost": 1, "uin": 0, "encrypt_uin": "other-fixture=="}),
+                false,
+            ),
+            (json!({"ishost": 0, "encrypt_uin": "fixture-id=="}), false),
+            (
+                json!({"ishost": 1, "uin": 54321, "encrypt_uin": "fixture-id=="}),
+                false,
+            ),
+            (json!({"ishost": 1, "encrypt_uin": "fixture-id== "}), false),
+        ] {
+            let mut queries = Vec::new();
+            let verified = verify_profile(&auth, |url| {
+                let id = url
+                    .query_pairs()
+                    .find(|(key, _)| key == "userid")
+                    .unwrap()
+                    .1
+                    .into_owned();
+                let csrf = url
+                    .query_pairs()
+                    .find(|(key, _)| key == "g_tk")
+                    .unwrap()
+                    .1
+                    .into_owned();
+                assert_eq!(csrf, web_gtk(&auth.key).to_string());
+                let response = if id == "0" {
+                    own.clone()
+                } else {
+                    own_response(lookup.clone())
+                };
+                queries.push(id);
+                std::future::ready(Ok(response))
+            })
+            .await;
+            assert_eq!(queries, ["0", "12345"]);
+            if pass {
+                assert_eq!(verified.unwrap().nickname, "本人");
+            } else {
+                assert_eq!(verified, Err(QqError::IdentityMismatch));
+            }
+        }
     }
 
     #[test]
@@ -1723,21 +2364,6 @@ mod tests {
         );
         assert!(serialized.get("secret").is_none());
         assert!(serialized.get("raw").is_none());
-    }
-
-    #[test]
-    fn profile_must_match_cookie_uid() {
-        let data = json!({
-            "creator": {"uin": "o123456789", "nick": "Tester", "headpic": "//qlogo.cn/a.png"}
-        });
-        let profile = map_profile(&data, "123456789").expect("profile");
-        assert_eq!(profile.user_id, "123456789");
-        assert_eq!(profile.nickname, "Tester");
-        assert_eq!(
-            profile.avatar_url.as_deref(),
-            Some("https://qlogo.cn/a.png")
-        );
-        assert_eq!(map_profile(&data, "987654321"), Err(QqError::Invalid));
     }
 
     #[test]
