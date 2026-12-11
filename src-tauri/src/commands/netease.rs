@@ -25,7 +25,7 @@ const LOGIN_WINDOW_LABEL: &str = "netease-login";
 const LOGIN_URL_WEB: &str = "https://music.163.com/m/login";
 const NETEASE_ORIGIN: &str = "https://music.163.com";
 const NETEASE_UA_MOBILE: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
-const NETEASE_UA_API: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const NETEASE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const LOGIN_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const LOGIN_WAIT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -34,25 +34,66 @@ const MAX_RESPONSE_BODY: usize = 16 * 1024 * 1024;
 const ACCOUNT_IPC_FORBIDDEN: &str = "ACCOUNT_IPC_FORBIDDEN";
 const NETEASE_SESSION_CHANGED: &str = "NETEASE_SESSION_CHANGED";
 
-/// 登录窗口允许的官方站点，与 Android `NeteaseWebLogin` 对齐：
-/// 网易登录/注册页 + 网易云支持的 QQ / 微博官方授权页（HTTPS、精确主机名）。
-const LOGIN_ALLOWED_HOSTS: &[&str] = &[
-    "music.163.com",
-    "y.music.163.com",
-    "st.music.163.com",
-    "reg.163.com",
-    "passport.163.com",
-    "dl.reg.163.com",
-    "graph.qq.com",
-    "xui.ptlogin2.qq.com",
-    "ssl.ptlogin2.qq.com",
-    "open.weibo.com",
-    "api.weibo.com",
-    "passport.weibo.com",
-];
+/// 修复 Windows 桌面显示器上 `screen.orientation.type` 返回 `landscape-primary`
+/// 导致网易云 `/m/login` 误判为横屏宽屏（出现 `74.6vh` 超宽按钮与横向滚动条）的问题。
+/// 仅作用于 `https://music.163.com/m*` 同源页面，不读取 Cookie、不操作授权动作。
+const MOBILE_LOGIN_STYLE_SCRIPT: &str = r#"
+(function () {
+    if (location.origin !== 'https://music.163.com' || !location.pathname.startsWith('/m')) return;
+    try {
+        var portraitOrientation = {
+            type: 'portrait-primary',
+            angle: 0,
+            onchange: null,
+            lock: function () { return Promise.resolve(); },
+            unlock: function () {},
+            addEventListener: function () {},
+            removeEventListener: function () {},
+            dispatchEvent: function () { return false; }
+        };
+        Object.defineProperty(window.screen, 'orientation', {
+            configurable: true,
+            get: function () { return portraitOrientation; }
+        });
+    } catch (_) {}
+    try {
+        Object.defineProperty(window, 'orientation', {
+            configurable: true,
+            get: function () { return 0; }
+        });
+    } catch (_) {}
 
-/// 退出登录时只清理本平台的授权 Cookie，不影响其他站点/其他平台。
-const NETEASE_AUTH_COOKIES: &[&str] = &["MUSIC_U", "MUSIC_A", "__csrf"];
+    function injectStyle() {
+        if (document.getElementById('anhe-netease-mobile-style')) return;
+        var target = document.head || document.documentElement;
+        if (!target) return;
+        var style = document.createElement('style');
+        style.id = 'anhe-netease-mobile-style';
+        style.textContent = [
+            'html, body, #j-app, .root, .u-login-page, .u-login-page-wrapper { max-width: 100% !important; overflow-x: hidden !important; overflow-y: auto !important; box-sizing: border-box !important; }',
+            '@media (min-width: 520px) { .u-login-page-wrapper, .u-login-page { max-width: 460px !important; margin: 0 auto !important; } }',
+            '#page_h5_register_login button { max-width: 100% !important; }'
+        ].join('\n');
+        target.appendChild(style);
+    }
+
+    injectStyle();
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', injectStyle, { once: true });
+    }
+})();
+"#;
+
+/// 登录窗口内允许加载的站点：网易系 + 第三方登录（QQ / 微信 / 微博 / Apple）
+const LOGIN_ALLOWED_DOMAINS: &[&str] = &[
+    "163.com",
+    "126.com",
+    "netease.com",
+    "qq.com",
+    "weibo.com",
+    "sina.com.cn",
+    "apple.com",
+];
 
 /// 允许的 POST weapi 接口（按产品需求固定，避免命令被当作带凭据的任意站内代理）。
 const NETEASE_WEAPI_PATHS: &[&str] = &[
@@ -67,13 +108,6 @@ const NETEASE_WEAPI_PATHS: &[&str] = &[
 
 /// 允许的 GET 接口（歌词）。
 const NETEASE_GET_PATHS: &[&str] = &["/api/song/lyric"];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NeteaseLoginMode {
-    Web,
-    Qr,
-}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,8 +151,6 @@ impl Default for NeteaseState {
 
 #[derive(Default)]
 struct NeteaseStateInner {
-    /// 本次登录窗口已经回报过的 sessionId；同一个 MUSIC_U 不重复返回 true。
-    reported_session: Option<String>,
     opened_at: Option<Instant>,
 }
 
@@ -134,34 +166,17 @@ impl NeteaseState {
     }
 
     fn begin_login(&self) {
-        let mut inner = self.inner();
-        inner.reported_session = None;
-        inner.opened_at = Some(Instant::now());
+        self.inner().opened_at = Some(Instant::now());
     }
 
     fn finish_login(&self) {
-        let mut inner = self.inner();
-        inner.reported_session = None;
-        inner.opened_at = None;
+        self.inner().opened_at = None;
     }
 
     fn deadline(&self) -> Option<Instant> {
         self.inner()
             .opened_at
             .map(|opened| opened + LOGIN_WAIT_TIMEOUT)
-    }
-
-    fn take_new_session(&self, session_id: &str) -> bool {
-        let mut inner = self.inner();
-        if inner.reported_session.as_deref() == Some(session_id) {
-            return false;
-        }
-        inner.reported_session = Some(session_id.to_string());
-        true
-    }
-
-    fn reset_reported(&self) {
-        self.inner().reported_session = None;
     }
 }
 
@@ -186,20 +201,26 @@ fn is_expired_cookie(cookie: &Cookie<'static>) -> bool {
 }
 
 fn is_login_allowed(url: &Url) -> bool {
-    if url.scheme() != "https" {
+    if url.scheme() != "https" && url.scheme() != "http" {
         return false;
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return false;
-    }
-    if url.port_or_known_default() != Some(443) {
         return false;
     }
     let Some(host) = url.host_str() else {
         return false;
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    LOGIN_ALLOWED_HOSTS.contains(&host.as_str())
+    LOGIN_ALLOWED_DOMAINS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+/// 远程页面给出的链接只允许 http/https 交给系统浏览器，防止唤起任意协议处理程序
+fn open_external_safely(url: &Url) {
+    if url.scheme() == "https" || url.scheme() == "http" {
+        let _ = open::that_detached(url.as_str());
+    }
 }
 
 fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
@@ -278,19 +299,8 @@ fn login_window_size(app: &AppHandle, preferred: (f64, f64), minimum: (f64, f64)
 }
 
 #[tauri::command]
-pub async fn netease_login_open(
-    app: AppHandle,
-    window: WebviewWindow,
-    mode: Option<NeteaseLoginMode>,
-) -> Result<(), String> {
+pub async fn netease_login_open(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     require_main(&window)?;
-    let mode = mode.unwrap_or(NeteaseLoginMode::Web);
-    if mode == NeteaseLoginMode::Qr {
-        // 官方桌面登录页是否默认展示二维码暂未在真实 UI 中确认；
-        // 在确认前只开放移动网页登录，避免 UI 宣称不存在的扫码能力。
-        return Err("网易云扫码登录暂未开放，请使用网页登录".to_string());
-    }
-
     let state = app.state::<NeteaseState>();
     if let Some(window) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
         let _ = window.show();
@@ -316,13 +326,20 @@ pub async fn netease_login_open(
             .center()
             .focused(true)
             .user_agent(NETEASE_UA_MOBILE)
-            .on_navigation(|url| url.as_str() == "about:blank" || is_login_allowed(url))
-            // 第三方登录弹窗只允许官方白名单内继续在原生窗口打开；其余一律拒绝，
-            // 不交给系统浏览器，避免 Cookie/登录态落到应用之外。
+            .initialization_script(MOBILE_LOGIN_STYLE_SCRIPT)
+            .on_navigation(|url| {
+                if url.as_str() == "about:blank" || is_login_allowed(url) {
+                    return true;
+                }
+                open_external_safely(url);
+                false
+            })
+            // 第三方登录（QQ/微信）依赖 window.open 弹窗：白名单内放行，其余交给系统浏览器
             .on_new_window(|url, _features| {
                 if is_login_allowed(&url) {
                     NewWindowResponse::Allow
                 } else {
+                    open_external_safely(&url);
                     NewWindowResponse::Deny
                 }
             })
@@ -339,10 +356,8 @@ pub async fn netease_login_open(
     Ok(())
 }
 
-/// 等待登录：检测到新的 MUSIC_U 返回 true，用户关闭登录窗口返回 false。
-/// 同一次登录窗口里同一个 MUSIC_U 只会返回一次 true，避免资料校验失败后
-/// 「过期 Cookie -> 立即 true -> 再校验 -> 再立即 true」的空转循环。
-/// 整次等待上限 10 分钟；超时会关闭窗口并返回可读错误。
+/// 等待登录：检测到 MUSIC_U 返回 true，用户关闭登录窗口返回 false。
+/// 轮询放在 Rust 侧，避免登录窗口遮住主窗口时页面计时器被节流。
 #[tauri::command]
 pub async fn netease_login_wait(app: AppHandle, window: WebviewWindow) -> Result<bool, String> {
     require_main(&window)?;
@@ -364,14 +379,10 @@ pub async fn netease_login_wait(app: AppHandle, window: WebviewWindow) -> Result
             return Err("网易云登录等待超时，请重新打开登录窗口".to_string());
         }
 
-        let cookies = read_cookies(&app).await?;
-        match session_id(state.salt(), &cookies) {
-            Some(id) => {
-                if state.take_new_session(&id) {
-                    return Ok(true);
-                }
+        if let Ok(cookies) = read_cookies(&app).await {
+            if is_logged_in(state.salt(), &cookies) {
+                return Ok(true);
             }
-            None => state.reset_reported(),
         }
         tokio::time::sleep(LOGIN_POLL_INTERVAL).await;
     }
@@ -562,7 +573,7 @@ pub async fn netease_request(
     };
     request = request
         .header("Referer", format!("{NETEASE_ORIGIN}/"))
-        .header("User-Agent", NETEASE_UA_API)
+        .header("User-Agent", NETEASE_UA)
         .header("Accept", "application/json, text/plain, */*");
     if !cookie_header.is_empty() {
         request = request.header("Cookie", cookie_header);
@@ -595,7 +606,7 @@ pub async fn netease_request(
     })
 }
 
-/// 退出登录：只删除 music.163.com 的本平台授权 Cookie。
+/// 退出登录：删除 music.163.com 的全部 Cookie。
 /// 不用 clear_all_browsing_data，否则会连主窗口的 localStorage 一起清空。
 #[tauri::command]
 pub async fn netease_logout(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
@@ -607,13 +618,8 @@ pub async fn netease_logout(app: AppHandle, window: WebviewWindow) -> Result<(),
 
     let cookies = read_cookies(&app).await?;
     let window = main_window(&app)?;
-    let auth_cookies = cookies.into_iter().filter(|cookie| {
-        NETEASE_AUTH_COOKIES
-            .iter()
-            .any(|name| *name == cookie.name())
-    });
     tauri::async_runtime::spawn_blocking(move || -> tauri::Result<()> {
-        for cookie in auth_cookies {
+        for cookie in cookies {
             window.delete_cookie(cookie)?;
         }
         Ok(())
@@ -633,24 +639,22 @@ mod tests {
     }
 
     #[test]
-    fn login_allows_only_https_official_hosts() {
+    fn login_allows_only_official_domains() {
         for allowed in [
-            "https://music.163.com/m/login",
+            "https://music.163.com/#/login",
             "https://reg.163.com/",
             "https://graph.qq.com/oauth2.0/authorize",
+            "https://open.weixin.qq.com/connect/qrconnect",
             "https://passport.weibo.com/visitor/visitor",
-            "https://music.163.com:443/m/login",
+            "https://appleid.apple.com/auth/authorize",
         ] {
             assert!(is_login_allowed(&Url::parse(allowed).unwrap()), "{allowed}");
         }
         for denied in [
-            "http://music.163.com/m/login",
+            "ftp://music.163.com/",
             "https://evil.com/",
             "https://music.163.com.evil.com/",
-            "https://qq.com/",
-            "https://evil.163.com/",
             "https://user@music.163.com/",
-            "https://music.163.com:8443/",
         ] {
             assert!(!is_login_allowed(&Url::parse(denied).unwrap()), "{denied}");
         }

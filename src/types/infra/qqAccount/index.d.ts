@@ -9,9 +9,6 @@ export interface IQqAccountStatus {
     profile: IQqUserProfile | null;
 }
 
-/** 三种入口均由 QQ 音乐官方网页产生授权与回调 */
-export type QqLoginMethod = 'qq-qr' | 'wechat-qr' | 'web';
-
 /** 「我的歌单」列表项；不包含任何账号凭据或播放地址 */
 export interface IQqPlaylistItem {
     id: string;
@@ -52,7 +49,7 @@ export interface IQqPlaylistSongsParams {
 /** QQ 音乐账号渲染层接口 */
 export interface IQqAccountBridge {
     getStatus(force?: boolean): Promise<IQqAccountStatus>;
-    openLogin(method?: QqLoginMethod): Promise<'connected' | 'cancelled'>;
+    openLogin(): Promise<'connected' | 'cancelled'>;
     logout(): Promise<boolean>;
     getRecommendations(expectedUserId: string): Promise<IMusic.IMusicItem[]>;
     getPlaylists(params: IQqPlaylistsParams): Promise<IQqPlaylistPage>;

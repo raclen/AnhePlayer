@@ -343,6 +343,97 @@ test('QQ 导入区分有效空歌单和接口错误，不返回不完整歌单',
     }
 });
 
+test('QQ 热门歌单详情按页读取公开接口，保留歌单和洛雪曲目标识', async () => {
+    const worker = await bootWorker('() => null', 'tx');
+    worker.invoke('recommend', 'getRecommendSheetsByTag', [{ id: 'all' }, 1]);
+    worker.respondTo(worker.requests()[0], 200, {
+        code: 0,
+        data: { sum: 1, list: [{ dissid: qqSheetId, dissname: '热门歌单' }] },
+    });
+    await flush();
+    const [sheet] = worker.replies('recommend')[0].result.data;
+
+    const readPage = async (page, tracks, hasMore) => {
+        const id = `page-${page}`;
+        worker.invoke(id, 'getMusicSheetInfo', [sheet, page]);
+        const request = worker.requests().at(-1);
+        assert.equal(request.id, id);
+        assert.equal(request.payload.url, 'https://u.y.qq.com/cgi-bin/musicu.fcg');
+        assert.equal(request.payload.method, 'POST');
+        assert.equal(request.payload.headers.Cookie, undefined);
+        const { disstid, song_begin, song_num } = request.payload.body.req.param;
+        assert.deepEqual([disstid, song_begin, song_num], [qqSheetId, (page - 1) * 30, 30]);
+        worker.respondTo(
+            request,
+            200,
+            qqPage(tracks, 31, hasMore, {
+                dirinfo: { id: qqSheetId, title: '热门歌单详情', host_nick: '歌单作者' },
+            }),
+        );
+        await flush();
+        const [reply] = worker.replies(id);
+        assert.equal(reply.type, 'call_success');
+        return reply.result;
+    };
+
+    const first = await readPage(
+        1,
+        Array.from({ length: 30 }, (_, i) => ({ id: i + 1, mid: `mid-${i}`, name: `歌曲 ${i}` })),
+        1,
+    );
+    assert.equal(first.isEnd, false);
+    assert.equal(first.musicList.length, 30);
+    assert.equal(first.sheetItem.id, String(qqSheetId));
+    assert.equal(first.sheetItem.title, '热门歌单详情');
+    assert.equal(first.sheetItem.artist, '歌单作者');
+    assert.equal(first.sheetItem.worksNum, 31);
+
+    const last = await readPage(
+        2,
+        [
+            {
+                id: 31,
+                mid: 'song-mid',
+                name: '  ',
+                title: '最后一首',
+                album: { name: '专辑' },
+                file: { media_mid: 'media-mid' },
+                url: 'https://fixture.invalid/not-persisted',
+            },
+        ],
+        0,
+    );
+    assert.equal(last.isEnd, true);
+    const [track] = last.musicList;
+    assert.deepEqual(
+        [track.title, track.album, track.songmid, track.strMediaMid, track.songId],
+        ['最后一首', '专辑', 'song-mid', 'media-mid', 31],
+    );
+    assert.equal(track.raw.url, undefined);
+});
+
+test('QQ 歌单详情区分不可公开读取、有效空歌单和不完整响应', async () => {
+    const worker = await bootWorker('() => null', 'tx');
+    const sheet = { id: String(qqSheetId), title: '测试歌单', platform: worker.delegate.platform };
+    for (const [id, data] of [
+        ['denied', { code: 0, req: { code: -100006 }, msg: '不得透传的正文' }],
+        ['empty', qqPage([], 0, 0)],
+        ['incomplete', qqPage([], 1, 0)],
+    ]) {
+        worker.invoke(id, 'getMusicSheetInfo', [sheet, 1]);
+        worker.respondTo(worker.requests().at(-1), 200, data);
+    }
+    await flush();
+
+    const [denied] = worker.replies('denied');
+    assert.equal(denied.type, 'call_error');
+    assert.deepEqual(denied.failure, { code: 'playlist-unavailable' });
+    assert.doesNotMatch(denied.error, /不得透传/);
+    assert.deepEqual(worker.replies('empty')[0].result.musicList, []);
+    assert.deepEqual(worker.replies('incomplete')[0].failure, { code: 'invalid-response' });
+    assert.equal(worker.requests().length, 3, '上游拒绝时不能改走其他请求');
+});
+
 test('QQ 搜索保留独立的歌曲 MID 和文件 MID，不把错误页当作空结果', async () => {
     const worker = await bootWorker(
         `({ info: { musicInfo } }) => {
@@ -806,6 +897,117 @@ test('同名重装关闭旧 Worker，自动更新写盘失败只关闭候选 Wor
     assert.ok((await bridge.getAllPlugins()).some((p) => p.hash === current.hash));
 });
 
+test('酷狗热门歌单列表、详情和导入使用证书匹配的公开接口', async () => {
+    const worker = await bootWorker('() => null', 'kg');
+    const reply = (id) => worker.replies(id)[0];
+    const track = {
+        hash: 'abcdef1234567890abcdef1234567890',
+        songname: '',
+        album_name: ' ',
+        filename: '测试歌手 - 测试歌名',
+        albumname: '测试专辑',
+    };
+    const page = (info, total) => ({ status: 1, errcode: 0, data: { info, total } });
+    const latest = (id, file) => {
+        const request = worker.requests().at(-1);
+        const url = new URL(request.payload.url);
+        assert.equal(request.id, id);
+        assert.equal(url.origin + url.pathname, `https://mobiles.kugou.com/api/v3/${file}`);
+        return { request, query: url.searchParams };
+    };
+
+    worker.invoke('recommend', 'getRecommendSheetsByTag', [{ id: '' }, 1]);
+    const { request: cards } = latest('recommend', 'search/special');
+    worker.respondTo(cards, 200, page([{ specialid: 8540649, specialname: '测试歌单' }], 1));
+    await flush();
+    const [sheet] = reply('recommend').result.data;
+
+    for (const [id, number, payload] of [
+        ['first', 1, page(Array(30).fill(track), 31)],
+        ['last', 2, page([track], '31')],
+        ['error', 1, { status: 0, errcode: 1, data: { info: [], total: 0 } }],
+        ['incomplete', 1, page([], 31)],
+        ['empty', 1, page([], 0)],
+    ]) {
+        worker.invoke(id, 'getMusicSheetInfo', [sheet, number]);
+        const { request, query } = latest(id, 'special/song');
+        assert.deepEqual(
+            [query.get('specialid'), query.get('page'), query.get('pagesize')],
+            ['8540649', String(number), '30'],
+        );
+        worker.respondTo(request, 200, payload);
+    }
+    await flush();
+    assert.equal(reply('first').result.isEnd, false);
+    assert.equal(reply('last').result.isEnd, true);
+    const [last] = reply('last').result.musicList;
+    assert.deepEqual(
+        [last.id, last.title, last.artist, last.album],
+        [track.hash, '测试歌名', '测试歌手', '测试专辑'],
+    );
+    assert.deepEqual(reply('error').failure, { code: 'invalid-response' });
+    assert.deepEqual(reply('incomplete').failure, { code: 'invalid-response' });
+    assert.deepEqual(reply('empty').result.musicList, []);
+
+    worker.invoke('import', 'importMusicSheet', ['8540649']);
+    await flush();
+    const { request, query } = latest('import', 'special/song');
+    assert.equal(query.get('pagesize'), '200');
+    worker.respondTo(request, 200, page([track], 1));
+    await flush();
+    assert.equal(reply('import').result[0].title, '测试歌名');
+});
+
+test('网易云按原始曲目 ID 顺序补齐歌单页，接口失败不再被当成空歌单或结尾', async () => {
+    const worker = await bootWorker('() => null', 'wy');
+    const sheet = { id: '18428485896', title: '测试歌单', platform: worker.delegate.platform };
+    const playlist = {
+        id: Number(sheet.id),
+        trackCount: 32,
+        trackIds: Array.from({ length: 32 }, (_, i) => ({ id: i + 1 })),
+        tracks: [{ id: 1, name: '已有曲目' }],
+    };
+    const detail = async (id, page, fixture, status = 200) => {
+        worker.invoke(id, 'getMusicSheetInfo', [sheet, page]);
+        const request = worker.requests().at(-1);
+        assert.match(request.payload.url, /\/api\/v6\/playlist\/detail\?/);
+        worker.respondTo(request, 200, { code: 200, playlist });
+        await flush();
+        const songs = worker.requests().at(-1);
+        assert.equal(songs.id, id, '补查歌曲的请求必须仍属于本次歌单调用');
+        const url = new URL(songs.payload.url);
+        assert.equal(url.pathname, '/api/song/detail/');
+        const requested = JSON.parse(url.searchParams.get('ids'));
+        assert.deepEqual(
+            requested,
+            page === 1 ? Array.from({ length: 29 }, (_, i) => i + 2) : [31, 32],
+        );
+        worker.respondTo(songs, status, { code: 200, songs: fixture(requested) });
+        await flush();
+        return worker.replies(id)[0];
+    };
+
+    const songs = (ids) => ids.toReversed().map((id) => ({ id, name: `曲目 ${id}` }));
+    const first = await detail('first', 1, songs);
+    assert.equal(first.type, 'call_success');
+    assert.equal(first.result.isEnd, false);
+    assert.equal(first.result.musicList.length, 30);
+    assert.equal(first.result.musicList[0].title, '已有曲目');
+    assert.equal(first.result.musicList[1].title, '曲目 2');
+
+    const last = await detail('last', 2, songs);
+    assert.deepEqual(
+        last.result.musicList.map((song) => song.id),
+        ['31', '32'],
+    );
+    assert.equal(last.result.isEnd, true);
+    const partial = await detail('partial', 2, () => [{ id: 31, name: '缺少下一条' }]);
+    assert.deepEqual(partial.failure, { code: 'invalid-response' });
+    const unavailable = await detail('unavailable', 1, () => [], 503);
+    assert.equal(unavailable.failure?.code, 'http-status');
+    assert.equal(unavailable.failure?.status, 503);
+});
+
 test('酷我榜单与热门歌单走公开适配接口，wbd 响应可解密', async () => {
     const CryptoJS = require('crypto-js');
     const key = CryptoJS.enc.Hex.parse('7057273dc7fa29bf39442d72dd5e8ce4');
@@ -938,5 +1140,68 @@ test('酷我榜单与热门歌单走公开适配接口，wbd 响应可解密', a
     assert.deepEqual(
         sheetReply.result.data.map((item) => [item.id, item.title]),
         [['3704399206', '轻音乐歌单']],
+    );
+});
+
+test('酷我热门歌单详情跳过空的旧字段，保留歌曲信息和取流 ID', async () => {
+    const worker = await bootWorker('() => null');
+    worker.invoke('kw-sheet-detail', 'getMusicSheetInfo', [
+        { id: '3704399205', title: '车载劲爆DJ', platform: worker.delegate.platform },
+        1,
+    ]);
+    await flush();
+    const [request] = worker.requests();
+    const url = new URL(request.payload.url);
+    assert.equal(url.origin + url.pathname, 'https://nplserver.kuwo.cn/pl.svc');
+    assert.equal(url.searchParams.get('pid'), '3704399205');
+    worker.respondTo(request, 200, {
+        result: 'ok',
+        total: 2,
+        musiclist: [
+            {
+                id: '282270399',
+                FSONGNAME: '',
+                FARTIST: '闻人听書_',
+                FALBUM: '',
+                name: '一笑江湖 (DJ弹鼓版)',
+                artist: '闻人听書_',
+                album: '一笑江湖（DJ弹鼓版）',
+                duration: '166',
+            },
+            {
+                MUSICRID: 'MUSIC_12345',
+                SONGNAME: '<em>旧格式歌名</em>',
+                ARTIST: '  ',
+                artist: '旧格式歌手',
+                ALBUM: '旧格式专辑',
+                DURATION: 200,
+            },
+        ],
+    });
+    await flush();
+
+    const [reply] = worker.replies('kw-sheet-detail');
+    assert.equal(reply.type, 'call_success');
+    assert.equal(reply.result.isEnd, true);
+    assert.deepEqual(
+        reply.result.musicList.map(({ id, songmid, title, artist, album, duration }) => [
+            id,
+            songmid,
+            title,
+            artist,
+            album,
+            duration,
+        ]),
+        [
+            [
+                '282270399',
+                '282270399',
+                '一笑江湖 (DJ弹鼓版)',
+                '闻人听書_',
+                '一笑江湖（DJ弹鼓版）',
+                166,
+            ],
+            ['12345', '12345', '旧格式歌名', '旧格式歌手', '旧格式专辑', 200],
+        ],
     );
 });

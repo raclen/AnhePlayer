@@ -354,6 +354,11 @@ const NETEASE_HEADERS = {
     Referer: 'https://music.163.com/',
     'User-Agent': BROWSER_USER_AGENT,
 };
+const KUGOU_CATALOG_BASE = 'https://mobiles.kugou.com/api/v3';
+const KUGOU_HEADERS = {
+    Referer: 'https://www.kugou.com/',
+    'User-Agent': BROWSER_USER_AGENT,
+};
 const KUWO_HEADERS = {
     Referer: 'https://www.kuwo.cn/',
     'User-Agent': BROWSER_USER_AGENT,
@@ -761,6 +766,27 @@ function cleanSearchText(value: unknown): string {
         .trim();
 }
 
+function firstCleanSearchText(...values: unknown[]): string {
+    for (const value of values) {
+        if (typeof value !== 'string') continue;
+        const text = cleanSearchText(value);
+        if (text) return text;
+    }
+    return '';
+}
+
+function readPlaylistCount(value: unknown): number | undefined {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) {
+        return undefined;
+    }
+    const count = Number(value);
+    return Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+}
+
+function assertPlaylistHttpSuccess(status: number): void {
+    if (status < 200 || status >= 300) throw new LxRuntimeError({ code: 'http-status', status });
+}
+
 function extractFirstUrl(value: string): string | null {
     const match = value.match(/https?:\/\/[^\s"'<>，。；、]+/i);
     return match?.[0] ?? null;
@@ -896,7 +922,10 @@ function pickMiguArtwork(items: unknown): string | undefined {
     return typeof preferred?.img === 'string' ? preferred.img : undefined;
 }
 
-async function fetchNeteaseSongDetails(songIds: unknown[]): Promise<Map<string, any>> {
+async function fetchNeteaseSongDetails(
+    songIds: unknown[],
+    strict = false,
+): Promise<Map<string, any>> {
     const ids = songIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0);
 
     if (!ids.length) return new Map();
@@ -906,17 +935,21 @@ async function fetchNeteaseSongDetails(songIds: unknown[]): Promise<Map<string, 
             params: {
                 ids: JSON.stringify(ids),
             },
-            headers: {
-                Referer: 'https://music.163.com/',
-                'User-Agent': BROWSER_USER_AGENT,
-            },
+            headers: NETEASE_HEADERS,
             timeout: 15000,
             responseType: 'json',
         });
 
+        if (strict) {
+            assertPlaylistHttpSuccess(resp.status);
+            if (Number(resp.data?.code) !== 200 || !Array.isArray(resp.data?.songs)) {
+                throw new LxRuntimeError({ code: 'invalid-response' });
+            }
+        }
         const songs = Array.isArray(resp.data?.songs) ? resp.data.songs : [];
         return new Map(songs.map((song: any) => [String(song.id), song]));
-    } catch {
+    } catch (error) {
+        if (strict) throw error;
         return new Map();
     }
 }
@@ -974,22 +1007,28 @@ function mapTencentSongInfo(item: any, platform: string): IMusic.IMusicItem {
 
 function mapKugouSongInfo(item: any, platform: string): IMusic.IMusicItem {
     const parsed = splitKugouFilename(item.filename);
-    const title = cleanSearchText(
-        item.songname ?? item.songname_original ?? item.audio_name ?? parsed.title,
+    const title = firstCleanSearchText(
+        item.songname,
+        item.songname_original,
+        item.audio_name,
+        parsed.title,
     );
-    const artist = cleanSearchText(
-        item.singername ?? item.author_name ?? normalizeArtistNames(item.authors) ?? parsed.artist,
+    const artist = firstCleanSearchText(
+        item.singername,
+        item.author_name,
+        Array.isArray(item.authors) ? normalizeArtistNames(item.authors) : undefined,
+        parsed.artist,
     );
     const artworkSource =
         item.trans_param?.union_cover ?? item.album_sizable_cover ?? item.imgurl ?? item.img;
     const artwork = artworkSource ? String(artworkSource).replace('{size}', '300') : undefined;
 
     return {
-        id: String(item.hash ?? item.HASH ?? item.audio_id ?? item.album_audio_id),
+        id: String(item.hash ?? item.HASH ?? item.audio_id ?? item.album_audio_id ?? ''),
         platform,
         title,
-        artist: artist || parsed.artist || '未知歌手',
-        album: cleanSearchText(item.album_name ?? item.albumname ?? item.remark),
+        artist: artist || '未知歌手',
+        album: firstCleanSearchText(item.album_name, item.albumname, item.remark),
         artwork,
         duration: normalizeDurationSeconds(item.duration ?? item.timelength),
         raw: item,
@@ -1002,9 +1041,10 @@ function mapKuwoSongInfo(item: any, platform: string): IMusic.IMusicItem {
     return {
         id: rid,
         platform,
-        title: cleanSearchText(item.SONGNAME ?? item.FSONGNAME ?? item.NAME ?? item.name),
-        artist: cleanSearchText(item.ARTIST ?? item.FARTIST ?? item.artist),
-        album: cleanSearchText(item.ALBUM ?? item.FALBUM ?? item.album),
+        // 歌单详情的旧字段可能是空字符串，实际文案在小写字段中。
+        title: firstCleanSearchText(item.SONGNAME, item.FSONGNAME, item.NAME, item.name),
+        artist: firstCleanSearchText(item.ARTIST, item.FARTIST, item.artist),
+        album: firstCleanSearchText(item.ALBUM, item.FALBUM, item.album),
         artwork: buildKuwoArtwork(
             item.web_albumpic_short ?? item.albumpic ?? item.pic ?? item.albumPic ?? item.artistPic,
         ),
@@ -1263,13 +1303,145 @@ async function getTencentRecommendSheetsByTag(
         timeout: 15000,
         responseType: 'json',
     });
-    const result = resp.data?.data ?? {};
-    const list = Array.isArray(result.list) ? result.list : [];
-    const total = Number(result.sum ?? 0);
+    assertPlaylistHttpSuccess(resp.status);
+    const list = resp.data?.data?.list;
+    if (resp.data?.code !== 0 || !Array.isArray(list)) {
+        throw new LxRuntimeError({ code: 'invalid-response' });
+    }
+    const total = readPlaylistCount(resp.data.data.sum);
     return {
         data: list.map((item: any) => mapTencentSheetItem(item, platform)),
         isEnd:
-            list.length < ONLINE_PLAYLIST_PAGE_SIZE || (total > 0 && start + list.length >= total),
+            list.length < ONLINE_PLAYLIST_PAGE_SIZE ||
+            (total !== undefined && start + list.length >= total),
+    };
+}
+
+function tencentPlaylistResponseError(message = 'QQ 音乐歌单接口响应异常，请稍后重试') {
+    return new LxRuntimeError({ code: 'invalid-response' }, message);
+}
+
+async function fetchTencentPlaylistPage(
+    id: number,
+    offset: number,
+    limit: number,
+    call = activeCall,
+) {
+    const resp = await axios
+        .post(
+            'https://u.y.qq.com/cgi-bin/musicu.fcg',
+            {
+                comm: { ct: 24, cv: 0, uin: '0', format: 'json', platform: 'yqq.json' },
+                req: {
+                    module: 'music.srfDissInfo.aiDissInfo',
+                    method: 'uniform_get_Dissinfo',
+                    param: {
+                        disstid: id,
+                        tag: 1,
+                        userinfo: 1,
+                        orderlist: 1,
+                        song_begin: offset,
+                        song_num: limit,
+                        onlysonglist: 0,
+                    },
+                },
+            },
+            {
+                headers: {
+                    'Content-Type': 'application/json',
+                    Referer: 'https://y.qq.com/',
+                    'User-Agent': BROWSER_USER_AGENT,
+                },
+                timeout: 15000,
+                responseType: 'json',
+            },
+            call,
+        )
+        .catch((error: unknown) => {
+            const failure = describeLxFailure(error, 'network');
+            throw new LxRuntimeError(
+                failure,
+                failure.code === 'timeout'
+                    ? 'QQ 音乐歌单请求超时，请稍后重试'
+                    : 'QQ 音乐歌单请求失败，请检查网络或稍后重试',
+            );
+        });
+
+    if (resp.status < 200 || resp.status >= 300) {
+        throw new LxRuntimeError(
+            { code: 'http-status', status: resp.status },
+            'QQ 音乐歌单接口响应异常，请稍后重试',
+        );
+    }
+    const request = resp.data?.req;
+    const payload = request?.data;
+    if (
+        [resp.data, request, payload].some(
+            (part) => part?.code === -100006 || part?.subcode === 4000,
+        )
+    ) {
+        throw new LxRuntimeError(
+            { code: 'playlist-unavailable' },
+            'QQ 音乐歌单不可读取，请确认歌单存在且已公开',
+        );
+    }
+    if (resp.data?.code !== 0 || request?.code !== 0 || !payload) {
+        throw tencentPlaylistResponseError();
+    }
+    const { songlist: rows, total_song_num: total, hasmore, dirinfo: directory } = payload;
+    if (
+        payload.code !== 0 ||
+        (payload.subcode != null && payload.subcode !== 0) ||
+        Number(directory?.id) !== id ||
+        !Array.isArray(rows) ||
+        !Number.isSafeInteger(total) ||
+        total < 0 ||
+        (hasmore !== 0 && hasmore !== 1)
+    ) {
+        throw tencentPlaylistResponseError();
+    }
+
+    // 用上游原始条数推进导入偏移，不能使用本地去重后的数量。
+    const nextOffset = offset + rows.length;
+    const hasMore = hasmore === 1;
+    if (
+        rows.length > limit ||
+        (hasMore ? rows.length === 0 || nextOffset >= total : nextOffset !== total)
+    ) {
+        throw tencentPlaylistResponseError('QQ 音乐歌单返回的曲目不完整，请稍后重试');
+    }
+    return { rows, total, hasMore, nextOffset, directory };
+}
+
+function mapTencentPlaylistTrack(item: any, platform: string): IMusic.IMusicItem {
+    const songmid = typeof item?.mid === 'string' ? item.mid.trim() : '';
+    const title = firstCleanSearchText(item?.name, item?.title);
+    if (!songmid || !title) {
+        throw tencentPlaylistResponseError('QQ 音乐歌单返回的歌曲信息不完整，请稍后重试');
+    }
+
+    // 只保留曲目字段，歌曲 MID 与媒体 MID 不互换，也不透传临时播放地址。
+    const track = mapTencentSongInfo(
+        {
+            songmid,
+            songid: item.id,
+            songname: title,
+            singer: item.singer,
+            albumname: item.album?.name,
+            albummid: item.album?.mid,
+            albumid: item.album?.id,
+            interval: item.interval,
+            strMediaMid: item.file?.media_mid,
+            media_mid: item.file?.media_mid,
+        },
+        platform,
+    );
+    return {
+        ...track,
+        name: track.title,
+        singer: track.artist,
+        songId: item.id,
+        albumId: item.album?.id,
     };
 }
 
@@ -1277,41 +1449,38 @@ async function fetchTencentPlaylistInfo(
     sheetItem: IMusic.IMusicSheetItem,
     page: number,
     platform: string,
-): Promise<ILxSheetInfoResult | null> {
-    const resp = await axios.get(
-        'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg',
-        {
-            params: {
-                type: 1,
-                json: 1,
-                utf8: 1,
-                onlysong: 0,
-                disstid: sheetItem.raw?.dissid ?? sheetItem.id,
-                format: 'json',
-                g_tk: 5381,
-                loginUin: 0,
-                hostUin: 0,
-                inCharset: 'utf8',
-                outCharset: 'utf-8',
-                notice: 0,
-                platform: 'yqq',
-                needNewCode: 0,
-            },
-            headers: { Referer: 'https://y.qq.com/', 'User-Agent': BROWSER_USER_AGENT },
-            timeout: 15000,
-            responseType: 'json',
-        },
-    );
-    const playlist = resp.data?.cdlist?.[0];
-    if (!playlist) return null;
+): Promise<ILxSheetInfoResult> {
+    // 和导入共用公开接口：按页向上游取曲目，不重复下载整个歌单再截取。
+    const id = Number(sheetItem.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new LxRuntimeError({ code: 'invalid-request' });
+    }
     const currentPage = Math.max(Number(page) || 1, 1);
-    const start = (currentPage - 1) * ONLINE_PLAYLIST_PAGE_SIZE;
-    const songs = Array.isArray(playlist.songlist) ? playlist.songlist : [];
-    const pageSongs = songs.slice(start, start + ONLINE_PLAYLIST_PAGE_SIZE);
+    const offset = (currentPage - 1) * ONLINE_PLAYLIST_PAGE_SIZE;
+    const { rows, total, hasMore, directory } = await fetchTencentPlaylistPage(
+        id,
+        offset,
+        ONLINE_PLAYLIST_PAGE_SIZE,
+    );
+    // 当前详情调用按固定页大小换算偏移。如果上游给了不足一页却还有下一页，不能跳过未读曲目。
+    if (hasMore && rows.length !== ONLINE_PLAYLIST_PAGE_SIZE) {
+        throw tencentPlaylistResponseError('QQ 音乐歌单返回的曲目不完整，请稍后重试');
+    }
     return {
-        sheetItem: { ...sheetItem, ...mapTencentSheetItem(playlist, platform) },
-        musicList: pageSongs.map((item: any) => mapTencentSongInfo(item, platform)),
-        isEnd: start + pageSongs.length >= songs.length,
+        sheetItem: {
+            ...sheetItem,
+            title: cleanSearchText(directory.title) || sheetItem.title,
+            artwork:
+                typeof directory.picurl === 'string' && directory.picurl
+                    ? directory.picurl
+                    : sheetItem.artwork,
+            description: cleanSearchText(directory.desc) || sheetItem.description,
+            artist: cleanSearchText(directory.host_nick) || sheetItem.artist,
+            playCount: Number(directory.listennum) || sheetItem.playCount,
+            worksNum: total,
+        },
+        musicList: rows.map((item: any) => mapTencentPlaylistTrack(item, platform)),
+        isEnd: !hasMore,
     };
 }
 
@@ -1361,13 +1530,13 @@ async function getKugouTopListDetail(
 }
 
 async function getKugouRecommendSheetTags(): Promise<ILxRecommendSheetTagsResult> {
-    const resp = await axios.get('http://mobilecdn.kugou.com/api/v3/tag/list', {
+    const resp = await axios.get(`${KUGOU_CATALOG_BASE}/tag/list`, {
         params: { version: 9108, plat: 0 },
-        headers: { Referer: 'https://www.kugou.com/', 'User-Agent': BROWSER_USER_AGENT },
+        headers: KUGOU_HEADERS,
         timeout: 15000,
         responseType: 'json',
     });
-    const groups = Array.isArray(resp.data?.data?.info) ? resp.data.data.info : [];
+    const { info: groups } = readKugouPlaylistResult(resp);
     const data = groups
         .map((group: any) => ({
             title: cleanSearchText(group?.name),
@@ -1396,50 +1565,89 @@ async function getKugouRecommendSheetsByTag(
 ): Promise<ILxPaginationResponse<IMusic.IMusicSheetItem>> {
     const currentPage = Math.max(Number(page) || 1, 1);
     const keyword = cleanSearchText(tag?.title) || '热门';
-    const resp = await axios.get('http://mobilecdn.kugou.com/api/v3/search/special', {
+    const resp = await axios.get(`${KUGOU_CATALOG_BASE}/search/special`, {
         params: { keyword, page: currentPage, pagesize: ONLINE_PLAYLIST_PAGE_SIZE },
-        headers: { Referer: 'https://www.kugou.com/', 'User-Agent': BROWSER_USER_AGENT },
+        headers: KUGOU_HEADERS,
         timeout: 15000,
         responseType: 'json',
     });
-    const result = resp.data?.data ?? {};
-    const list = Array.isArray(result.info) ? result.info : [];
-    const total = Number(result.total ?? 0);
+    const { info: list, total: rawTotal } = readKugouPlaylistResult(resp);
+    const total = readPlaylistCount(rawTotal);
     return {
         data: list.map((item: any) => mapKugouSheetItem(item, platform)),
         isEnd:
             list.length < ONLINE_PLAYLIST_PAGE_SIZE ||
-            (total > 0 && currentPage * ONLINE_PLAYLIST_PAGE_SIZE >= total),
+            (total !== undefined && currentPage * ONLINE_PLAYLIST_PAGE_SIZE >= total),
     };
+}
+
+function readKugouPlaylistResult({ status, data }: { status: number; data: any }): {
+    info: any[];
+    total?: unknown;
+} {
+    assertPlaylistHttpSuccess(status);
+    if (
+        Number(data?.status) !== 1 ||
+        (data.errcode != null && Number(data.errcode) !== 0) ||
+        !Array.isArray(data?.data?.info)
+    ) {
+        throw new LxRuntimeError({ code: 'invalid-response' });
+    }
+    return data.data;
+}
+
+function mapKugouPlaylistTracks(rows: any[], platform: string): IMusic.IMusicItem[] {
+    return rows.map((row) => {
+        if (!row || typeof row !== 'object') throw new LxRuntimeError({ code: 'invalid-response' });
+        const track = mapKugouSongInfo(row, platform);
+        if (!track.id || !track.title) throw new LxRuntimeError({ code: 'invalid-response' });
+        return track;
+    });
+}
+
+async function fetchKugouPlaylistPage(
+    playlistId: string,
+    page: number,
+    pageSize: number,
+    call = activeCall,
+) {
+    // mobilecdn.kugou.com 的 HTTPS 证书不覆盖旧域名，不放宽 TLS 校验。
+    const resp = await withLxCall(call, () =>
+        axios.get(`${KUGOU_CATALOG_BASE}/special/song`, {
+            params: { specialid: playlistId, page, pagesize: pageSize, plat: 0, version: 9108 },
+            headers: KUGOU_HEADERS,
+            timeout: 15000,
+            responseType: 'json',
+        }),
+    );
+    const { info: rows, total: rawTotal } = readKugouPlaylistResult(resp);
+    const total = readPlaylistCount(rawTotal);
+    const offset = (page - 1) * pageSize;
+    if (
+        total === undefined ||
+        rows.length > Math.min(pageSize, Math.max(0, total - offset)) ||
+        (offset < total && rows.length === 0)
+    ) {
+        throw new LxRuntimeError({ code: 'invalid-response' });
+    }
+    return { rows, total, isEnd: offset + pageSize >= total };
 }
 
 async function fetchKugouPlaylistInfo(
     sheetItem: IMusic.IMusicSheetItem,
     page: number,
     platform: string,
-): Promise<ILxSheetInfoResult | null> {
+): Promise<ILxSheetInfoResult> {
     const currentPage = Math.max(Number(page) || 1, 1);
-    const resp = await axios.get('https://mobilecdn.kugou.com/api/v3/special/song', {
-        params: {
-            specialid: sheetItem.raw?.specialid ?? sheetItem.id,
-            page: currentPage,
-            pagesize: ONLINE_PLAYLIST_PAGE_SIZE,
-            plat: 0,
-            version: 9108,
-        },
-        headers: { Referer: 'https://www.kugou.com/', 'User-Agent': BROWSER_USER_AGENT },
-        timeout: 15000,
-        responseType: 'json',
-    });
-    const result = resp.data?.data ?? {};
-    const list = Array.isArray(result.info) ? result.info : [];
-    const total = Number(result.total ?? 0);
+    const { rows, total, isEnd } = await fetchKugouPlaylistPage(
+        String(sheetItem.raw?.specialid ?? sheetItem.id),
+        currentPage,
+        ONLINE_PLAYLIST_PAGE_SIZE,
+    );
     return {
-        sheetItem,
-        musicList: list.map((item: any) => mapKugouSongInfo(item, platform)),
-        isEnd:
-            list.length < ONLINE_PLAYLIST_PAGE_SIZE ||
-            (total > 0 && currentPage * ONLINE_PLAYLIST_PAGE_SIZE >= total),
+        sheetItem: { ...sheetItem, worksNum: total },
+        musicList: mapKugouPlaylistTracks(rows, platform),
+        isEnd,
     };
 }
 
@@ -1605,11 +1813,13 @@ async function getKuwoRecommendSheetsByTag(
         timeout: 15000,
         responseType: 'json',
     });
-    if (Number(resp.data?.code) !== 200) throw new Error('酷我推荐歌单接口响应异常');
-
+    assertPlaylistHttpSuccess(resp.status);
     const payload = resp.data?.data ?? {};
-    const rows = Array.isArray(payload.data) ? payload.data : [];
-    const total = Number(payload.total ?? 0);
+    const rows = payload.data;
+    if (Number(resp.data?.code) !== 200 || !Array.isArray(rows)) {
+        throw new LxRuntimeError({ code: 'invalid-response' });
+    }
+    const total = readPlaylistCount(payload.total);
     const data = rows
         .filter((item: any) => item?.id != null && item?.name)
         .map((item: any) => mapKuwoSheetItem(item, platform));
@@ -1617,7 +1827,7 @@ async function getKuwoRecommendSheetsByTag(
         data,
         isEnd:
             data.length < ONLINE_PLAYLIST_PAGE_SIZE ||
-            (total > 0 && currentPage * ONLINE_PLAYLIST_PAGE_SIZE >= total),
+            (total !== undefined && currentPage * ONLINE_PLAYLIST_PAGE_SIZE >= total),
     };
 }
 
@@ -1647,10 +1857,25 @@ async function fetchKuwoPlaylistInfo(
         timeout: 15000,
         responseType: 'json',
     });
-    if (resp.data?.result !== 'ok') return null;
-
-    const rows = Array.isArray(resp.data?.musiclist) ? resp.data.musiclist : [];
-    const total = Number(resp.data?.total ?? 0);
+    assertPlaylistHttpSuccess(resp.status);
+    const total = readPlaylistCount(resp.data?.total);
+    const rows = resp.data?.musiclist;
+    const offset = (currentPage - 1) * ONLINE_PLAYLIST_PAGE_SIZE;
+    if (
+        resp.data?.result !== 'ok' ||
+        total === undefined ||
+        !Array.isArray(rows) ||
+        rows.length > Math.min(ONLINE_PLAYLIST_PAGE_SIZE, Math.max(0, total - offset)) ||
+        (offset < total && rows.length === 0)
+    ) {
+        throw new LxRuntimeError({ code: 'invalid-response' });
+    }
+    const musicList = rows.map((row: any) => {
+        if (!row || typeof row !== 'object') throw new LxRuntimeError({ code: 'invalid-response' });
+        const track = mapKuwoSongInfo(row, platform);
+        if (!track.id || !track.title) throw new LxRuntimeError({ code: 'invalid-response' });
+        return track;
+    });
     return {
         sheetItem: {
             ...sheetItem,
@@ -1658,12 +1883,10 @@ async function fetchKuwoPlaylistInfo(
             artwork: buildKuwoArtwork(resp.data?.pic) ?? sheetItem.artwork,
             description: cleanSearchText(resp.data?.info) || sheetItem.description,
             artist: cleanSearchText(resp.data?.uname) || sheetItem.artist,
-            worksNum: total || sheetItem.worksNum,
+            worksNum: total,
         },
-        musicList: rows.map((item: any) => mapKuwoSongInfo(item, platform)),
-        isEnd:
-            rows.length < ONLINE_PLAYLIST_PAGE_SIZE ||
-            (total > 0 && currentPage * ONLINE_PLAYLIST_PAGE_SIZE >= total),
+        musicList,
+        isEnd: offset + ONLINE_PLAYLIST_PAGE_SIZE >= total,
     };
 }
 
@@ -1698,6 +1921,7 @@ async function fetchNeteasePlaylistInfo(
     const playlistId = sheetItem.raw?.id ?? sheetItem.id;
     if (!playlistId) return null;
 
+    const call = activeCall;
     const currentPage = Math.max(Number(page) || 1, 1);
     const offset = (currentPage - 1) * NETEASE_PLAYLIST_PAGE_SIZE;
     const resp = await axios.get('https://music.163.com/api/v6/playlist/detail', {
@@ -1711,31 +1935,39 @@ async function fetchNeteasePlaylistInfo(
         responseType: 'json',
     });
 
+    assertPlaylistHttpSuccess(resp.status);
     const playlist = resp.data?.playlist;
-    if (!playlist) return null;
-
-    const trackIds = Array.isArray(playlist.trackIds)
-        ? playlist.trackIds.map((item: any) => item?.id).filter(Boolean)
-        : [];
-    const fallbackTracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
-    const pageIds = trackIds.slice(offset, offset + NETEASE_PLAYLIST_PAGE_SIZE);
-    let tracks: any[] = [];
-
-    if (pageIds.length) {
-        const detailById = await fetchNeteaseSongDetails(pageIds);
-        tracks = pageIds.map((id: any) => detailById.get(String(id))).filter(Boolean);
+    if (Number(resp.data?.code) !== 200 || String(playlist?.id) !== String(playlistId)) {
+        throw new LxRuntimeError({ code: 'invalid-response' });
     }
 
-    if (!tracks.length && currentPage === 1) {
-        tracks = fallbackTracks.slice(0, NETEASE_PLAYLIST_PAGE_SIZE);
-    } else if (!trackIds.length) {
-        tracks = fallbackTracks.slice(offset, offset + NETEASE_PLAYLIST_PAGE_SIZE);
+    // 匿名详情只内嵌开头几首，完整顺序来自 trackIds，不能把预览当成全部曲目。
+    const entries = playlist.trackIds ?? playlist.tracks;
+    const total = readPlaylistCount(playlist.trackCount);
+    if (total === undefined || !Array.isArray(entries) || entries.length !== total) {
+        throw new LxRuntimeError({ code: 'invalid-response' });
     }
-
-    const total = Number(playlist.trackCount ?? trackIds.length ?? fallbackTracks.length ?? 0);
-    const musicList = tracks
-        .filter((item) => item?.id)
-        .map((item) => mapNeteaseSongInfo(item, platform) as IMusic.IMusicItem);
+    const pageIds = entries.slice(offset, offset + NETEASE_PLAYLIST_PAGE_SIZE).map((item) => {
+        const id = String(item?.id ?? '');
+        if (!/^\d+$/.test(id)) throw new LxRuntimeError({ code: 'invalid-response' });
+        return id;
+    });
+    const embedded = Array.isArray(playlist.tracks) ? playlist.tracks : [];
+    const details = new Map<string, any>(
+        embedded
+            .filter((song) => cleanSearchText(song?.name))
+            .map((song) => [String(song.id), song]),
+    );
+    const missingIds = [...new Set(pageIds.filter((id) => !details.has(id)))];
+    if (missingIds.length) {
+        const fetched = await withLxCall(call, () => fetchNeteaseSongDetails(missingIds, true));
+        for (const [id, song] of fetched) details.set(id, song);
+    }
+    const musicList = pageIds.map((id) => {
+        const song = details.get(id);
+        if (!cleanSearchText(song?.name)) throw new LxRuntimeError({ code: 'invalid-response' });
+        return mapNeteaseSongInfo(song, platform) as IMusic.IMusicItem;
+    });
 
     return {
         sheetItem: {
@@ -1743,9 +1975,7 @@ async function fetchNeteasePlaylistInfo(
             ...mapNeteaseSheetItem(playlist, platform),
         },
         musicList,
-        isEnd:
-            musicList.length < NETEASE_PLAYLIST_PAGE_SIZE ||
-            (total > 0 && offset + NETEASE_PLAYLIST_PAGE_SIZE >= total),
+        isEnd: offset + pageIds.length >= total,
     };
 }
 
@@ -1798,14 +2028,18 @@ async function getNeteaseRecommendSheetsByTag(
         responseType: 'json',
     });
 
-    const playlists = Array.isArray(resp.data?.playlists) ? resp.data.playlists : [];
-    const total = Number(resp.data?.total ?? 0);
+    assertPlaylistHttpSuccess(resp.status);
+    const playlists = resp.data?.playlists;
+    if (Number(resp.data?.code) !== 200 || !Array.isArray(playlists)) {
+        throw new LxRuntimeError({ code: 'invalid-response' });
+    }
+    const total = readPlaylistCount(resp.data?.total);
     return {
         data: playlists.map((item: any) => mapNeteaseSheetItem(item, platform)),
         isEnd:
             resp.data?.more === false ||
             playlists.length < NETEASE_PLAYLIST_PAGE_SIZE ||
-            (total > 0 && currentPage * NETEASE_PLAYLIST_PAGE_SIZE >= total),
+            (total !== undefined && currentPage * NETEASE_PLAYLIST_PAGE_SIZE >= total),
     };
 }
 
@@ -2048,119 +2282,24 @@ async function importTencentMusicSheet(
     if (!Number.isSafeInteger(id) || id <= 0) return [];
     const call = activeCall;
 
-    // 分享页只预载少量歌曲；部分可公开访问的歌单在旧接口会返回隐私检查错误。
     const songs = new Map<string, IMusic.IMusicItem>();
     for (let offset = 0; ; ) {
-        const resp = await axios
-            .post(
-                'https://u.y.qq.com/cgi-bin/musicu.fcg',
-                {
-                    comm: { ct: 24, cv: 0, uin: '0', format: 'json', platform: 'yqq.json' },
-                    req: {
-                        module: 'music.srfDissInfo.aiDissInfo',
-                        method: 'uniform_get_Dissinfo',
-                        param: {
-                            disstid: id,
-                            tag: 1,
-                            userinfo: 1,
-                            orderlist: 1,
-                            song_begin: offset,
-                            song_num: TENCENT_IMPORT_PAGE_SIZE,
-                            onlysonglist: 0,
-                        },
-                    },
-                },
-                {
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Referer: 'https://y.qq.com/',
-                        'User-Agent': BROWSER_USER_AGENT,
-                    },
-                    timeout: 15000,
-                    responseType: 'json',
-                },
-                call,
-            )
-            .catch((error: unknown) => {
-                const failure = describeLxFailure(error, 'network');
-                throw new LxRuntimeError(
-                    failure,
-                    failure.code === 'timeout'
-                        ? 'QQ 音乐歌单请求超时，请稍后重试'
-                        : 'QQ 音乐歌单请求失败，请检查网络或稍后重试',
-                );
-            });
-
-        const page = resp.data?.req?.data;
-        if (
-            resp.status < 200 ||
-            resp.status >= 300 ||
-            resp.data?.code !== 0 ||
-            resp.data.req?.code !== 0 ||
-            !page
-        ) {
-            throw new Error('QQ 音乐歌单接口响应异常，请稍后重试');
-        }
-        if (page.code === -100006 || page.subcode === 4000) {
-            throw new Error('QQ 音乐歌单不可读取，请确认歌单存在且已公开');
-        }
-        const { songlist, total_song_num: total, hasmore } = page;
-        if (
-            page.code !== 0 ||
-            (page.subcode != null && page.subcode !== 0) ||
-            Number(page.dirinfo?.id) !== id ||
-            !Array.isArray(songlist) ||
-            !Number.isSafeInteger(total) ||
-            total < 0 ||
-            (hasmore !== 0 && hasmore !== 1)
-        ) {
-            throw new Error('QQ 音乐歌单接口响应异常，请稍后重试');
-        }
-
-        // 偏移量用上游返回的原始条数，不能使用去重后的本地曲目数。
-        const nextOffset = offset + songlist.length;
+        const { rows, total, hasMore, nextOffset } = await fetchTencentPlaylistPage(
+            id,
+            offset,
+            TENCENT_IMPORT_PAGE_SIZE,
+            call,
+        );
         if (Math.max(total, nextOffset) > MAX_MUSIC_PER_SHEET) {
             throw new Error('QQ 音乐歌单超出单个歌单的曲目上限');
         }
-        if (hasmore ? songlist.length === 0 || nextOffset >= total : nextOffset !== total) {
-            throw new Error('QQ 音乐歌单返回的曲目不完整，请稍后重试');
+
+        for (const item of rows) {
+            const track = mapTencentPlaylistTrack(item, platform);
+            if (!songs.has(track.id)) songs.set(track.id, track);
         }
 
-        for (const item of songlist) {
-            const songmid = typeof item?.mid === 'string' ? item.mid.trim() : '';
-            const name = typeof item?.name === 'string' ? item.name.trim() : '';
-            const title = typeof item?.title === 'string' ? item.title.trim() : '';
-            if (!songmid || !(name || title)) {
-                throw new Error('QQ 音乐歌单返回的歌曲信息不完整，请稍后重试');
-            }
-            if (songs.has(songmid)) continue;
-
-            // 归一为 QQ 搜索使用的曲目信息，同时保留洛雪脚本区分的歌曲 ID 和媒体 MID。
-            const track = mapTencentSongInfo(
-                {
-                    songmid,
-                    songid: item.id,
-                    songname: name || title,
-                    singer: item.singer,
-                    albumname: item.album?.name,
-                    albummid: item.album?.mid,
-                    albumid: item.album?.id,
-                    interval: item.interval,
-                    strMediaMid: item.file?.media_mid,
-                    media_mid: item.file?.media_mid,
-                },
-                platform,
-            );
-            songs.set(songmid, {
-                ...track,
-                name: track.title,
-                singer: track.artist,
-                songId: item.id,
-                albumId: item.album?.id,
-            });
-        }
-
-        if (!hasmore) return [...songs.values()];
+        if (!hasMore) return [...songs.values()];
         offset = nextOffset;
     }
 }
@@ -2216,20 +2355,16 @@ async function importKugouMusicSheet(
     urlLike: string,
     platform: string,
 ): Promise<IMusic.IMusicItem[]> {
+    const call = activeCall;
     const resolved = await resolveShareUrl(urlLike);
     const parsed = parseKugouSheetLink(resolved);
     if (!parsed?.id) return [];
 
     if (parsed.collection) {
         const url = `https://www.kugou.com/yy/special/single/${parsed.id}.html`;
-        const resp = await axios.get(url, {
-            headers: {
-                Referer: 'https://www.kugou.com/',
-                'User-Agent': BROWSER_USER_AGENT,
-            },
-            timeout: 15000,
-            responseType: 'text',
-        });
+        const resp = await withLxCall(call, () =>
+            axios.get(url, { headers: KUGOU_HEADERS, timeout: 15000, responseType: 'text' }),
+        );
         return extractKugouCollectionData(String(resp.data)).map((item: any) =>
             mapKugouSongInfo(item, platform),
         );
@@ -2237,32 +2372,10 @@ async function importKugouMusicSheet(
 
     const pageSize = 200;
     const musicList: IMusic.IMusicItem[] = [];
-    let page = 1;
-    let total = Infinity;
-
-    while (musicList.length < total && page <= 20) {
-        const resp = await axios.get('https://mobilecdn.kugou.com/api/v3/special/song', {
-            params: {
-                specialid: parsed.id,
-                page,
-                pagesize: pageSize,
-                plat: 0,
-                version: 9108,
-            },
-            headers: {
-                Referer: 'https://www.kugou.com/',
-                'User-Agent': BROWSER_USER_AGENT,
-            },
-            timeout: 15000,
-            responseType: 'json',
-        });
-
-        const data = resp.data?.data ?? {};
-        const list = Array.isArray(data.info) ? data.info : [];
-        total = Number(data.total ?? list.length);
-        if (!list.length) break;
-        musicList.push(...list.map((item: any) => mapKugouSongInfo(item, platform)));
-        page += 1;
+    for (let page = 1; page <= 20; page++) {
+        const { rows, isEnd } = await fetchKugouPlaylistPage(parsed.id, page, pageSize, call);
+        musicList.push(...mapKugouPlaylistTracks(rows, platform));
+        if (isEnd) break;
     }
 
     return musicList;

@@ -39,7 +39,7 @@ export default function SheetPage() {
         };
     }, [platform, id, location.state]);
 
-    const { sheetItem, musicList, requestStatus, isEnd, loadMore, retry } =
+    const { sheetItem, musicList, requestStatus, isEnd, errorKey, loadMore, retry } =
         useSheetDetail(originalItem);
 
     // ── 本地搜索 ──
@@ -132,6 +132,7 @@ export default function SheetPage() {
             <SongTable
                 data={filteredList}
                 requestStatus={musicList.length > 0 ? RequestStatus.Done : requestStatus}
+                errorDescription={errorKey ? t(errorKey) : undefined}
                 onRetry={retry}
                 enableLoadMore={!isEnd && musicList.length > 0}
                 loadMoreStatus={requestStatus}

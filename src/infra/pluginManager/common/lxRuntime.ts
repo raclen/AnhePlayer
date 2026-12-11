@@ -32,6 +32,7 @@ const ISSUE_CODES = [
     'worker-unavailable',
     'worker-stopped',
     'plugin-not-found',
+    'playlist-unavailable',
     'script-error',
     'script-callback',
     'http-status',

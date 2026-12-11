@@ -48,34 +48,32 @@ function accountBridge(invoke) {
     return windowObject[qqConstants.CONTEXT_BRIDGE_KEY];
 }
 
-for (const method of ['qq-qr', 'wechat-qr', 'web', undefined]) {
-    test(`QQ 登录 IPC 传递 ${method ?? '默认网页登录'}，验证后只返回展示资料`, async () => {
-        const calls = [];
-        const bridge = accountBridge(async (command, args) => {
-            calls.push({ command, args });
-            if (command === qqConstants.QQ_COMMANDS.loginWait) {
-                return { userId: '12345', nickname: '当前账号', cookie: 'must-not-leak' };
-            }
-            return null;
-        });
-        const statuses = [];
-        bridge.onStatusChanged((status) => statuses.push(status));
-        assert.equal(await bridge.openLogin(method), 'connected');
-        assert.deepEqual(calls[0], {
-            command: qqConstants.QQ_COMMANDS.loginOpen,
-            args: { method: method ?? 'web' },
-        });
-        assert.equal(calls.at(-1).command, qqConstants.QQ_COMMANDS.loginClose);
-        assert.deepEqual(statuses, [
-            {
-                connected: true,
-                profile: { userId: '12345', nickname: '当前账号', avatarUrl: '' },
-            },
-        ]);
+test('QQ 官方网页登录 IPC 不传多余方式参数，验证后只返回展示资料', async () => {
+    const calls = [];
+    const bridge = accountBridge(async (command, args) => {
+        calls.push({ command, args });
+        if (command === qqConstants.QQ_COMMANDS.loginWait) {
+            return { userId: '12345', nickname: '当前账号', cookie: 'must-not-leak' };
+        }
+        return null;
     });
-}
+    const statuses = [];
+    bridge.onStatusChanged((status) => statuses.push(status));
+    assert.equal(await bridge.openLogin(), 'connected');
+    assert.deepEqual(calls[0], {
+        command: qqConstants.QQ_COMMANDS.loginOpen,
+        args: undefined,
+    });
+    assert.equal(calls.at(-1).command, qqConstants.QQ_COMMANDS.loginClose);
+    assert.deepEqual(statuses, [
+        {
+            connected: true,
+            profile: { userId: '12345', nickname: '当前账号', avatarUrl: '' },
+        },
+    ]);
+});
 
-test('QQ 并发登录入口只共用一次官方授权等待，不额外创建窗口', async () => {
+test('QQ 并发登录入口只共用一次官方授权等待，重复触发时仅唤回现有窗口', async () => {
     const calls = [];
     let finish;
     const wait = new Promise((resolve) => {
@@ -85,16 +83,15 @@ test('QQ 并发登录入口只共用一次官方授权等待，不额外创建�
         calls.push({ command, args });
         return command === qqConstants.QQ_COMMANDS.loginWait ? wait : null;
     });
-    const first = bridge.openLogin('qq-qr');
-    const second = bridge.openLogin('wechat-qr');
+    const first = bridge.openLogin();
+    const second = bridge.openLogin();
     assert.equal(first, second);
     finish({ userId: '12345', nickname: '当前账号' });
     assert.equal(await first, 'connected');
     assert.equal(
-        calls.filter(({ command }) => command === qqConstants.QQ_COMMANDS.loginOpen).length,
+        calls.filter(({ command }) => command === qqConstants.QQ_COMMANDS.loginWait).length,
         1,
     );
-    assert.deepEqual(calls[0].args, { method: 'qq-qr' });
 });
 
 test('QQ 退出后丢弃迟到的登录资料，不重新连接旧账号', async () => {
@@ -107,7 +104,7 @@ test('QQ 退出后丢弃迟到的登录资料，不重新连接旧账号', async
     );
     const statuses = [];
     bridge.onStatusChanged((status) => statuses.push(status));
-    const login = bridge.openLogin('qq-qr');
+    const login = bridge.openLogin();
     await Promise.resolve();
     await bridge.logout();
     finish({ userId: '12345', nickname: '旧账号' });

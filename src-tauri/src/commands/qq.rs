@@ -43,57 +43,47 @@ const QQ_SESSION_CHANGED: &str = "QQ_SESSION_CHANGED";
 /// 只发送/删除 QQ 音乐授权需要的 Cookie，不碰同一浏览器会话里的其他 QQ 服务。
 const AUTH_COOKIES: &[&str] = &[
     "qqmusic_key",
+    "qm_keyst",
     "qqmusic_uin",
     "uin",
     "p_uin",
     "wxuin",
+    "wxopenid",
+    "wxunionid",
     "login_type",
     "tmeLoginType",
+    "music_ignore_pskey",
 ];
 
-/// 登录窗口只允许这些官方授权站点（HTTPS、精确主机名）。
-const LOGIN_ALLOWED_HOSTS: &[&str] = &[
+/// 退出登录时额外清理的关联授权 Cookie，避免换号/重登时串号或残留旧状态。
+const LOGOUT_EXTRA_COOKIES: &[&str] = &[
+    "skey",
+    "p_skey",
+    "lskey",
+    "p_lskey",
+    "wxrefresh_token",
+    "lqm_keyst",
+    "lwxuin",
+    "psrf_qqaccess_token",
+    "psrf_qqopenid",
+    "psrf_qqrefresh_token",
+    "psrf_qqunionid",
+];
+
+/// 登录窗口允许的官方域名族（HTTPS，包含官网、QQ 互联、ptlogin2 回调、微信扫码与腾讯验证码）。
+const LOGIN_ALLOWED_DOMAINS: &[&str] = &[
     "y.qq.com",
-    "c.y.qq.com",
-    "u.y.qq.com",
-    "i.y.qq.com",
     "graph.qq.com",
-    "xui.ptlogin2.qq.com",
-    "ssl.ptlogin2.qq.com",
     "ptlogin2.qq.com",
-    "open.weixin.qq.com",
-    "login.weixin.qq.com",
+    "weixin.qq.com",
+    "captcha.qq.com",
+    "accounts.qq.com",
+    "connect.qq.com",
+    "aq.qq.com",
+    "ti.qq.com",
+    "wx.qq.com",
+    "qzone.qq.com",
 ];
-
-/// 只选择官方页面可见的登录方式；不构造授权参数或读取二维码。
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum QqLoginMethod {
-    QqQr,
-    WechatQr,
-    #[default]
-    Web,
-}
-
-impl QqLoginMethod {
-    fn title(self) -> &'static str {
-        match self {
-            Self::QqQr => "QQ 音乐 · QQ 扫码（可在官方页面手动切换）",
-            Self::WechatQr => "QQ 音乐 · 微信扫码（可在官方页面手动切换）",
-            Self::Web => "QQ 音乐 · 官方网页登录",
-        }
-    }
-
-    fn entry_script(self) -> String {
-        let method = match self {
-            Self::QqQr => "qq-qr",
-            Self::WechatQr => "wechat-qr",
-            // 网页登录不操作官方 UI，保留完全手动的授权路径。
-            Self::Web => return String::new(),
-        };
-        include_str!("qq_login.js").replace("__ANHE_QQ_LOGIN_METHOD__", method)
-    }
-}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -305,30 +295,54 @@ fn is_expired_cookie(cookie: &Cookie<'static>) -> bool {
     false
 }
 
-/// 读取 y.qq.com 与 qq.com 的 Cookie。登录窗口与主窗口共享同一 WebView 数据目录，
-/// 但这里只按这两个官方来源读取，不访问外部浏览器。
+/// 读取 QQ 音乐相关域的 Cookie。登录窗口与主窗口共享同一 WebView 数据目录，
+/// 但这里只按官方来源读取，不访问外部浏览器。
+/// 按域名具体度排序，确保 `y.qq.com` 新写入的 Cookie 优先于 `.qq.com` 历史 Cookie。
 async fn read_cookies(app: &AppHandle) -> Result<Vec<Cookie<'static>>, String> {
     let window = main_window(app)?;
-    let y_url =
-        Url::parse("https://y.qq.com/").map_err(|_| "internal origin invalid".to_string())?;
-    let q_url = Url::parse("https://qq.com/").map_err(|_| "internal origin invalid".to_string())?;
+    let origins = [
+        "https://y.qq.com/",
+        "https://u.y.qq.com/",
+        "https://c.y.qq.com/",
+        "https://qq.com/",
+    ];
+    let urls: Vec<Url> = origins
+        .iter()
+        .map(|origin| Url::parse(origin).map_err(|_| "internal origin invalid".to_string()))
+        .collect::<Result<_, _>>()?;
     let cookies = tauri::async_runtime::spawn_blocking(move || {
-        let mut all = window
-            .cookies_for_url(y_url)
-            .map_err(|_| "读取 QQ 音乐 Cookie 失败".to_string())?;
-        all.extend(
-            window
-                .cookies_for_url(q_url)
-                .map_err(|_| "读取 QQ 音乐 Cookie 失败".to_string())?,
-        );
+        let mut all = Vec::new();
+        for url in urls {
+            all.extend(
+                window
+                    .cookies_for_url(url)
+                    .map_err(|_| "读取 QQ 音乐 Cookie 失败".to_string())?,
+            );
+        }
         Ok::<_, String>(all)
     })
     .await
     .map_err(|_| "读取 QQ 音乐 Cookie 失败".to_string())??;
-    Ok(cookies
+    let mut live: Vec<Cookie<'static>> = cookies
         .into_iter()
         .filter(|cookie| !is_expired_cookie(cookie))
-        .collect())
+        .collect();
+    live.sort_by_key(|cookie| cookie_domain_priority(cookie.domain()));
+    Ok(live)
+}
+
+fn cookie_domain_priority(domain: Option<&str>) -> u8 {
+    let domain = domain
+        .unwrap_or_default()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if domain == "y.qq.com" || domain.ends_with(".y.qq.com") {
+        0
+    } else if domain == "qq.com" {
+        1
+    } else {
+        2
+    }
 }
 
 /// QQ 数字 UID：兼容网页 Cookie 里常见的 `o123...` 前缀和多余前导零。
@@ -371,7 +385,9 @@ fn auth_from_cookies(cookies: &[Cookie<'static>]) -> Option<QqAuth> {
         }
     }
 
-    let key = values.get("qqmusic_key")?;
+    let key = values
+        .get("qqmusic_key")
+        .or_else(|| values.get("qm_keyst"))?;
     if key.len() > 8192 {
         return None;
     }
@@ -380,6 +396,8 @@ fn auth_from_cookies(cookies: &[Cookie<'static>]) -> Option<QqAuth> {
         .or_else(|| values.get("login_type"))
     {
         Some(value) if value.as_str() == "2" => 2,
+        Some(value) if value.as_str() == "1" => 1,
+        _ if values.contains_key("wxuin") || values.contains_key("wxopenid") => 2,
         _ => 1,
     };
     let candidates: &[&str] = if login_type == 2 {
@@ -389,8 +407,7 @@ fn auth_from_cookies(cookies: &[Cookie<'static>]) -> Option<QqAuth> {
     };
     let uid = candidates
         .iter()
-        .find_map(|name| values.get(*name))
-        .and_then(|raw| qq_uid(raw))?;
+        .find_map(|name| values.get(*name).and_then(|raw| qq_uid(raw)))?;
     let header = AUTH_COOKIES
         .iter()
         .filter_map(|name| values.get(*name).map(|value| format!("{name}={value}")))
@@ -454,7 +471,9 @@ fn is_login_allowed(url: &Url) -> bool {
         return false;
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    LOGIN_ALLOWED_HOSTS.contains(&host.as_str())
+    LOGIN_ALLOWED_DOMAINS
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
 }
 
 fn login_window_size(app: &AppHandle, preferred: (f64, f64), minimum: (f64, f64)) -> (f64, f64) {
@@ -968,13 +987,8 @@ fn parse_playlist_id(value: IdParam) -> Result<i64, String> {
 }
 
 #[tauri::command]
-pub async fn qq_login_open(
-    app: AppHandle,
-    window: WebviewWindow,
-    method: Option<QqLoginMethod>,
-) -> Result<(), String> {
+pub async fn qq_login_open(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     require_main(&window)?;
-    let method = method.unwrap_or_default();
     let state = app.state::<QqState>();
     if let Some(login) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
         let _ = login.show();
@@ -996,15 +1010,13 @@ pub async fn qq_login_open(
         LOGIN_WINDOW_LABEL,
         WebviewUrl::External(initial_url),
     )
-    .title(method.title())
+    .title("QQ 音乐账号登录")
     .inner_size(width, height)
     .min_inner_size(720.0, 520.0)
     .resizable(true)
     .center()
     .focused(true)
     .user_agent(QQ_LOGIN_UA)
-    // 在各帧自己的来源里选择可见控件，不跨站读取 iframe 内容。
-    .initialization_script_for_all_frames(method.entry_script())
     .on_navigation(|url| url.as_str() == "about:blank" || is_login_allowed(url))
     .on_new_window(|url, _features| {
         if is_login_allowed(&url) {
@@ -1074,16 +1086,20 @@ pub async fn qq_login_wait(
                             state.finish_login();
                             return Ok(None);
                         }
-                        ensure_auth_unchanged(&app, &fingerprint).await?;
+                        // 网页回调期间可能仍在补写 tmeLoginType / qqmusic_key；
+                        // 若指纹刚发生变化则等待下一轮重新读取，不直接报错中断登录。
+                        if ensure_auth_unchanged(&app, &fingerprint).await.is_err() {
+                            failures = 0;
+                            stale_cookie = None;
+                            tokio::time::sleep(LOGIN_POLL_INTERVAL).await;
+                            continue;
+                        }
                         state.cache(fingerprint, profile.clone());
                         return Ok(Some(profile));
                     }
-                    Err(QqError::Expired) => {
+                    Err(QqError::Expired | QqError::Invalid) => {
                         failures = 0;
                         stale_cookie = Some(fingerprint);
-                    }
-                    Err(QqError::Invalid) => {
-                        return Err("QQ 音乐账号资料无效，请重新登录".to_string());
                     }
                     Err(QqError::Unavailable) => {
                         failures = failures.saturating_add(1);
@@ -1162,9 +1178,12 @@ pub async fn qq_logout(app: AppHandle, window: WebviewWindow) -> Result<(), Stri
 
     let cookies = read_cookies(&app).await?;
     let window = main_window(&app)?;
-    let auth_cookies = cookies
-        .into_iter()
-        .filter(|cookie| AUTH_COOKIES.iter().any(|name| *name == cookie.name()));
+    let auth_cookies = cookies.into_iter().filter(|cookie| {
+        AUTH_COOKIES.iter().any(|name| *name == cookie.name())
+            || LOGOUT_EXTRA_COOKIES
+                .iter()
+                .any(|name| *name == cookie.name())
+    });
     tauri::async_runtime::spawn_blocking(move || -> tauri::Result<()> {
         for cookie in auth_cookies {
             window.delete_cookie(cookie)?;
@@ -1299,26 +1318,37 @@ pub async fn qq_playlist_songs(
 mod tests {
     use super::*;
 
-    #[test]
-    fn login_method_accepts_only_official_entry_modes() {
-        assert!(matches!(
-            serde_json::from_str::<QqLoginMethod>("\"qq-qr\"").unwrap(),
-            QqLoginMethod::QqQr
-        ));
-        assert!(matches!(
-            serde_json::from_str::<QqLoginMethod>("\"wechat-qr\"").unwrap(),
-            QqLoginMethod::WechatQr
-        ));
-        assert!(matches!(
-            serde_json::from_str::<QqLoginMethod>("\"web\"").unwrap(),
-            QqLoginMethod::Web
-        ));
-        assert!(serde_json::from_str::<QqLoginMethod>("\"invalid\"").is_err());
-        assert!(QqLoginMethod::default().entry_script().is_empty());
-    }
-
     fn cookie(name: &'static str, value: &'static str) -> Cookie<'static> {
         Cookie::new(name, value)
+    }
+
+    #[test]
+    fn auth_falls_back_when_qqmusic_uin_is_zero_and_accepts_qm_keyst() {
+        let cookies = vec![
+            cookie("qm_keyst", "qm-key"),
+            cookie("qqmusic_uin", "0"),
+            cookie("uin", "o0123456789"),
+            cookie("login_type", "1"),
+        ];
+        let auth = auth_from_cookies(&cookies).expect("auth");
+        assert_eq!(auth.uid, "123456789");
+        assert_eq!(auth.key, "qm-key");
+        assert_eq!(auth.login_type, 1);
+    }
+
+    #[test]
+    fn y_qq_domain_cookie_takes_precedence_over_qq_com() {
+        let mut stale = cookie("qqmusic_key", "old-key");
+        stale.set_domain(".qq.com");
+        let mut fresh = cookie("qqmusic_key", "new-key");
+        fresh.set_domain(".y.qq.com");
+        let mut uin = cookie("qqmusic_uin", "123456789");
+        uin.set_domain(".y.qq.com");
+
+        let mut cookies = vec![stale, fresh, uin];
+        cookies.sort_by_key(|c| cookie_domain_priority(c.domain()));
+        let auth = auth_from_cookies(&cookies).expect("auth");
+        assert_eq!(auth.key, "new-key");
     }
 
     #[test]
@@ -1366,11 +1396,15 @@ mod tests {
     }
 
     #[test]
-    fn login_allows_only_exact_https_official_hosts() {
+    fn login_allows_only_https_official_domains() {
         for allowed in [
             "https://y.qq.com/n/ryqq_v2/profile/",
+            "https://szu.y.qq.com/cgi-bin/musicu.fcg",
             "https://graph.qq.com/oauth2.0/authorize",
+            "https://ssl.ptlogin2.graph.qq.com/check_sig",
             "https://xui.ptlogin2.qq.com/cgi-bin/xlogin",
+            "https://lp.open.weixin.qq.com/connect/l/qrconnect",
+            "https://t.captcha.qq.com/cap_union_new_show",
         ] {
             assert!(is_login_allowed(&Url::parse(allowed).unwrap()), "{allowed}");
         }

@@ -21,6 +21,9 @@ interface INeteaseRustSession {
     sessionId?: string;
 }
 
+/** 登录 Cookie 已存在但资料校验失败时，隔一会再等用户重新登录 */
+const LOGIN_RECHECK_DELAY_MS = 1500;
+
 function withTimeout<T>(task: Promise<T>, ms: number): Promise<T> {
     return new Promise<T>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('网易云请求超时')), ms);
@@ -105,8 +108,9 @@ export function registerNeteaseAccountBridge(): void {
     const runLogin = async (): Promise<'connected' | 'cancelled'> => {
         const version = ++accountVersion;
         core.clearCache();
+        await tauriInvoke('netease_login_open');
         try {
-            await tauriInvoke('netease_login_open', { mode: 'web' });
+            // 轮询放在 Rust 侧：登录窗口遮住主窗口时，页面计时器可能被节流
             while (
                 version === accountVersion &&
                 (await tauriInvoke<boolean>('netease_login_wait'))
@@ -114,12 +118,11 @@ export function registerNeteaseAccountBridge(): void {
                 if (version !== accountVersion) return 'cancelled';
                 const status = await getStatus(true);
                 if (version !== accountVersion) return 'cancelled';
-                if (status.unavailable) throw new Error('暂时无法验证网易云账号');
                 if (status.connected) {
                     emit(status);
                     return 'connected';
                 }
-                // 无效的 Cookie 不是登录成功，原生层只回报下一个不同的会话。
+                await new Promise((resolve) => setTimeout(resolve, LOGIN_RECHECK_DELAY_MS));
             }
             return 'cancelled';
         } finally {
@@ -148,7 +151,11 @@ export function registerNeteaseAccountBridge(): void {
         getStatus,
 
         openLogin: () => {
-            if (loginTask) return loginTask;
+            if (loginTask) {
+                // 已在登录中：把登录窗口提到前台，复用同一个任务
+                void tauriInvoke('netease_login_open').catch(() => {});
+                return loginTask;
+            }
             if (signingOut) return Promise.resolve('cancelled');
             loginTask = runLogin().finally(() => {
                 loginTask = null;
