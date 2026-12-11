@@ -342,6 +342,17 @@ class TauriPluginManagerService {
                 const mod = (window as any)[META_KEY];
                 await mod?.setMeta?.(platform, musicId, { matchedArtwork: artwork });
             },
+            cacheMatchedArtwork: async (cacheKey, url) => {
+                try {
+                    const saved = await tauriInvoke<string>('local_cache_artwork_url', {
+                        cacheKey,
+                        url,
+                    });
+                    return typeof saved === 'string' && saved ? saved : null;
+                } catch {
+                    return null;
+                }
+            },
         });
         this.registerBuiltinPlugin(localPluginDefine, LOCAL_PLUGIN_HASH);
 

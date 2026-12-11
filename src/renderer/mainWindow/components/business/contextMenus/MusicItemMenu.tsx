@@ -25,6 +25,7 @@ import {
     Trash2,
     Download,
     FolderOpen,
+    Image,
 } from 'lucide-react';
 
 export interface MusicItemMenuContext {
@@ -195,6 +196,24 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
             typeof singleItem.localPath === 'string' && singleItem.localPath.length > 0;
 
         if (downloaded?.path || isLocalMusic || hasLocalPath) {
+            entries.push({
+                id: 'cover-manage',
+                icon: <Image />,
+                label: i18n.t('cover.manage'),
+                onClick: () => {
+                    const resolvedLocalPath =
+                        downloaded?.path ||
+                        (hasLocalPath ? singleItem.localPath : undefined) ||
+                        (typeof singleItem.url === 'string' && singleItem.url.startsWith('file:')
+                            ? fsUtil.fileUrlToPath(singleItem.url)
+                            : undefined);
+                    showModal('CoverManageModal', {
+                        musicItem: singleItem,
+                        localPath: resolvedLocalPath,
+                    });
+                },
+            });
+
             entries.push({
                 id: 'reveal-in-explorer',
                 icon: <FolderOpen />,

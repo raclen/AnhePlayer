@@ -29,6 +29,8 @@ export interface ILocalPluginDeps {
     isAutoMatchCoverEnabled: () => Promise<boolean> | boolean;
     getMatchedArtwork: (platform: string, musicId: string) => Promise<string | null>;
     saveMatchedArtwork: (platform: string, musicId: string, artwork: string) => Promise<void>;
+    cacheMatchedArtwork?: (cacheKey: string, url: string) => Promise<string | null>;
+    isReadableFile?: (path: string) => Promise<boolean>;
 }
 
 let localPluginDeps: ILocalPluginDeps | null = null;
@@ -224,6 +226,35 @@ const localPluginDefine: IPlugin.IPluginInstance = {
         if (!deps || !musicItem?.id) return null;
         const platform = musicItem.platform || LOCAL_PLUGIN_NAME;
         const musicId = String(musicItem.id);
+        const cacheKey = localPath || `${platform}:${musicId}`;
+        const checkFile = deps.isReadableFile ?? isReadableFile;
+
+        const persistRemoteCover = async (remoteUrl: string): Promise<string> => {
+            if (
+                deps.cacheMatchedArtwork &&
+                (remoteUrl.startsWith('http://') || remoteUrl.startsWith('https://'))
+            ) {
+                try {
+                    const localCoverPath = await deps.cacheMatchedArtwork(cacheKey, remoteUrl);
+                    if (localCoverPath) {
+                        try {
+                            await deps.saveMatchedArtwork(platform, musicId, localCoverPath);
+                        } catch {
+                            /* 持久化失败不影响本次返回 */
+                        }
+                        return toAssetUrl(localCoverPath);
+                    }
+                } catch {
+                    /* 离线或下载失败时回退原 URL */
+                }
+            }
+            try {
+                await deps.saveMatchedArtwork(platform, musicId, remoteUrl);
+            } catch {
+                /* 持久化失败不影响本次返回 */
+            }
+            return remoteUrl;
+        };
 
         let cached: string | null = null;
         try {
@@ -231,7 +262,17 @@ const localPluginDefine: IPlugin.IPluginInstance = {
         } catch {
             cached = null;
         }
-        if (cached) return { artwork: cached };
+        if (cached) {
+            if (isAbsolutePath(cached)) {
+                if (await checkFile(cached)) {
+                    return { artwork: toAssetUrl(cached) };
+                }
+            } else if (cached.startsWith('http://') || cached.startsWith('https://')) {
+                return { artwork: await persistRemoteCover(cached) };
+            } else {
+                return { artwork: cached };
+            }
+        }
 
         const enabled = await deps.isAutoMatchCoverEnabled();
         if (!enabled) return null;
@@ -270,12 +311,7 @@ const localPluginDefine: IPlugin.IPluginInstance = {
 
         if (matched?.result) {
             missedCoverCache.delete(negKey);
-            try {
-                await deps.saveMatchedArtwork(platform, musicId, matched.result);
-            } catch {
-                /* 持久化缓存失败不影响本次返回 */
-            }
-            return { artwork: matched.result };
+            return { artwork: await persistRemoteCover(matched.result) };
         }
 
         missedCoverCache.set(negKey, Date.now());

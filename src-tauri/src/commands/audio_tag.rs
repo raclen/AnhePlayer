@@ -7,6 +7,9 @@
 //      flac/ogg/opus → VorbisComments（UNSYNCEDLYRICS / METADATA_BLOCK_PICTURE）
 // - 无主标签时按文件格式新建标签容器；任一环节失败只返回 Err，由前端告警，不影响已完成的下载。
 
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use lofty::config::WriteOptions;
@@ -17,6 +20,8 @@ use lofty::tag::{ItemKey, Tag};
 
 use super::network;
 
+static TAG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 #[tauri::command]
 pub async fn write_audio_meta(
     file_path: String,
@@ -25,10 +30,13 @@ pub async fn write_audio_meta(
 ) -> Result<(), String> {
     let lyrics = lyrics.filter(|t| !t.trim().is_empty());
 
-    // 封面在异步阶段下载；失败仅意味着这次只写歌词
-    let cover = match cover_url.filter(|u| u.starts_with("http")) {
-        Some(url) => download_cover(&url).await.ok(),
-        None => None,
+    // 封面支持在线 URL 或本机已有图片文件路径；失败仅意味着这次只写歌词
+    let cover = match cover_url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()) {
+        Some(src) if src.starts_with("http://") || src.starts_with("https://") => {
+            download_cover(&src).await.ok()
+        }
+        Some(src) if Path::new(&src).is_file() => read_local_cover(&src).ok(),
+        _ => None,
     };
 
     if cover.is_none() && lyrics.is_none() {
@@ -41,7 +49,16 @@ pub async fn write_audio_meta(
         .map_err(|e| e.to_string())?
 }
 
-async fn download_cover(url: &str) -> Result<(Vec<u8>, MimeType), String> {
+fn read_local_cover(path: &str) -> Result<(Vec<u8>, MimeType), String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    if bytes.is_empty() {
+        return Err("封面文件为空".to_string());
+    }
+    let mime = guess_mime("", path, &bytes);
+    Ok((bytes, mime))
+}
+
+pub(crate) async fn download_cover(url: &str) -> Result<(Vec<u8>, MimeType), String> {
     let settings = network::read_settings();
     let client = network::apply(
         reqwest::Client::builder()
@@ -87,6 +104,9 @@ fn guess_mime(content_type: &str, url: &str, bytes: &[u8]) -> MimeType {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return MimeType::Png;
     }
+    if bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return MimeType::from_str("image/webp");
+    }
     let path_part = url.split('?').next().unwrap_or("").to_lowercase();
     if path_part.ends_with(".png") {
         return MimeType::Png;
@@ -99,39 +119,74 @@ fn write_tags(
     cover: Option<(Vec<u8>, MimeType)>,
     lyrics: Option<String>,
 ) -> Result<(), String> {
-    let mut tagged = Probe::open(file_path)
-        .map_err(|e| e.to_string())?
-        .read()
-        .map_err(|e| e.to_string())?;
+    let src = Path::new(file_path);
+    let parent = src
+        .parent()
+        .ok_or_else(|| "无法定位音频所在目录".to_string())?;
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
+        .unwrap_or("tmp");
+    let seq = TAG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".anhe_tag_{}_{}.{}", std::process::id(), seq, ext));
 
-    // 无主标签时按文件格式新建（mp3 → ID3v2，m4a → MP4 ilst，flac/ogg → VorbisComments）
-    if tagged.primary_tag().is_none() {
-        let tag_type = tagged.primary_tag_type();
-        tagged.insert_tag(Tag::new(tag_type));
+    fs::copy(src, &tmp_path).map_err(|e| e.to_string())?;
+
+    let write_res = (|| -> Result<(), String> {
+        let mut tagged = Probe::open(&tmp_path)
+            .map_err(|e| e.to_string())?
+            .read()
+            .map_err(|e| e.to_string())?;
+
+        // 无主标签时按文件格式新建（mp3 → ID3v2，m4a → MP4 ilst，flac/ogg → VorbisComments）
+        if tagged.primary_tag().is_none() {
+            let tag_type = tagged.primary_tag_type();
+            tagged.insert_tag(Tag::new(tag_type));
+        }
+
+        let tag = tagged
+            .primary_tag_mut()
+            .ok_or_else(|| "无法创建标签容器".to_string())?;
+
+        if let Some(text) = lyrics {
+            // UnsyncLyrics：ID3v2 → USLT 帧，MP4 → ©lyr，Vorbis → UNSYNCEDLYRICS
+            tag.insert_text(ItemKey::UnsyncLyrics, text);
+        }
+
+        if let Some((data, mime)) = cover {
+            // 先清掉同类旧封面再写入，避免重复图
+            tag.remove_picture_type(PictureType::CoverFront);
+            tag.push_picture(
+                Picture::unchecked(data)
+                    .pic_type(PictureType::CoverFront)
+                    .mime_type(mime)
+                    .description("Cover")
+                    .build(),
+            );
+        }
+
+        tagged
+            .save_to_path(&tmp_path, WriteOptions::default())
+            .map_err(|e| e.to_string())?;
+
+        let meta = fs::metadata(&tmp_path).map_err(|e| e.to_string())?;
+        if meta.len() == 0 {
+            return Err("写入后的音频副本为空".to_string());
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
 
-    let tag = tagged
-        .primary_tag_mut()
-        .ok_or_else(|| "无法创建标签容器".to_string())?;
-
-    if let Some(text) = lyrics {
-        // UnsyncLyrics：ID3v2 → USLT 帧，MP4 → ©lyr，Vorbis → UNSYNCEDLYRICS
-        tag.insert_text(ItemKey::UnsyncLyrics, text);
+    if fs::rename(&tmp_path, src).is_err() {
+        let copy_res = fs::copy(&tmp_path, src).map(|_| ()).map_err(|e| e.to_string());
+        let _ = fs::remove_file(&tmp_path);
+        return copy_res;
     }
 
-    if let Some((data, mime)) = cover {
-        // 先清掉同类旧封面再写入，避免重复图
-        tag.remove_picture_type(PictureType::CoverFront);
-        tag.push_picture(
-            Picture::unchecked(data)
-                .pic_type(PictureType::CoverFront)
-                .mime_type(mime)
-                .description("Cover")
-                .build(),
-        );
-    }
-
-    tagged
-        .save_to_path(file_path, WriteOptions::default())
-        .map_err(|e| e.to_string())
+    Ok(())
 }

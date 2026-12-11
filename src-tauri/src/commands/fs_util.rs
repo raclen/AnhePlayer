@@ -9,7 +9,7 @@ static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// 原子写：先写同目录临时文件，再 rename 覆盖目标。
 /// 写入过程（断电/强杀）不会截断已有文件；rename 失败会短暂重试，
 /// 仍失败则清理临时文件并返回错误，不回退为直接覆盖写。
-fn write_atomic(path: &str, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &str, bytes: &[u8]) -> Result<(), String> {
     let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = format!("{}.{}-{}.tmp", path, std::process::id(), seq);
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
@@ -65,13 +65,41 @@ pub fn fs_create_exclusive(path: String) -> Result<bool, String> {
     }
 }
 
+fn decode_text_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let without_utf8_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if let Ok(text) = std::str::from_utf8(without_utf8_bom) {
+        return text.trim_start_matches('\u{FEFF}').to_string();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (text, _, _) = encoding_rs::UTF_16LE.decode(rest);
+        return text.into_owned();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let (text, _, _) = encoding_rs::UTF_16BE.decode(rest);
+        return text.into_owned();
+    }
+    let (gb_text, gb_err) = encoding_rs::GB18030.decode_without_bom_handling(bytes);
+    if !gb_err {
+        return gb_text.trim_start_matches('\u{FEFF}').to_string();
+    }
+    let (big5_text, big5_err) = encoding_rs::BIG5.decode_without_bom_handling(bytes);
+    if !big5_err {
+        return big5_text.trim_start_matches('\u{FEFF}').to_string();
+    }
+    String::from_utf8_lossy(without_utf8_bom)
+        .trim_start_matches('\u{FEFF}')
+        .to_string()
+}
+
 #[tauri::command]
 pub fn fs_read_file(path: String, encoding: Option<String>) -> Result<serde_json::Value, String> {
-    if encoding.is_some() {
-        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-        return Ok(serde_json::Value::String(text));
-    }
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    if encoding.is_some() {
+        return Ok(serde_json::Value::String(decode_text_bytes(&bytes)));
+    }
     let json_bytes: Vec<serde_json::Value> = bytes.into_iter().map(|b| serde_json::Value::from(b)).collect();
     Ok(serde_json::Value::Array(json_bytes))
 }

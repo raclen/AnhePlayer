@@ -152,6 +152,20 @@ function toCachedLyric(source: ILyric.ILyricSource) {
     };
 }
 
+const SYNCED_LRC_TIMESTAMP_REGEX = /\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?]/;
+
+function isSyncedLyricSource(source: ILyric.ILyricSource): boolean {
+    if (
+        source.lines?.some((line) => typeof line?.start === 'number' && Number.isFinite(line.start))
+    ) {
+        return true;
+    }
+    if (source.ttml || source.yrc || source.qrc || source.krc) {
+        return true;
+    }
+    return typeof source.rawLrc === 'string' && SYNCED_LRC_TIMESTAMP_REGEX.test(source.rawLrc);
+}
+
 function isTtmlUrl(url: string): boolean {
     return /\.ttml(?:$|[?#])/i.test(url);
 }
@@ -441,6 +455,7 @@ export async function getLyricAdapterWeb(
             searchType: 'lyric',
             callPluginMethod: deps.callPluginMethod,
             excludeOwnPlatform: true,
+            isPreferredResult: isSyncedLyricSource,
             extract: async (candidate, platform) => {
                 const lyricSource = await deps.callPluginMethod({
                     platform,

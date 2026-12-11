@@ -347,7 +347,31 @@
         "download_lyric": "下载歌词",
         "more_actions": "更多操作",
         "search_and_replace": "搜索并替换歌词",
-        "source_info": "歌词来自 {{platform}} - {{title}}{{artist}}"
+        "source_info": "歌词来自 {{platform}} - {{title}}{{artist}}",
+        "save_sidecar": "保存到同目录 (.lrc)",
+        "saved_sidecar": "已保存同名 .lrc 到歌曲目录",
+        "embed_audio": "写入音频内嵌歌词",
+        "embedded_success": "歌词已写入音频标签",
+        "embed_unsupported": "该音频格式暂不支持写入内嵌歌词，可保存为同目录 .lrc"
+    },
+    "cover": {
+        "manage": "封面管理",
+        "search_placeholder": "输入歌名或歌手搜索封面...",
+        "save_sidecar": "保存封面到同目录图片",
+        "saved_sidecar": "封面已保存到歌曲同目录",
+        "embed_audio": "写入音频内嵌封面",
+        "embedded_success": "封面已写入音频标签",
+        "embed_unsupported": "该音频格式暂不支持写入内嵌封面，可保存到同目录图片",
+        "save_failed": "保存封面失败",
+        "select_first": "当前暂无可写入的封面，请先搜索并选择一张封面",
+        "no_cover_candidate": "该候选歌曲暂无可用封面",
+        "applied_offline": "已应用并离线保存封面",
+        "apply_failed": "应用封面失败",
+        "no_plugin": "没有支持音乐搜索的插件",
+        "status_offline": "已离线保存至本地缓存目录",
+        "status_local": "本地内嵌或同目录封面（离线可用）",
+        "status_online": "在线封面链接（建议保存到本地）",
+        "status_empty": "暂无封面"
     },
     "media": {
         "unknown_title": "未命名",
@@ -510,7 +534,6 @@
         "section_name": {
             "download": "下载",
             "lyric": "歌词",
-            "plugin": "插件",
             "network": "网络",
             "backup": "备份与恢复",
             "general": "常规",
@@ -632,13 +655,6 @@
             "font_color_desc": "当前歌词强调色",
             "stroke_color_label": "歌词描边颜色",
             "stroke_color_desc": "歌词文字描边颜色"
-        },
-        "plugin": {
-            "subtitle": "插件行为与更新策略",
-            "auto_update_label": "自动更新插件",
-            "auto_update_desc": "启用后会在启动时检查插件更新",
-            "skip_version_check_label": "不检测插件版本",
-            "skip_version_check_desc": "允许安装不兼容版本的插件"
         },
         "shortcut": {
             "subtitle": "软件内快捷键",

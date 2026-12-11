@@ -171,6 +171,8 @@ pub fn run() {
             local_scan_dir,
             local_parse_meta,
             local_export_cover,
+            local_cache_artwork_url,
+            local_export_cover_sidecar,
             local_read_lyric,
             // Download
             download_file,

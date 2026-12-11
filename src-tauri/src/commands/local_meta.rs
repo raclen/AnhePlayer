@@ -3,8 +3,10 @@
 // - local_scan_dir：递归发现音频文件（不跟随符号链接，天然防循环），返回 path/size/mtime(ms)，
 //   并把「无法确认枚举完整」的目录/路径一并带回：读目录失败、遍历中途出错、
 //   metadata 读取失败、超过递归深度上限等，都不能被前端当成「文件已不存在」
-// - local_parse_meta：解析标题/歌手/专辑/时长（不做 CJK 编码修正与封面读取）
+// - local_parse_meta：解析标题/歌手/专辑/时长（含 Latin-1 错解码中文修复，不做封面读取）
 // - local_export_cover：按需把内嵌封面导出为缓存文件，返回本地路径（前端转 asset URL）
+// - local_cache_artwork_url：下载在线封面并持久保存到应用私有离线封面目录（不受 30 天临时缓存清理影响）
+// - local_export_cover_sidecar：将封面导出到歌曲同目录同名图片
 // - local_read_lyric：按需读取内嵌歌词文本
 //
 // 封面/歌词不随扫描入库：扫描时逐首解析会让 200+ 首的目录多出十几 MB 封面数据，
@@ -210,19 +212,152 @@ fn parse_meta_inner(file_path: &str) -> Result<AudioMetaResult, String> {
     if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
         result.title = tag
             .title()
-            .map(|s| s.to_string())
+            .map(|s| repair_mojibake(s.as_ref()))
             .filter(|s| !s.trim().is_empty());
         result.artist = tag
             .artist()
-            .map(|s| s.to_string())
+            .map(|s| repair_mojibake(s.as_ref()))
             .filter(|s| !s.trim().is_empty());
         result.album = tag
             .album()
-            .map(|s| s.to_string())
+            .map(|s| repair_mojibake(s.as_ref()))
             .filter(|s| !s.trim().is_empty());
     }
 
     Ok(result)
+}
+
+fn is_cjk_or_fullwidth(ch: char) -> bool {
+    let code = ch as u32;
+    (0x4E00..=0x9FFF).contains(&code)
+        || (0x3400..=0x4DBF).contains(&code)
+        || (0xF900..=0xFAFF).contains(&code)
+        || (0x3000..=0x303F).contains(&code)
+        || (0xFF00..=0xFFEF).contains(&code)
+}
+
+fn is_meaningful_non_latin_script(ch: char) -> bool {
+    let code = ch as u32;
+    is_cjk_or_fullwidth(ch)
+        || (0x3040..=0x30FF).contains(&code)
+        || (0xAC00..=0xD7AF).contains(&code)
+}
+
+fn decode_utf8_mojibake(bytes: &[u8]) -> Option<String> {
+    let decoded = std::str::from_utf8(bytes).ok()?;
+    let has_3plus_utf8 = bytes.iter().any(|&b| b >= 0xE0);
+    if has_3plus_utf8 && decoded.chars().any(is_meaningful_non_latin_script) {
+        return Some(decoded.to_string());
+    }
+    let has_ascii_letter = bytes.iter().any(|&b| b.is_ascii_alphabetic());
+    let mut has_non_ascii = false;
+    let mut all_latin1_supplement = true;
+    for ch in decoded.chars() {
+        let code = ch as u32;
+        if code >= 0x80 {
+            has_non_ascii = true;
+            if !(0x00A0..=0x00FF).contains(&code) {
+                all_latin1_supplement = false;
+                break;
+            }
+        }
+    }
+    if has_non_ascii
+        && all_latin1_supplement
+        && (has_ascii_letter || decode_double_byte_mojibake(bytes, encoding_rs::GB18030, true).is_none())
+    {
+        return Some(decoded.to_string());
+    }
+    if has_3plus_utf8
+        && !decoded
+            .chars()
+            .any(|c| (c as u32) < 0x20 && c != '\n' && c != '\r' && c != '\t')
+    {
+        return Some(decoded.to_string());
+    }
+    None
+}
+
+fn decode_double_byte_mojibake(
+    bytes: &[u8],
+    encoding: &'static encoding_rs::Encoding,
+    is_gb: bool,
+) -> Option<String> {
+    let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
+    if had_errors || !decoded.chars().any(is_cjk_or_fullwidth) {
+        return None;
+    }
+
+    let mut has_c1_control_byte = false;
+    let mut has_high_high_pair = false;
+    let mut swallowed_ascii_letter = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i];
+        if b0 < 0x80 {
+            i += 1;
+            continue;
+        }
+        if (0x80..=0x9F).contains(&b0) {
+            has_c1_control_byte = true;
+        }
+        if i + 1 >= bytes.len() {
+            return None;
+        }
+        let b1 = bytes[i + 1];
+        if (0x80..=0x9F).contains(&b1) {
+            has_c1_control_byte = true;
+        }
+        if is_gb && (0x30..=0x39).contains(&b1) && i + 3 < bytes.len() {
+            i += 4;
+            continue;
+        }
+        if b0 >= 0xA1 && b1 >= 0xA1 {
+            has_high_high_pair = true;
+        }
+        if b1.is_ascii_alphabetic() {
+            swallowed_ascii_letter = true;
+        }
+        i += 2;
+    }
+
+    if swallowed_ascii_letter && !has_c1_control_byte && !has_high_high_pair {
+        return None;
+    }
+    Some(decoded.into_owned())
+}
+
+/// 修复伪 Latin-1（0x80..=0xFF）错解码的中文或 UTF-8 标签；正常西文重音词与已正确解码文本保持不变。
+pub(crate) fn repair_mojibake(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let mut has_high_latin1 = false;
+    let mut bytes = Vec::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let code = ch as u32;
+        if code > 0xFF {
+            return raw.to_string();
+        }
+        if code >= 0x80 {
+            has_high_latin1 = true;
+        }
+        bytes.push(code as u8);
+    }
+    if !has_high_latin1 {
+        return raw.to_string();
+    }
+
+    if let Some(fixed) = decode_utf8_mojibake(&bytes) {
+        return fixed;
+    }
+    if let Some(fixed) = decode_double_byte_mojibake(&bytes, encoding_rs::GB18030, true) {
+        return fixed;
+    }
+    if let Some(fixed) = decode_double_byte_mojibake(&bytes, encoding_rs::BIG5, false) {
+        return fixed;
+    }
+    raw.to_string()
 }
 
 // ─── 按需读取封面 / 歌词 ───
@@ -450,6 +585,132 @@ fn sniff_image_ext(data: &[u8]) -> &'static str {
 }
 
 #[tauri::command]
+pub async fn local_cache_artwork_url(cache_key: String, url: String) -> Result<String, String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("仅支持缓存 HTTP(S) 封面地址".to_string());
+    }
+    let (bytes, mime) = super::audio_tag::download_cover(&url).await?;
+    tauri::async_runtime::spawn_blocking(move || cache_matched_cover_bytes(&cache_key, &bytes, &mime))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn matched_cover_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .or_else(dirs::cache_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("AnhePlayer")
+        .join("matched-covers")
+}
+
+fn cache_matched_cover_bytes(
+    cache_key: &str,
+    bytes: &[u8],
+    mime: &lofty::picture::MimeType,
+) -> Result<String, String> {
+    if bytes.is_empty() {
+        return Err("封面内容为空".to_string());
+    }
+    let dir = matched_cover_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let (h1, h2) = fnv1a_pair(cache_key);
+    let stem = format!("{h1:08x}{h2:08x}");
+    let ext = mime.ext().unwrap_or_else(|| sniff_image_ext(bytes));
+    let target = dir.join(format!("{stem}.{ext}"));
+    let target_str = target.to_string_lossy().to_string();
+    super::fs_util::write_atomic(&target_str, bytes)?;
+
+    let prefix = format!("{stem}.");
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(&prefix) && p.as_path() != target.as_path() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    Ok(target_str)
+}
+
+#[tauri::command]
+pub async fn local_export_cover_sidecar(
+    audio_path: String,
+    cover_source: Option<String>,
+) -> Result<String, String> {
+    let resolved_bytes: Option<(Vec<u8>, &'static str)> = match cover_source
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(src) if src.starts_with("http://") || src.starts_with("https://") => {
+            let (bytes, mime) = super::audio_tag::download_cover(&src).await?;
+            let ext = mime.ext().unwrap_or_else(|| sniff_image_ext(&bytes));
+            Some((bytes, ext))
+        }
+        Some(src) if Path::new(&src).is_file() => {
+            let bytes = fs::read(&src).map_err(|e| e.to_string())?;
+            if bytes.is_empty() {
+                return Err("封面文件为空".to_string());
+            }
+            let ext = sniff_image_ext(&bytes);
+            Some((bytes, ext))
+        }
+        _ => None,
+    };
+
+    tauri::async_runtime::spawn_blocking(move || export_sidecar_inner(&audio_path, resolved_bytes))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn export_sidecar_inner(
+    audio_path: &str,
+    resolved: Option<(Vec<u8>, &'static str)>,
+) -> Result<String, String> {
+    let audio = Path::new(audio_path);
+    let parent = audio
+        .parent()
+        .ok_or_else(|| "无法定位音频所在目录".to_string())?;
+    let stem = audio
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "无效音频文件名".to_string())?;
+
+    let (bytes, ext) = match resolved {
+        Some(pair) => pair,
+        None => {
+            let tagged = Probe::open(audio_path)
+                .map_err(|e| e.to_string())?
+                .read()
+                .map_err(|e| e.to_string())?;
+            let tag = tagged
+                .primary_tag()
+                .or_else(|| tagged.first_tag())
+                .ok_or_else(|| "当前音频没有可用封面".to_string())?;
+            let picture = tag
+                .get_picture_type(PictureType::CoverFront)
+                .or_else(|| tag.pictures().first())
+                .ok_or_else(|| "当前音频没有可用封面".to_string())?;
+            let data = picture.data().to_vec();
+            if data.is_empty() {
+                return Err("内嵌封面内容为空".to_string());
+            }
+            let ext = picture
+                .mime_type()
+                .and_then(|m| m.ext())
+                .unwrap_or_else(|| sniff_image_ext(&data));
+            (data, ext)
+        }
+    };
+
+    let target = parent.join(format!("{stem}.{ext}"));
+    let target_str = target.to_string_lossy().to_string();
+    super::fs_util::write_atomic(&target_str, &bytes)?;
+    Ok(target_str)
+}
+
+#[tauri::command]
 pub async fn local_read_lyric(file_path: String) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || read_lyric_inner(&file_path))
         .await
@@ -544,5 +805,20 @@ mod scan_tests {
         assert!(deep.starts_with(Path::new(&result.incomplete_paths[0])));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repair_mojibake_recovers_gbk_and_preserves_latin1() {
+        let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("石头记");
+        let fake_latin1: String = gbk_bytes.iter().map(|&b| b as char).collect();
+        assert_eq!(repair_mojibake(&fake_latin1), "石头记");
+
+        let utf8_fake: String = "达明一派".as_bytes().iter().map(|&b| b as char).collect();
+        assert_eq!(repair_mojibake(&utf8_fake), "达明一派");
+
+        assert_eq!(repair_mojibake("Café"), "Café");
+        assert_eq!(repair_mojibake("Éric"), "Éric");
+        assert_eq!(repair_mojibake("Naïve"), "Naïve");
+        assert_eq!(repair_mojibake("石头记"), "石头记");
     }
 }

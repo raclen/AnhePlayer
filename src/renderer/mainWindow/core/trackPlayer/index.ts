@@ -709,6 +709,14 @@ class TrackPlayer {
         await this.lyricManager.refreshLyric(musicItem as IMusic.IMusicItem);
     }
 
+    /** 手动更换或内嵌封面后，立即刷新当前播放曲目的封面显示 */
+    updateCurrentMusicArtwork(musicItem: IMedia.IMediaBase, artwork: string): void {
+        if (!this.isCurrentMusic(musicItem)) return;
+        const current = store.get(currentMusicAtom);
+        if (!current) return;
+        this.setCurrentMusic({ ...current, artwork }, false);
+    }
+
     async setAudioOutputDevice(deviceId?: string): Promise<void> {
         await this.audioController.setSinkId(deviceId ?? '');
     }

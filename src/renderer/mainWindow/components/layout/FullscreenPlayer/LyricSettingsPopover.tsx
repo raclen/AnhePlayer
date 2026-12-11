@@ -5,7 +5,7 @@
 // 绝对定位气泡，包含字号调节、翻译开关、下载歌词、搜索替换歌词等功能。
 
 import { useCallback, useRef, useEffect, useState, memo, type RefObject } from 'react';
-import { Download, Search, Unlink } from 'lucide-react';
+import { Download, Image, Library, Search, Unlink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../ui/Button';
 import {
@@ -19,6 +19,9 @@ import { showToast } from '../../ui/Toast';
 import systemUtil from '@infra/systemUtil/renderer';
 import fsUtil from '@infra/fsUtil/renderer';
 import mediaMeta from '@infra/mediaMeta/renderer';
+import musicSheet from '@infra/musicSheet/renderer';
+import { tauriInvoke } from '@infra/tauriBridge/ipc';
+import { splitPath } from '@infra/tauriBridge/bridges/data/pathUtils';
 
 interface LyricSettingsPopoverProps {
     /** 是否打开 */
@@ -48,13 +51,52 @@ export default memo(function LyricSettingsPopover({
 
     // 歌词偏移状态
     const [lyricOffset, setLyricOffset] = useState(() => trackPlayer.getLyricOffset());
+    const fullCurrentLocalPath = (currentMusic as IMusic.IMusicItem | null)?.localPath ?? null;
+    const [localAudioPath, setLocalAudioPath] = useState<string | null>(fullCurrentLocalPath);
 
-    // 面板打开时同步偏移值（防止关闭后复用旧 state）
+    // 面板打开时同步偏移值与本地文件路径（防止关闭后复用旧 state）
     useEffect(() => {
         if (open) {
             setLyricOffset(trackPlayer.getLyricOffset());
         }
     }, [open]);
+
+    useEffect(() => {
+        let cancelled = false;
+        if (!currentMusic) {
+            setLocalAudioPath(null);
+            return;
+        }
+        if (fullCurrentLocalPath) {
+            setLocalAudioPath(fullCurrentLocalPath);
+            return;
+        }
+        void (async () => {
+            try {
+                const meta = await mediaMeta.getMeta(
+                    currentMusic.platform,
+                    String(currentMusic.id),
+                );
+                if (cancelled) return;
+                if (meta?.downloadData?.path) {
+                    setLocalAudioPath(meta.downloadData.path);
+                    return;
+                }
+                const rawItem = await musicSheet.getRawMusicItem(
+                    currentMusic.platform,
+                    String(currentMusic.id),
+                );
+                if (!cancelled) {
+                    setLocalAudioPath(rawItem?.localPath ?? null);
+                }
+            } catch {
+                if (!cancelled) setLocalAudioPath(null);
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [currentMusic, fullCurrentLocalPath]);
 
     // 点击外部关闭
     useEffect(() => {
@@ -143,6 +185,64 @@ export default memo(function LyricSettingsPopover({
         onClose();
         showModal('SearchLyricModal');
     }, [onClose]);
+
+    /** 保存到歌曲同目录 .lrc */
+    const handleSaveSidecarLrc = useCallback(async () => {
+        const parser = lyricState?.parser;
+        if (!parser || !localAudioPath) return;
+        const content = parser.toString({ withTimestamp: true, type: 'raw' });
+        if (!content?.trim()) {
+            showToast(t('lyric.no_lyric_to_save'), { type: 'warn' });
+            return;
+        }
+        const { dir, base } = splitPath(localAudioPath);
+        const dot = base.lastIndexOf('.');
+        const stem = dot > 0 ? base.slice(0, dot) : base;
+        const targetPath = `${dir}${stem}.lrc`;
+        try {
+            await fsUtil.writeFile(targetPath, content, { encoding: 'utf-8' });
+            showToast(t('lyric.saved_sidecar'));
+        } catch {
+            showToast(t('lyric.save_failed'), { type: 'warn' });
+        }
+    }, [localAudioPath, lyricState, t]);
+
+    /** 写入音频内嵌歌词 */
+    const handleEmbedLyric = useCallback(async () => {
+        const parser = lyricState?.parser;
+        if (!parser || !localAudioPath) return;
+        const dot = localAudioPath.lastIndexOf('.');
+        const ext = dot >= 0 ? localAudioPath.slice(dot).toLowerCase() : '';
+        if (!new Set(['.mp3', '.m4a', '.flac', '.ogg', '.opus']).has(ext)) {
+            showToast(t('lyric.embed_unsupported'), { type: 'warn' });
+            return;
+        }
+        const content = parser.toString({ withTimestamp: true, type: 'raw' });
+        if (!content?.trim()) {
+            showToast(t('lyric.no_lyric_to_save'), { type: 'warn' });
+            return;
+        }
+        try {
+            await tauriInvoke('write_audio_meta', {
+                filePath: localAudioPath,
+                coverUrl: null,
+                lyrics: content,
+            });
+            showToast(t('lyric.embedded_success'));
+        } catch {
+            showToast(t('lyric.save_failed'), { type: 'warn' });
+        }
+    }, [localAudioPath, lyricState, t]);
+
+    /** 打开封面管理 */
+    const handleManageCover = useCallback(() => {
+        if (!currentMusic || !localAudioPath) return;
+        onClose();
+        showModal('CoverManageModal', {
+            musicItem: currentMusic as IMusic.IMusicItem,
+            localPath: localAudioPath,
+        });
+    }, [currentMusic, localAudioPath, onClose]);
 
     /** 取消关联歌词 */
     const handleUnlinkLyric = useCallback(async () => {
@@ -239,6 +339,28 @@ export default memo(function LyricSettingsPopover({
                         TXT
                     </Button>
                 </div>
+                {localAudioPath && (
+                    <>
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={<Download size={14} />}
+                            className="l-fullscreen-player__settings-action"
+                            onClick={handleSaveSidecarLrc}
+                        >
+                            {t('lyric.save_sidecar')}
+                        </Button>
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={<Library size={14} />}
+                            className="l-fullscreen-player__settings-action"
+                            onClick={handleEmbedLyric}
+                        >
+                            {t('lyric.embed_audio')}
+                        </Button>
+                    </>
+                )}
             </div>
 
             {/* 更多操作 */}
@@ -253,6 +375,17 @@ export default memo(function LyricSettingsPopover({
                 >
                     {t('lyric.search_and_replace')}
                 </Button>
+                {localAudioPath && (
+                    <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={<Image size={14} />}
+                        className="l-fullscreen-player__settings-action"
+                        onClick={handleManageCover}
+                    >
+                        {t('cover.manage')}
+                    </Button>
+                )}
             </div>
 
             {/* 关联歌词来源 */}

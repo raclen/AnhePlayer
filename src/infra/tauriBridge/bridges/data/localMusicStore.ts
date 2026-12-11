@@ -25,6 +25,7 @@ import type { IAppConfig } from '@appTypes/infra/appConfig';
 import { JsonFileStore } from './jsonFile';
 import { mediaMetaStore } from './mediaMetaStore';
 import { diffScannedFolder, parseScanDirResponse } from './localMusicScan';
+import { needsLocalMetadataEncodingRepair } from './localTagEncoding';
 import { baseNameNoExt, dirnameOf, fileUrlFromPath, pathKey } from './pathUtils';
 import { isWmaPath, probeWmaMeta } from './wmaTranscode';
 import { getUserDataFile } from './tauriFs';
@@ -286,10 +287,16 @@ class LocalMusicStore {
             const { added, changed, unchanged } = diff;
             const removed = diff.removed.map((r) => r.filePath);
 
-            // 只刷新「原 WMA 文件自身」的元数据：就地更新已有记录，不改 id / 不改库结构。
+            // 只刷新「原 WMA 文件自身」的元数据及疑似历史 Latin-1 乱码记录：就地更新已有记录，不改 id / 不改库结构。
             const changedKeys = new Set(changed.map(({ path }) => pathKey(path)));
             const discoveredKeys = new Set(diskFiles.map(({ path }) => pathKey(path)));
-            const refreshed = await this.refreshWmaMetadata(dbRows, discoveredKeys, changedKeys);
+            const refreshedWma = await this.refreshWmaMetadata(dbRows, discoveredKeys, changedKeys);
+            const refreshedEncoding = await this.refreshMojibakeMetadata(
+                dbRows,
+                discoveredKeys,
+                changedKeys,
+            );
+            const refreshed = refreshedWma + refreshedEncoding;
 
             // Phase 3: 解析新增/变更文件并写库
             const toProcess = [...added, ...changed];
@@ -443,6 +450,47 @@ class LocalMusicStore {
             row.album = next.album;
             row.duration = next.duration;
             refreshed += 1;
+        }
+        return refreshed;
+    }
+
+    /** 修复升级前已入库的疑似 Latin-1 中文乱码记录，保持原歌曲 id 与歌单引用不变。 */
+    private async refreshMojibakeMetadata(
+        items: ILocalMusicItem[],
+        discovered: ReadonlySet<string>,
+        changed: ReadonlySet<string>,
+    ): Promise<number> {
+        let refreshed = 0;
+        for (const row of items) {
+            if (!needsLocalMetadataEncodingRepair(row)) continue;
+            const key = pathKey(row.filePath);
+            if (!discovered.has(key) || changed.has(key)) continue;
+
+            try {
+                const meta =
+                    (await tauriInvoke<IRustAudioMeta>('local_parse_meta', {
+                        filePath: row.filePath,
+                    })) ?? {};
+                const nextTitle = meta.title || row.title;
+                const nextArtist = meta.artist ?? row.artist;
+                const nextAlbum = meta.album ?? row.album;
+                if (
+                    nextTitle === row.title &&
+                    nextArtist === row.artist &&
+                    nextAlbum === row.album
+                ) {
+                    continue;
+                }
+                row.title = nextTitle;
+                row.artist = nextArtist;
+                row.album = nextAlbum;
+                if (typeof meta.duration === 'number' && meta.duration > 0) {
+                    row.duration = meta.duration;
+                }
+                refreshed += 1;
+            } catch {
+                /* 单首读取失败不影响其余条目 */
+            }
         }
         return refreshed;
     }

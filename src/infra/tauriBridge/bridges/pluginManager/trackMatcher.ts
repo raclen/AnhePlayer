@@ -9,6 +9,7 @@
 import { LOCAL_PLUGIN_NAME } from '@common/constant';
 import { throwIfLxCancelled, withLxTimeout } from '@infra/pluginManager/common/lxRuntime';
 import type { ICallPluginMethodParams } from '@appTypes/infra/pluginManager';
+import { toSimplifiedChinese } from './chineseScriptNormalizer';
 
 export interface IMatchQuery {
     title: string;
@@ -30,6 +31,8 @@ export interface IMatchTrackParams<T> {
     callPluginMethod: TrackCallPluginMethodFn;
     excludeOwnPlatform?: boolean;
     extract: (candidate: IMusic.IMusicItem, platform: string) => Promise<T | null> | T | null;
+    /** 可选偏好校验：满足时立即返回（如同步歌词），否则暂存兜底并继续跨平台寻找更优结果 */
+    isPreferredResult?: (result: T) => boolean;
 }
 
 const IGNORED_ARTISTS = new Set([
@@ -70,7 +73,7 @@ const MIN_ACCEPT_SCORE = 60;
 
 function normalizeText(text: unknown): string {
     if (typeof text !== 'string') return '';
-    return text
+    return toSimplifiedChinese(text)
         .toLowerCase()
         .replace(/\u3000/g, ' ')
         .replace(MULTI_SPACE_REGEX, ' ')
@@ -195,12 +198,13 @@ export function buildTrackMatchQueries(musicItem: {
     return queries.slice(0, MAX_QUERY_ATTEMPTS);
 }
 
-/** 为单条搜索候选评分；不满足基础标题门槛返回 null */
+/** 为单条搜索候选评分；不满足基础标题门槛或严格模式下歌手失配返回 null */
 export function scoreTrackCandidate(
     targetTitle: string,
     targetArtist: string,
     targetDurationSec: number,
     candidate: Pick<IMusic.IMusicItem, 'title' | 'artist' | 'duration'>,
+    strict = true,
 ): number | null {
     const normTargetTitle = normalizeText(targetTitle);
     const normCandidateTitle = normalizeText(candidate?.title);
@@ -247,6 +251,10 @@ export function scoreTrackCandidate(
             targetTokens.some((t) =>
                 candidateTokens.some((c) => c === t || c.includes(t) || t.includes(c)),
             );
+        // 已知歌手时，自动匹配绝不把其它歌手的同名曲目/翻唱误匹配过来
+        if (strict && targetTokens.length > 0 && !artistMatched) {
+            return null;
+        }
         const normTargetAll = [...targetTokens].sort().join('、');
         const normCandidateAll = [...candidateTokens].sort().join('、');
         if (normTargetAll && normTargetAll === normCandidateAll) {
@@ -287,7 +295,13 @@ export function rankTrackCandidates<
     const scored: Array<{ item: T; score: number; index: number }> = [];
 
     items.forEach((item, index) => {
-        const score = scoreTrackCandidate(targetTitle, targetArtist, targetDurationSec, item);
+        const score = scoreTrackCandidate(
+            targetTitle,
+            targetArtist,
+            targetDurationSec,
+            item,
+            strict,
+        );
         if (strict) {
             if (score !== null && score >= MIN_ACCEPT_SCORE) {
                 scored.push({ item, score, index });
@@ -385,12 +399,14 @@ export async function matchTrackAcrossPlugins<T>(
         callPluginMethod,
         excludeOwnPlatform = true,
         extract,
+        isPreferredResult,
     } = params;
 
     const queries = buildTrackMatchQueries(musicItem);
     if (queries.length === 0 || plugins.length === 0) return null;
 
     const targetDurationSec = toDurationSeconds(musicItem.duration);
+    let fallbackMatch: { result: T; candidate: IMusic.IMusicItem; platform: string } | null = null;
 
     for (const query of queries) {
         for (const { platform } of plugins) {
@@ -418,7 +434,13 @@ export async function matchTrackAcrossPlugins<T>(
                 for (const candidate of ranked) {
                     const extracted = await extract(candidate, platform);
                     if (extracted !== null && extracted !== undefined) {
-                        return { result: extracted, candidate, platform };
+                        const hit = { result: extracted, candidate, platform };
+                        if (!isPreferredResult || isPreferredResult(extracted)) {
+                            return hit;
+                        }
+                        if (!fallbackMatch) {
+                            fallbackMatch = hit;
+                        }
                     }
                 }
             } catch {
@@ -427,5 +449,5 @@ export async function matchTrackAcrossPlugins<T>(
         }
     }
 
-    return null;
+    return fallbackMatch;
 }

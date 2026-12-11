@@ -1,0 +1,125 @@
+// ============================================================================
+// CoverManageModal — 封面管理弹窗样式
+// ============================================================================
+
+.b-cover-manage-modal {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    min-height: 0;
+
+    &__preview {
+        display: flex;
+        align-items: center;
+        gap: var(--space-4);
+    }
+
+    &__preview-img {
+        width: 72px;
+        height: 72px;
+        border-radius: var(--radius-control);
+        flex-shrink: 0;
+    }
+
+    &__preview-meta {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-1);
+    }
+
+    &__preview-title {
+        font-size: var(--text-body-size);
+        font-weight: 600;
+        color: var(--color-text-primary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__preview-status {
+        font-size: var(--text-caption-size);
+        color: var(--color-text-secondary);
+    }
+
+    &__actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+    }
+
+    &__search-bar {
+        flex-shrink: 0;
+
+        .input {
+            width: 100%;
+        }
+    }
+
+    &__tabs {
+        flex-shrink: 0;
+    }
+
+    &__results {
+        height: 280px;
+        margin: 0 calc(-1 * var(--space-6));
+        padding: 0 var(--space-2);
+    }
+
+    &__item {
+        display: flex;
+        align-items: center;
+        gap: var(--space-3);
+        width: 100%;
+        padding: var(--space-2) var(--space-4);
+        border-radius: var(--radius-control);
+        cursor: pointer;
+        transition: background-color var(--duration-fast) var(--ease-standard);
+        background: none;
+        border: none;
+        text-align: left;
+        color: inherit;
+        font: inherit;
+
+        &:hover {
+            background-color: var(--color-fill-subtle);
+        }
+
+        &:disabled {
+            opacity: var(--opacity-muted);
+            cursor: not-allowed;
+        }
+    }
+
+    &__item-artwork {
+        width: 48px;
+        height: 48px;
+        border-radius: var(--radius-control);
+        flex-shrink: 0;
+    }
+
+    &__item-info {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-0-5);
+    }
+
+    &__item-title {
+        font-size: var(--text-body-size);
+        color: var(--color-text-primary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__item-artist {
+        font-size: var(--text-caption-size);
+        color: var(--color-text-secondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}
