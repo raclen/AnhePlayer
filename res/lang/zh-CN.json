@@ -914,7 +914,9 @@
         "empty_guide": "登录 QQ 音乐账号后即可查看本人的猜你喜欢与我的歌单",
         "no_playlists": "暂无歌单",
         "back_to_playlists": "返回我的歌单",
-        "login_failed": "打开 QQ 音乐登录失败，请稍后重试",
+        "login_failed": "QQ 音乐登录未完成，请检查网络后重试",
+        "login_callback_failed": "官方授权已发出，但 QQ 音乐登录验证未完成，请重试",
+        "login_timeout": "QQ 音乐登录等待超时，请重新登录重试",
         "logout_failed": "退出 QQ 音乐登录失败，请稍后重试",
         "session_expired": "QQ 音乐登录状态已失效，请重新登录"
     },

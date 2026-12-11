@@ -360,14 +360,22 @@ export default function QqMusicPage() {
         if (isLoggingIn) return;
         setIsLoggingIn(true);
         try {
-            const result = await qqAccount.openLogin();
-            if (result === 'connected') await refresh(false);
-        } catch {
-            showToast(t('qq.login_failed'), { type: 'warn' });
+            // 成功广播已携带原生验证后的资料，不再追加资料查询拖住 loading。
+            await qqAccount.openLogin();
+        } catch (error) {
+            const code =
+                typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+            const messageKey =
+                code === 'QQ_LOGIN_CALLBACK_FAILED'
+                    ? 'qq.login_callback_failed'
+                    : code === 'QQ_LOGIN_TIMEOUT'
+                      ? 'qq.login_timeout'
+                      : 'qq.login_failed';
+            showToast(t(messageKey), { type: 'warn' });
         } finally {
             setIsLoggingIn(false);
         }
-    }, [isLoggingIn, refresh, t]);
+    }, [isLoggingIn, t]);
 
     const handleLogout = useCallback(async () => {
         if (isLoggingOut) return;

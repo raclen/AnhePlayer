@@ -17,13 +17,17 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::webview::{cookie, Cookie, NewWindowResponse};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tokio::sync::watch;
 
 use super::network;
 
 const LOGIN_WINDOW_LABEL: &str = "qq-login";
 const LOGIN_URL: &str = "https://y.qq.com/n/ryqq_v2/profile/";
+const LOGIN_CALLBACK_SCRIPT: &str = include_str!("qq_login_callback.js");
+const LOGIN_VERIFYING_TITLE: &str = "QQ 音乐 · 正在验证登录";
 const QQ_ORIGIN: &str = "https://y.qq.com";
 const QQ_MUSICU: &str = "https://u.y.qq.com/cgi-bin/musicu.fcg";
+const QQ_SELF_PROFILE: &str = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg";
 const QQ_FAV_PLAYLISTS: &str = "https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg";
 const QQ_CREATED_PLAYLISTS: &str = "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss";
 /// 官方个人中心与 Android `widePage` 对齐：桌面宽屏 + 桌面 UA。
@@ -34,6 +38,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(18);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const LOGIN_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const LOGIN_WAIT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const LOGIN_CALLBACK_TIMEOUT: Duration = Duration::from_secs(30);
+const QQ_LOGIN_TIMEOUT: &str = "QQ_LOGIN_TIMEOUT";
+const QQ_LOGIN_CALLBACK_FAILED: &str = "QQ_LOGIN_CALLBACK_FAILED";
 const PAGE_SIZE: usize = 30;
 const MAX_OFFSET: i64 = 100_000;
 const MAX_RESPONSE_BODY: usize = 4_000_000;
@@ -208,7 +215,25 @@ impl Default for QqState {
 #[derive(Default)]
 struct QqStateInner {
     cached: Option<CachedProfile>,
-    login_started: Option<Instant>,
+    login: Option<watch::Sender<LoginPhase>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoginPhase {
+    AwaitingUser(Instant),
+    Verifying(Instant),
+    Closed,
+}
+
+fn mark_login_callback(login: &watch::Sender<LoginPhase>) {
+    // 回调、标题和刷新都可能重复到达；只有第一次能缩短本次窗口的截止时间。
+    login.send_if_modified(|phase| match *phase {
+        LoginPhase::AwaitingUser(deadline) => {
+            *phase = LoginPhase::Verifying(deadline.min(Instant::now() + LOGIN_CALLBACK_TIMEOUT));
+            true
+        }
+        _ => false,
+    });
 }
 
 #[derive(Clone)]
@@ -228,18 +253,20 @@ impl QqState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn begin_login(&self) {
-        self.inner().login_started = Some(Instant::now());
+    fn begin_login(&self) -> watch::Sender<LoginPhase> {
+        let login = watch::Sender::new(LoginPhase::AwaitingUser(
+            Instant::now() + LOGIN_WAIT_TIMEOUT,
+        ));
+        if let Some(previous) = self.inner().login.replace(login.clone()) {
+            previous.send_replace(LoginPhase::Closed);
+        }
+        login
     }
 
     fn finish_login(&self) {
-        self.inner().login_started = None;
-    }
-
-    fn deadline(&self) -> Option<Instant> {
-        self.inner()
-            .login_started
-            .map(|started| started + LOGIN_WAIT_TIMEOUT)
+        if let Some(login) = self.inner().login.take() {
+            login.send_replace(LoginPhase::Closed);
+        }
     }
 
     fn cached(&self, fingerprint: &str) -> Option<QqProfile> {
@@ -860,14 +887,14 @@ async fn post_json(auth: &QqAuth, url: &str, body: &Value) -> Result<Value, QqEr
     read_json_response(response).await
 }
 
-async fn get_json(auth: &QqAuth, url: Url) -> Result<Value, QqError> {
+async fn get_json(auth: &QqAuth, url: Url, user_agent: &'static str) -> Result<Value, QqError> {
     let client = qq_client()?;
     let response = client
         .get(url)
         .header("Cookie", auth.header.as_str())
         .header("Referer", format!("{QQ_ORIGIN}/"))
         .header("Origin", QQ_ORIGIN)
-        .header("User-Agent", QQ_API_UA)
+        .header("User-Agent", user_agent)
         .header("Accept", "application/json")
         .header("Accept-Language", "zh-CN,zh;q=0.9")
         .send()
@@ -904,14 +931,25 @@ async fn fetch_musicu(
     musicu_data(root)
 }
 
+fn self_profile_url(auth: &QqAuth) -> Result<Url, QqError> {
+    // 与官网个人页使用同一网页会话接口。userid 固定为 0（当前登录者），不查询指定用户的公开主页。
+    let mut url = Url::parse(QQ_SELF_PROFILE).map_err(|_| QqError::Invalid)?;
+    url.query_pairs_mut()
+        .append_pair("format", "json")
+        .append_pair("cid", "205360838")
+        .append_pair("ct", "24")
+        .append_pair("userid", "0")
+        .append_pair("reqfrom", "1")
+        .append_pair("reqtype", "0")
+        .append_pair("hostUin", "0")
+        .append_pair("loginUin", &auth.uid)
+        .append_pair("needNewCode", "0")
+        .append_pair("g_tk", &web_gtk(&auth.key).to_string());
+    Ok(url)
+}
+
 async fn fetch_profile(auth: &QqAuth) -> Result<QqProfile, QqError> {
-    let data = fetch_musicu(
-        auth,
-        "music.UserInfo.userInfoServer",
-        "GetLoginUserInfo",
-        json!({}),
-    )
-    .await?;
+    let data = data_object(get_json(auth, self_profile_url(auth)?, QQ_LOGIN_UA).await?)?;
     map_profile(&data, &auth.uid)
 }
 
@@ -998,7 +1036,11 @@ fn parse_playlist_id(value: IdParam) -> Result<i64, String> {
 }
 
 #[tauri::command]
-pub async fn qq_login_open(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+pub async fn qq_login_open(
+    app: AppHandle,
+    window: WebviewWindow,
+    focus_existing: Option<bool>,
+) -> Result<(), String> {
     require_main(&window)?;
     let state = app.state::<QqState>();
     if let Some(login) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
@@ -1006,10 +1048,16 @@ pub async fn qq_login_open(app: AppHandle, window: WebviewWindow) -> Result<(), 
         let _ = login.set_focus();
         return Ok(());
     }
+    // 重复点击只能唤回已有窗口，不能在初次构建期间或关窗后另起一次授权。
+    if focus_existing.unwrap_or(false) {
+        return Ok(());
+    }
 
-    state.begin_login();
     let url = Url::parse(LOGIN_URL).map_err(|_| "QQ 音乐登录地址无效".to_string())?;
     let (width, height) = login_window_size(&app, (1000.0, 720.0), (720.0, 520.0));
+    let attempt = state.begin_login();
+    let navigation = attempt.clone();
+    let title = attempt.clone();
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let initial_url = Url::parse("about:blank").expect("valid about:blank URL");
@@ -1028,7 +1076,25 @@ pub async fn qq_login_open(app: AppHandle, window: WebviewWindow) -> Result<(), 
     .center()
     .focused(true)
     .user_agent(QQ_LOGIN_UA)
-    .on_navigation(|url| url.as_str() == "about:blank" || is_login_allowed(url))
+    .initialization_script(LOGIN_CALLBACK_SCRIPT)
+    .on_navigation(move |url| {
+        if url.as_str() == "about:blank" {
+            return true;
+        }
+        if !is_login_allowed(url) {
+            return false;
+        }
+        if url.host_str() == Some("y.qq.com") && url.path() == "/portal/wx_redirect.html" {
+            mark_login_callback(&navigation);
+        }
+        true
+    })
+    .on_document_title_changed(move |_, value| {
+        // 官网页面的无敏感信息进度提示只缩短等待，实际身份仍由服务端资料验证。
+        if value == LOGIN_VERIFYING_TITLE {
+            mark_login_callback(&title);
+        }
+    })
     .on_new_window(|url, _features| {
         if is_login_allowed(&url) {
             NewWindowResponse::Allow
@@ -1045,6 +1111,12 @@ pub async fn qq_login_open(app: AppHandle, window: WebviewWindow) -> Result<(), 
         }
     };
 
+    login.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            attempt.send_replace(LoginPhase::Closed);
+        }
+    });
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if network::configure_webkit(&login, network::read_settings(), Some(url)).is_err() {
         let _ = login.close();
@@ -1055,14 +1127,60 @@ pub async fn qq_login_open(app: AppHandle, window: WebviewWindow) -> Result<(), 
     Ok(())
 }
 
-/// 等待登录：成功后返回账号资料；用户关闭窗口返回 null；超时/网络错误返回可读错误。
-/// 过期 Cookie 不会被当作成功，会继续等待用户重新登录。
+// 关窗、重新打开和回调均能打断正在等待 Cookie / 网络的任务。每个窗口独享通道，旧窗口
+// 的销毁或超时不能结束下一次授权。无论网页是否继续刷新，都不会重置截止时间。
+async fn wait_for_login<T, F: std::future::Future<Output = Result<T, String>>>(
+    mut phase: watch::Receiver<LoginPhase>,
+    mut verify: impl FnMut() -> F,
+) -> Result<Option<T>, String> {
+    loop {
+        let (deadline, timeout) = match *phase.borrow_and_update() {
+            LoginPhase::AwaitingUser(until) => (until, QQ_LOGIN_TIMEOUT),
+            LoginPhase::Verifying(until) => (until, QQ_LOGIN_CALLBACK_FAILED),
+            LoginPhase::Closed => return Ok(None),
+        };
+        if Instant::now() >= deadline {
+            return Err(timeout.to_string());
+        }
+        tokio::select! {
+            biased;
+            // 授权前可能正在验证残留的旧会话；收到回调后立即从最新 Cookie 重新开始。
+            changed = phase.changed() => if changed.is_err() { return Ok(None); },
+            _ = tokio::time::sleep_until(deadline.into()) => return Err(timeout.to_string()),
+            result = verify() => return result.map(Some),
+        }
+    }
+}
+
+/// 只有服务器确认了当前 Cookie 对应的身份，才能结束等待并广播已登录。
 #[tauri::command]
 pub async fn qq_login_wait(
     app: AppHandle,
     window: WebviewWindow,
 ) -> Result<Option<QqProfile>, String> {
     require_main(&window)?;
+    let state = app.state::<QqState>();
+    let Some(login) = state.inner().login.clone() else {
+        return Ok(None);
+    };
+    let verified = wait_for_login(login.subscribe(), || poll_login_profile(&app)).await?;
+    let mut inner = state.inner();
+    if !inner
+        .login
+        .as_ref()
+        .is_some_and(|current| current.same_channel(&login))
+        || *login.borrow() == LoginPhase::Closed
+    {
+        return Ok(None);
+    }
+    Ok(verified.map(|cached| {
+        let profile = cached.profile.clone();
+        inner.cached = Some(cached);
+        profile
+    }))
+}
+
+async fn poll_login_profile(app: &AppHandle) -> Result<CachedProfile, String> {
     let state = app.state::<QqState>();
     let mut failures = 0_u8;
     // 对同一个无效/过渡 Cookie 先允许有限次重试，避免服务端刚落完 Cookie 时永久锁死等待；
@@ -1071,23 +1189,7 @@ pub async fn qq_login_wait(
     let mut stale_attempts = 0_u8;
     let mut stale_cooldown = 0_u8;
     loop {
-        if app.get_webview_window(LOGIN_WINDOW_LABEL).is_none() {
-            state.finish_login();
-            return Ok(None);
-        }
-
-        let deadline = state
-            .deadline()
-            .unwrap_or_else(|| Instant::now() + LOGIN_WAIT_TIMEOUT);
-        if Instant::now() >= deadline {
-            if let Some(login) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
-                let _ = login.destroy();
-            }
-            state.finish_login();
-            return Err("QQ 音乐登录等待超时，请重试".to_string());
-        }
-
-        match read_auth(&app).await {
+        match read_auth(app).await {
             Ok(Some(auth)) => {
                 let fingerprint = auth.fingerprint(state.salt());
                 if stale_cookie.as_deref() == Some(fingerprint.as_str()) {
@@ -1103,13 +1205,9 @@ pub async fn qq_login_wait(
                 }
                 match fetch_profile(&auth).await {
                     Ok(profile) => {
-                        if app.get_webview_window(LOGIN_WINDOW_LABEL).is_none() {
-                            state.finish_login();
-                            return Ok(None);
-                        }
                         // 网页回调期间可能仍在补写 tmeLoginType / qqmusic_key；
                         // 若指纹刚发生变化则等待下一轮重新读取，不直接报错中断登录。
-                        if ensure_auth_unchanged(&app, &fingerprint).await.is_err() {
+                        if ensure_auth_unchanged(app, &fingerprint).await.is_err() {
                             failures = 0;
                             stale_cookie = None;
                             stale_attempts = 0;
@@ -1117,8 +1215,10 @@ pub async fn qq_login_wait(
                             tokio::time::sleep(LOGIN_POLL_INTERVAL).await;
                             continue;
                         }
-                        state.cache(fingerprint, profile.clone());
-                        return Ok(Some(profile));
+                        return Ok(CachedProfile {
+                            fingerprint,
+                            profile,
+                        });
                     }
                     Err(QqError::Expired | QqError::Invalid) => {
                         failures = 0;
@@ -1148,13 +1248,21 @@ pub async fn qq_login_wait(
 }
 
 #[tauri::command]
-pub fn qq_login_close(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+pub async fn qq_login_close(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     require_main(&window)?;
     app.state::<QqState>().finish_login();
     if let Some(login) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
         login
             .destroy()
             .map_err(|_| "关闭 QQ 音乐登录窗口失败".to_string())?;
+        // destroy 只是向事件循环派发关闭；等窗口注销，避免立即重试时唤回正在销毁的窗口。
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while app.get_webview_window(LOGIN_WINDOW_LABEL).is_some() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .map_err(|_| "关闭 QQ 音乐登录窗口超时".to_string())?;
     }
     Ok(())
 }
@@ -1297,7 +1405,9 @@ pub async fn qq_playlists(
         }
     }
 
-    let root = get_json(&auth, url).await.map_err(private_error)?;
+    let root = get_json(&auth, url, QQ_API_UA)
+        .await
+        .map_err(private_error)?;
     let data = data_object(root).map_err(private_error)?;
     let page = map_playlists(&data, collected, offset, &profile.nickname).map_err(private_error)?;
     ensure_auth_unchanged(&app, &fingerprint).await?;
@@ -1348,6 +1458,74 @@ mod tests {
 
     fn cookie(name: &'static str, value: &'static str) -> Cookie<'static> {
         Cookie::new(name, value)
+    }
+
+    #[test]
+    fn login_callback_never_extends_deadline_or_reopens_closed_attempt() {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let login = watch::Sender::new(LoginPhase::AwaitingUser(deadline));
+        mark_login_callback(&login);
+        assert_eq!(*login.borrow(), LoginPhase::Verifying(deadline));
+        mark_login_callback(&login);
+        assert_eq!(*login.borrow(), LoginPhase::Verifying(deadline));
+        login.send_replace(LoginPhase::Closed);
+        mark_login_callback(&login);
+        assert_eq!(*login.borrow(), LoginPhase::Closed);
+    }
+
+    #[tokio::test]
+    async fn login_wait_distinguishes_authorization_and_verification_timeouts() {
+        let deadline = Instant::now();
+        for (phase, code) in [
+            (LoginPhase::AwaitingUser(deadline), QQ_LOGIN_TIMEOUT),
+            (LoginPhase::Verifying(deadline), QQ_LOGIN_CALLBACK_FAILED),
+        ] {
+            let login = watch::Sender::new(phase);
+            let expired = wait_for_login(login.subscribe(), || async { Ok(()) }).await;
+            assert_eq!(expired, Err(code.to_string()));
+        }
+    }
+
+    #[tokio::test]
+    async fn login_callback_restarts_verification_and_window_close_cancels_it() {
+        let login = watch::Sender::new(LoginPhase::AwaitingUser(
+            Instant::now() + LOGIN_WAIT_TIMEOUT,
+        ));
+        let started = tokio::sync::Notify::new();
+        let verify = wait_for_login(login.subscribe(), || async {
+            started.notify_one();
+            std::future::pending::<Result<(), String>>().await
+        });
+        let events = async {
+            started.notified().await;
+            mark_login_callback(&login);
+            started.notified().await;
+            login.send_replace(LoginPhase::Closed);
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(verify, events)
+        })
+        .await
+        .expect("关窗应结束在途验证");
+        assert_eq!(result, Ok(None));
+    }
+
+    #[test]
+    fn self_profile_uses_current_session_and_anonymous_response_is_not_accepted() {
+        let auth = auth_from_cookies(&[
+            cookie("qqmusic_key", "test-key"),
+            cookie("qqmusic_uin", "12345"),
+        ])
+        .expect("auth");
+        let url = self_profile_url(&auth).expect("current account endpoint");
+        let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(url.host_str(), Some("c.y.qq.com"));
+        assert_eq!(query.get("userid").map(|value| value.as_ref()), Some("0"));
+        assert_eq!(
+            query.get("loginUin").map(|value| value.as_ref()),
+            Some("12345")
+        );
+        assert_eq!(data_object(json!({"code": 1000})), Err(QqError::Expired));
     }
 
     #[test]

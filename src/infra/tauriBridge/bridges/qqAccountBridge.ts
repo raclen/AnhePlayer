@@ -35,9 +35,12 @@ export function registerQqAccountBridge(): void {
     let cachedStatus: IQqAccountStatus = DISCONNECTED;
     let loginTask: Promise<'connected' | 'cancelled'> | null = null;
     let generation = 0;
+    let statusSequence = 0;
     let signingOut = false;
 
     const emit = (status: IQqAccountStatus) => {
+        // 登录/退出广播优先于在途查询，迟到的读取或失败回退不能覆盖新状态。
+        statusSequence++;
         cachedStatus = status;
         for (const listener of listeners) {
             try {
@@ -67,8 +70,9 @@ export function registerQqAccountBridge(): void {
     const refreshStatus = async (force = false): Promise<IQqAccountStatus> => {
         if (signingOut) return DISCONNECTED;
         const started = generation;
+        const sequence = ++statusSequence;
         const status = await readSession(cachedStatus, force);
-        if (started !== generation) return cachedStatus;
+        if (started !== generation || sequence !== statusSequence) return cachedStatus;
         cachedStatus = status;
         return status;
     };
@@ -113,9 +117,7 @@ export function registerQqAccountBridge(): void {
                 return 'connected';
             }
 
-            // 用户关窗但可能仍保留旧账号：重新对齐一次前端状态。
-            const current = await refreshStatus();
-            if (started === generation) emit(current);
+            // 未拿到已验证资料就取消，保留已有状态，不用额外资料查询拖住关窗反馈。
             return 'cancelled';
         } finally {
             await tauriInvoke(QQ_COMMANDS.loginClose).catch(() => {});
@@ -126,11 +128,11 @@ export function registerQqAccountBridge(): void {
         getStatus: refreshStatus,
 
         openLogin: () => {
+            if (signingOut) return Promise.resolve('cancelled');
             if (loginTask) {
-                void tauriInvoke(QQ_COMMANDS.loginOpen).catch(() => {});
+                void tauriInvoke(QQ_COMMANDS.loginOpen, { focusExisting: true }).catch(() => {});
                 return loginTask;
             }
-            if (signingOut) return Promise.resolve('cancelled');
             loginTask = runLogin().finally(() => {
                 loginTask = null;
             });

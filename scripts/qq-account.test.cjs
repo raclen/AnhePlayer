@@ -1,4 +1,4 @@
-// QQ 账号 DTO 归一化与侧边栏偏好升级的非 UI 测试。
+// QQ 登录 IPC、账号 DTO 归一化与侧边栏偏好升级的非 UI 测试。
 // 使用内存对象验证协议容错，不启动应用、不读取账号 Cookie。
 /* eslint-disable @typescript-eslint/no-require-imports */
 const assert = require('node:assert/strict');
@@ -48,6 +48,16 @@ function accountBridge(invoke) {
     return windowObject[qqConstants.CONTEXT_BRIDGE_KEY];
 }
 
+function deferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((resolvePromise, rejectPromise) => {
+        resolve = resolvePromise;
+        reject = rejectPromise;
+    });
+    return { promise, resolve, reject };
+}
+
 test('QQ 官方网页登录 IPC 不传多余方式参数，验证后只返回展示资料', async () => {
     const calls = [];
     const bridge = accountBridge(async (command, args) => {
@@ -65,6 +75,10 @@ test('QQ 官方网页登录 IPC 不传多余方式参数，验证后只返回展
         args: undefined,
     });
     assert.equal(calls.at(-1).command, qqConstants.QQ_COMMANDS.loginClose);
+    assert.equal(
+        calls.some(({ command }) => command === qqConstants.QQ_COMMANDS.session),
+        false,
+    );
     assert.deepEqual(statuses, [
         {
             connected: true,
@@ -86,6 +100,13 @@ test('QQ 并发登录入口只共用一次官方授权等待，重复触发时�
     const first = bridge.openLogin();
     const second = bridge.openLogin();
     assert.equal(first, second);
+    assert.deepEqual(
+        calls.filter(({ command }) => command === qqConstants.QQ_COMMANDS.loginOpen),
+        [
+            { command: qqConstants.QQ_COMMANDS.loginOpen, args: undefined },
+            { command: qqConstants.QQ_COMMANDS.loginOpen, args: { focusExisting: true } },
+        ],
+    );
     finish({ userId: '12345', nickname: '当前账号' });
     assert.equal(await first, 'connected');
     assert.equal(
@@ -110,6 +131,138 @@ test('QQ 退出后丢弃迟到的登录资料，不重新连接旧账号', async
     finish({ userId: '12345', nickname: '旧账号' });
     assert.equal(await login, 'cancelled');
     assert.deepEqual(statuses, [{ connected: false, profile: null }]);
+});
+
+for (const failedRead of [false, true]) {
+    test(`QQ 登录成功后丢弃迟到的${failedRead ? '失败回退' : '未登录状态'}查询`, async () => {
+        const wait = deferred();
+        const session = deferred();
+        const bridge = accountBridge(async (command) => {
+            if (command === qqConstants.QQ_COMMANDS.loginWait) return wait.promise;
+            if (command === qqConstants.QQ_COMMANDS.session) return session.promise;
+            return null;
+        });
+        const statuses = [];
+        bridge.onStatusChanged((status) => statuses.push(status));
+        const login = bridge.openLogin();
+        const statusRead = bridge.getStatus(false);
+        wait.resolve({ userId: '12345', nickname: '已验证账号' });
+        assert.equal(await login, 'connected');
+        if (failedRead) {
+            session.reject(new Error('资料查询暂不可用'));
+        } else {
+            session.resolve(null);
+        }
+        const current = await statusRead;
+        assert.equal(current.connected, true);
+        assert.equal(current.profile.userId, '12345');
+        assert.deepEqual(statuses, [current]);
+    });
+}
+
+test('QQ 关窗取消不等待资料接口，未验证不报成功，且可立即重试', async () => {
+    const slowSession = deferred();
+    let waits = 0;
+    let sessionReads = 0;
+    let closes = 0;
+    const bridge = accountBridge(async (command) => {
+        if (command === qqConstants.QQ_COMMANDS.session) {
+            sessionReads++;
+            return slowSession.promise;
+        }
+        if (command === qqConstants.QQ_COMMANDS.loginWait) {
+            return ++waits === 1 ? null : { userId: '12345', nickname: '重试账号' };
+        }
+        if (command === qqConstants.QQ_COMMANDS.loginClose) closes++;
+        return null;
+    });
+    const statuses = [];
+    bridge.onStatusChanged((status) => statuses.push(status));
+    const cancelled = await Promise.race([
+        bridge.openLogin(),
+        new Promise((resolve) => setImmediate(() => resolve('still-pending'))),
+    ]);
+    assert.equal(cancelled, 'cancelled');
+    assert.equal(sessionReads, 0);
+    assert.deepEqual(statuses, []);
+    assert.equal(await bridge.openLogin(), 'connected');
+    assert.equal(statuses.length, 1);
+    assert.equal(statuses[0].profile.userId, '12345');
+    assert.equal(waits, 2);
+    assert.equal(closes, 2);
+});
+
+test('QQ 登录等待返回缺少账号标识的资料时仍视为取消', async () => {
+    const bridge = accountBridge(async (command) =>
+        command === qqConstants.QQ_COMMANDS.loginWait ? { nickname: '未验证资料' } : null,
+    );
+    const statuses = [];
+    bridge.onStatusChanged((status) => statuses.push(status));
+    assert.equal(await bridge.openLogin(), 'cancelled');
+    assert.deepEqual(statuses, []);
+});
+
+for (const code of ['QQ_LOGIN_CALLBACK_FAILED', 'QQ_LOGIN_TIMEOUT']) {
+    test(`QQ 登录失败保留稳定码 ${code}，关闭任务后可以重试`, async () => {
+        let waits = 0;
+        let closes = 0;
+        const bridge = accountBridge(async (command) => {
+            if (command === qqConstants.QQ_COMMANDS.loginWait) {
+                if (++waits === 1) throw code;
+                return { userId: '12345', nickname: '重试账号' };
+            }
+            if (command === qqConstants.QQ_COMMANDS.loginClose) closes++;
+            return null;
+        });
+        const statuses = [];
+        bridge.onStatusChanged((status) => statuses.push(status));
+        await assert.rejects(bridge.openLogin(), (error) => error === code);
+        assert.deepEqual(statuses, []);
+        assert.equal(closes, 1);
+        assert.equal(await bridge.openLogin(), 'connected');
+        assert.equal(closes, 2);
+        assert.equal(statuses.length, 1);
+    });
+}
+
+test('QQ 网络错误不会广播成功，任务释放后可以重新登录', async () => {
+    let waits = 0;
+    let closes = 0;
+    const bridge = accountBridge(async (command) => {
+        if (command === qqConstants.QQ_COMMANDS.loginWait) {
+            if (++waits === 1) throw new Error('网络暂不可用');
+            return { userId: '12345' };
+        }
+        if (command === qqConstants.QQ_COMMANDS.loginClose) closes++;
+        return null;
+    });
+    const statuses = [];
+    bridge.onStatusChanged((status) => statuses.push(status));
+    await assert.rejects(bridge.openLogin(), /网络暂不可用/);
+    assert.deepEqual(statuses, []);
+    assert.equal(closes, 1);
+    assert.equal(await bridge.openLogin(), 'connected');
+    assert.equal(closes, 2);
+});
+
+test('QQ 退出期间重复登录不重新打开窗口，也不复用旧的授权等待', async () => {
+    const wait = deferred();
+    const logoutWait = deferred();
+    let opens = 0;
+    const bridge = accountBridge(async (command) => {
+        if (command === qqConstants.QQ_COMMANDS.loginOpen) opens++;
+        if (command === qqConstants.QQ_COMMANDS.loginWait) return wait.promise;
+        if (command === qqConstants.QQ_COMMANDS.logout) return logoutWait.promise;
+        return null;
+    });
+    const login = bridge.openLogin();
+    const logout = bridge.logout();
+    assert.equal(await bridge.openLogin(), 'cancelled');
+    assert.equal(opens, 1);
+    logoutWait.resolve(null);
+    await logout;
+    wait.resolve({ userId: '12345', nickname: '旧账号' });
+    assert.equal(await login, 'cancelled');
 });
 
 test('QQ 原始歌曲字段归一化为 tx 播放所需字段', () => {
