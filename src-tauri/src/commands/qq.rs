@@ -421,6 +421,10 @@ fn is_expired_cookie(cookie: &Cookie<'static>) -> bool {
 }
 
 /// 登录窗口与主窗口共享应用的 WebView 数据目录，不读取外部浏览器。
+///
+/// 不逐地址调用 `cookies_for_url`：macOS（WKWebView）只返回域与地址精确相等的 Cookie，
+/// 读不到 `Domain=qq.com` 这类父域会话，而 QQ 音乐的 `qqmusic_key` 恰好写在父域上，
+/// 于是登录成功后仍被判为未登录。这里改为读取完整集合并按 RFC 6265 自行匹配域与路径。
 async fn read_cookie_scopes(
     app: &AppHandle,
     include_logout_domain: bool,
@@ -433,20 +437,64 @@ async fn read_cookie_scopes(
         .map(|origin| Url::parse(origin).map_err(|_| "internal origin invalid".to_string()))
         .collect::<Result<_, _>>()?;
     tauri::async_runtime::spawn_blocking(move || {
-        urls.into_iter()
-            .map(|url| {
-                let mut cookies = window
-                    .cookies_for_url(url)
-                    .map_err(|_| "读取 QQ 音乐会话失败".to_string())?;
-                cookies.retain(|cookie| !is_expired_cookie(cookie));
-                // 同一地址下，具体的音乐域优先于父域的历史 Cookie。
-                cookies.sort_by_key(|cookie| cookie_domain_priority(cookie.domain()));
-                Ok(cookies)
-            })
-            .collect::<Result<_, String>>()
+        let all = window
+            .cookies()
+            .map_err(|_| "读取 QQ 音乐会话失败".to_string())?;
+        Ok(urls
+            .into_iter()
+            .map(|url| scope_cookies(&all, &url))
+            .collect())
     })
     .await
     .map_err(|_| "读取 QQ 音乐会话失败".to_string())?
+}
+
+/// 某个官方地址可见的 Cookie：域与路径按 RFC 6265 匹配，具体的音乐域优先于父域。
+fn scope_cookies(all: &[Cookie<'static>], url: &Url) -> Vec<Cookie<'static>> {
+    let host = url.host_str().unwrap_or_default();
+    let path = url.path();
+    let mut cookies: Vec<Cookie<'static>> = all
+        .iter()
+        .filter(|cookie| !is_expired_cookie(cookie))
+        .filter(|cookie| {
+            cookie
+                .domain()
+                .is_some_and(|domain| domain_matches(host, domain))
+        })
+        .filter(|cookie| path_matches(path, cookie.path().unwrap_or("/")))
+        .cloned()
+        .collect();
+    cookies.sort_by_key(|cookie| cookie_domain_priority(cookie.domain()));
+    cookies
+}
+
+/// RFC 6265 §5.1.3：Cookie 域等于主机名，或主机名是它的子域。
+fn domain_matches(host: &str, cookie_domain: &str) -> bool {
+    let host = host.trim_matches('.').to_ascii_lowercase();
+    let domain = cookie_domain.trim_matches('.').to_ascii_lowercase();
+    if host.is_empty() || domain.is_empty() {
+        return false;
+    }
+    host == domain
+        || (host.len() > domain.len()
+            && host.ends_with(&domain)
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+}
+
+/// RFC 6265 §5.1.4：请求路径等于 Cookie 路径，或以其为前缀且后接 `/`。
+fn path_matches(request_path: &str, cookie_path: &str) -> bool {
+    if cookie_path.is_empty() || cookie_path == "/" {
+        return true;
+    }
+    let request_path = if request_path.is_empty() {
+        "/"
+    } else {
+        request_path
+    };
+    request_path == cookie_path
+        || (request_path.starts_with(cookie_path)
+            && (cookie_path.ends_with('/')
+                || request_path.as_bytes().get(cookie_path.len()) == Some(&b'/')))
 }
 
 fn cookie_domain_priority(domain: Option<&str>) -> u8 {
@@ -2233,6 +2281,62 @@ mod tests {
         cookies.sort_by_key(|c| cookie_domain_priority(c.domain()));
         let auth = auth_from_cookies(&cookies).expect("auth");
         assert_eq!(auth.key, "new-key");
+    }
+
+    #[test]
+    fn parent_domain_session_cookie_is_visible_for_subdomain_scope() {
+        // macOS 的 cookies_for_url 只按精确域过滤，QQ 音乐把会话写在父域 qq.com 上，
+        // 这里要求父域 Cookie 对 y.qq.com 地址同样可见。
+        let mut key = cookie("qqmusic_key", "key-value");
+        key.set_domain("qq.com");
+        let mut uin = cookie("qqmusic_uin", "123456789");
+        uin.set_domain("qq.com");
+        let mut anonymous = cookie("ts_uid", "1");
+        anonymous.set_domain("y.qq.com");
+        let mut foreign = cookie("MUSIC_U", "netease-session");
+        foreign.set_domain("music.163.com");
+        let all = vec![key, uin, anonymous, foreign];
+
+        let scope = Url::parse("https://y.qq.com/").expect("valid url");
+        let cookies = scope_cookies(&all, &scope);
+        let visible: Vec<&str> = cookies.iter().map(Cookie::name).collect();
+        // y.qq.com 自己的 Cookie 排在前，父域会话紧随其后，其他站点不得混入。
+        assert_eq!(visible, ["ts_uid", "qqmusic_key", "qqmusic_uin"]);
+        assert_eq!(auth_from_cookies(&cookies).expect("auth").uid, "123456789");
+    }
+
+    #[test]
+    fn logout_scope_only_sees_parent_domain_cookies() {
+        let mut key = cookie("qqmusic_key", "key-value");
+        key.set_domain(".qq.com");
+        let mut anonymous = cookie("ts_uid", "1");
+        anonymous.set_domain("y.qq.com");
+        let all = vec![key, anonymous];
+
+        let scope = Url::parse("https://qq.com/").expect("valid url");
+        let cookies = scope_cookies(&all, &scope);
+        let visible: Vec<&str> = cookies.iter().map(Cookie::name).collect();
+        assert_eq!(visible, ["qqmusic_key"]);
+    }
+
+    #[test]
+    fn domain_matching_follows_rfc6265_boundaries() {
+        assert!(domain_matches("y.qq.com", "qq.com"));
+        assert!(domain_matches("y.qq.com", ".qq.com"));
+        assert!(domain_matches("qq.com", "qq.com"));
+        assert!(!domain_matches("notqq.com", "qq.com"));
+        assert!(!domain_matches("qq.com", "y.qq.com"));
+        assert!(!domain_matches("y.qq.com", ""));
+    }
+
+    #[test]
+    fn path_matching_follows_rfc6265_boundaries() {
+        assert!(path_matches("/n/ryqq_v2/profile/", "/"));
+        assert!(path_matches("/", ""));
+        assert!(path_matches("/a/b", "/a"));
+        assert!(path_matches("/a", "/a"));
+        assert!(!path_matches("/ab", "/a"));
+        assert!(!path_matches("/", "/a"));
     }
 
     #[test]
