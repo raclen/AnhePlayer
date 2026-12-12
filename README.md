@@ -1,3 +1,6 @@
+> [!WARNING]
+> **本仓库已归档，不再接受 Issue 和 Pull Request。** 桌面端已迁移至新主仓库 [raclen/AnhePlayer-Desktop](https://github.com/raclen/AnhePlayer-Desktop)，请前往新仓库反馈问题、提交 PR 与获取最新版本。本仓库仅保留历史版本与记录，不再更新。
+
 <div align="center">
 
 <img src="./res/logo.svg" width="96" height="96" alt="AnhePlayer Logo" />

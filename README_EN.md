@@ -1,3 +1,6 @@
+> [!WARNING]
+> **This repository has been archived and no longer accepts issues or pull requests.** Desktop development has moved to the new main repository [raclen/AnhePlayer-Desktop](https://github.com/raclen/AnhePlayer-Desktop). Please go there to report issues, submit pull requests, and get the latest releases. This repository is kept read-only for historical reference.
+
 <div align="center">
 
 <img src="./res/logo.svg" width="96" height="96" alt="AnhePlayer logo" />
