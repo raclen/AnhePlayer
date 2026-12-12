@@ -20,6 +20,30 @@
         bottom: calc(var(--size-player-h) + 6px); // 72px + 6px progress padding
     }
 
+    // 全屏播放详情页打开时：抬高层级至全屏页上方、贴边全高并沿用深色语义色
+    &.l-queue-drawer--fullscreen.drawer {
+        --color-bg-base: rgb(18, 18, 18);
+        --color-bg-drawer: rgba(24, 24, 27, 0.92);
+        --color-bg-surface: rgba(255, 255, 255, 0.06);
+        --color-fill-neutral: rgba(255, 255, 255, 0.1);
+        --color-fill-subtle: rgba(255, 255, 255, 0.06);
+        --color-fill-subtle-hover: rgba(255, 255, 255, 0.12);
+        --color-text-primary: rgb(255, 255, 255);
+        --color-text-secondary: rgb(161, 161, 170);
+        --color-text-muted: rgba(255, 255, 255, 0.6);
+        --color-text-placeholder: rgba(255, 255, 255, 0.5);
+        --color-text-disabled: rgba(255, 255, 255, 0.3);
+        --color-border-default: rgba(255, 255, 255, 0.08);
+        --color-border-subtle: rgba(255, 255, 255, 0.06);
+        --color-border-focus: rgba(255, 255, 255, 0.2);
+        --color-status-danger-bg: rgba(239, 68, 68, 0.14);
+        --color-status-danger-text: rgba(239, 68, 68, 0.9);
+
+        top: 0;
+        bottom: 0;
+        z-index: calc(var(--z-fullscreen) + 10);
+    }
+
     // ── 覆盖 Drawer 默认 body padding（我们自己管内边距） ──
     .drawer__body {
         padding: 0;

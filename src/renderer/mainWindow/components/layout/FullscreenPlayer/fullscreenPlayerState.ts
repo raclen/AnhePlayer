@@ -7,6 +7,7 @@
 //
 
 import { atom, getDefaultStore } from 'jotai';
+import { closeQueueDrawer } from '../QueueDrawer/queueDrawerState';
 
 // ────────────────────────────────────────────────────────────────────────────
 // Atom
@@ -22,10 +23,14 @@ const store = getDefaultStore();
 
 /** 关闭全屏播放器 */
 export function closeFullscreenPlayer(): void {
+    // 切换全屏视图前同步收起播放队列，避免退回主界面时抽屉残留
+    closeQueueDrawer();
     store.set(fullscreenPlayerOpenAtom, false);
 }
 
 /** 打开全屏播放器 */
 export function openFullscreenPlayer(): void {
+    // 进入全屏视图前收起主界面已打开的播放队列，避免遮挡新打开的详情页
+    closeQueueDrawer();
     store.set(fullscreenPlayerOpenAtom, true);
 }

@@ -30,6 +30,7 @@ import {
 } from '@renderer/mainWindow/core/trackPlayer/queueSearch';
 import Drawer from '../../ui/Drawer';
 import { Input } from '../../ui/Input';
+import { fullscreenPlayerOpenAtom } from '../FullscreenPlayer/fullscreenPlayerState';
 import { queueDrawerOpenAtom, closeQueueDrawer } from './queueDrawerState';
 import './index.scss';
 import { showContextMenu } from '../../ui/ContextMenu/contextMenuManager';
@@ -180,6 +181,13 @@ const queueItemKey = (_index: number, entry: QueueSearchEntry) => entry.index;
  */
 export default function QueueDrawer() {
     const open = useAtomValue(queueDrawerOpenAtom);
+    const fullscreenOpen = useAtomValue(fullscreenPlayerOpenAtom);
+    // 锁住本次打开时的形态，避免进出全屏页时正在滑出退场的抽屉跳变定位与层级
+    const [fullscreenMode, setFullscreenMode] = useState(fullscreenOpen);
+    if (open && fullscreenMode !== fullscreenOpen) {
+        setFullscreenMode(fullscreenOpen);
+    }
+
     return (
         <Drawer
             open={open}
@@ -187,7 +195,7 @@ export default function QueueDrawer() {
             closable={false}
             showOverlay={false}
             closeOnClickOutside
-            className="l-queue-drawer"
+            className={cn('l-queue-drawer', fullscreenMode && 'l-queue-drawer--fullscreen')}
         >
             <QueueBrowser />
         </Drawer>

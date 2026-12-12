@@ -5,7 +5,7 @@
 import { useState, useEffect, useCallback, useRef, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronDown, MoreHorizontal, Languages } from 'lucide-react';
+import { ChevronDown, MoreHorizontal, Languages, ListMusic } from 'lucide-react';
 import { DesktopLyric } from '@renderer/common/icons';
 import { atom } from 'jotai';
 import { useAtomValue } from 'jotai/react';
@@ -18,6 +18,11 @@ import { useCurrentMusic } from '@renderer/mainWindow/core/trackPlayer/hooks';
 import { currentLyricAtom, currentMusicAtom } from '@renderer/mainWindow/core/trackPlayer/store';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { syncKV, type PlayerViewStyle } from '@renderer/common/kvStore';
+import {
+    queueDrawerOpenAtom,
+    toggleQueueDrawer,
+    closeQueueDrawer,
+} from '../QueueDrawer/queueDrawerState';
 import { fullscreenPlayerOpenAtom, closeFullscreenPlayer } from './fullscreenPlayerState';
 import { useLyricLayoutScale } from './useLyricLayoutScale';
 import LyricPanel from './LyricPanel';
@@ -49,6 +54,7 @@ const hasLyricTranslationAtom = atom((get) => {
  */
 const FullscreenPlayer = memo(function FullscreenPlayer() {
     const open = useAtomValue(fullscreenPlayerOpenAtom);
+    const queueOpen = useAtomValue(queueDrawerOpenAtom);
     const currentMusic = useCurrentMusic();
     const isLive = isRadioMedia(currentMusic);
     const { t } = useTranslation();
@@ -74,9 +80,9 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
         () => syncKV.get('player.showLyricTranslation') ?? true,
     );
 
-    // Escape 关闭
+    // Escape 关闭（播放列表抽屉打开时让抽屉优先响应 Escape）
     useEffect(() => {
-        if (!open) return;
+        if (!open || queueOpen) return;
         const handler = (e: KeyboardEvent) => {
             if (e.key === 'Escape' && !e.defaultPrevented) {
                 e.stopPropagation();
@@ -85,7 +91,7 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
         };
         window.addEventListener('keydown', handler);
         return () => window.removeEventListener('keydown', handler);
-    }, [open]);
+    }, [open, queueOpen]);
 
     // 关闭时收起设置面板
     useEffect(() => {
@@ -124,6 +130,16 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
     const handleTranslationToggle = useCallback(() => {
         handleShowTranslationChange(!showTranslation);
     }, [showTranslation, handleShowTranslationChange]);
+
+    const handleQueueToggle = useCallback(() => {
+        setSettingsOpen(false);
+        toggleQueueDrawer();
+    }, []);
+
+    const handleSettingsToggle = useCallback(() => {
+        closeQueueDrawer();
+        setSettingsOpen((prev) => !prev);
+    }, []);
 
     return createPortal(
         <AnimatePresence>
@@ -225,72 +241,93 @@ const FullscreenPlayer = memo(function FullscreenPlayer() {
                                     />
                                 )}
 
-                                {/* 右下角工具栏：翻译 / 桌面歌词 / 设置 */}
-                                <div
-                                    className="l-fullscreen-player__settings-anchor"
-                                    hidden={isLive}
-                                >
+                                {/* 右下角工具栏：翻译 / 桌面歌词 / 播放列表 / 设置 */}
+                                <div className="l-fullscreen-player__settings-anchor">
+                                    {!isLive && (
+                                        <>
+                                            <button
+                                                className={cn(
+                                                    'l-fullscreen-player__tool-btn',
+                                                    showTranslation &&
+                                                        hasTranslation &&
+                                                        'is-active',
+                                                    !hasTranslation && 'is-disabled',
+                                                )}
+                                                type="button"
+                                                title={
+                                                    !hasTranslation
+                                                        ? t('lyric.no_translation')
+                                                        : showTranslation
+                                                          ? t('lyric.hide_translation')
+                                                          : t('lyric.show_translation')
+                                                }
+                                                aria-label={t('lyric.translation')}
+                                                aria-pressed={showTranslation && hasTranslation}
+                                                disabled={!hasTranslation}
+                                                onClick={handleTranslationToggle}
+                                            >
+                                                <Languages size={16} />
+                                            </button>
+                                            <button
+                                                className={cn(
+                                                    'l-fullscreen-player__tool-btn',
+                                                    desktopLyricEnabled && 'is-active',
+                                                )}
+                                                type="button"
+                                                title={
+                                                    desktopLyricEnabled
+                                                        ? t('lyric.close_desktop')
+                                                        : t('lyric.open_desktop')
+                                                }
+                                                aria-label={t('playback.desktop_lyric')}
+                                                aria-pressed={!!desktopLyricEnabled}
+                                                onClick={handleDesktopLyricToggle}
+                                            >
+                                                <DesktopLyric size={16} />
+                                            </button>
+                                        </>
+                                    )}
                                     <button
                                         className={cn(
                                             'l-fullscreen-player__tool-btn',
-                                            showTranslation && hasTranslation && 'is-active',
-                                            !hasTranslation && 'is-disabled',
+                                            queueOpen && 'is-active',
                                         )}
+                                        data-click-outside-ignore
                                         type="button"
-                                        title={
-                                            !hasTranslation
-                                                ? t('lyric.no_translation')
-                                                : showTranslation
-                                                  ? t('lyric.hide_translation')
-                                                  : t('lyric.show_translation')
-                                        }
-                                        aria-label={t('lyric.translation')}
-                                        aria-pressed={showTranslation && hasTranslation}
-                                        disabled={!hasTranslation}
-                                        onClick={handleTranslationToggle}
+                                        title={t('playback.show_queue')}
+                                        aria-label={t('playback.show_queue')}
+                                        aria-pressed={queueOpen}
+                                        onClick={handleQueueToggle}
                                     >
-                                        <Languages size={16} />
+                                        <ListMusic size={16} />
                                     </button>
-                                    <button
-                                        className={cn(
-                                            'l-fullscreen-player__tool-btn',
-                                            desktopLyricEnabled && 'is-active',
-                                        )}
-                                        type="button"
-                                        title={
-                                            desktopLyricEnabled
-                                                ? t('lyric.close_desktop')
-                                                : t('lyric.open_desktop')
-                                        }
-                                        aria-label={t('playback.desktop_lyric')}
-                                        aria-pressed={!!desktopLyricEnabled}
-                                        onClick={handleDesktopLyricToggle}
-                                    >
-                                        <DesktopLyric size={16} />
-                                    </button>
-                                    <button
-                                        ref={settingsTriggerRef}
-                                        type="button"
-                                        className={cn(
-                                            'l-fullscreen-player__settings-trigger',
-                                            settingsOpen && 'is-active',
-                                        )}
-                                        onClick={() => setSettingsOpen((prev) => !prev)}
-                                        title={t('lyric.settings')}
-                                        aria-label={t('lyric.settings')}
-                                    >
-                                        <MoreHorizontal size={16} />
-                                    </button>
+                                    {!isLive && (
+                                        <>
+                                            <button
+                                                ref={settingsTriggerRef}
+                                                type="button"
+                                                className={cn(
+                                                    'l-fullscreen-player__settings-trigger',
+                                                    settingsOpen && 'is-active',
+                                                )}
+                                                onClick={handleSettingsToggle}
+                                                title={t('lyric.settings')}
+                                                aria-label={t('lyric.settings')}
+                                            >
+                                                <MoreHorizontal size={16} />
+                                            </button>
 
-                                    <LyricSettingsPopover
-                                        open={settingsOpen}
-                                        onClose={handleSettingsClose}
-                                        triggerRef={settingsTriggerRef}
-                                        fontScale={fontScale}
-                                        onFontScaleChange={setFontScale}
-                                        lineSpacing={lineSpacing}
-                                        onLineSpacingChange={setLineSpacing}
-                                    />
+                                            <LyricSettingsPopover
+                                                open={settingsOpen}
+                                                onClose={handleSettingsClose}
+                                                triggerRef={settingsTriggerRef}
+                                                fontScale={fontScale}
+                                                onFontScaleChange={setFontScale}
+                                                lineSpacing={lineSpacing}
+                                                onLineSpacingChange={setLineSpacing}
+                                            />
+                                        </>
+                                    )}
                                 </div>
                             </div>
                         </div>
