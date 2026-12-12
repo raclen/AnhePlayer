@@ -2,8 +2,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { releaseDownloadBase, resolveRepositoryTarget } from './desktop-updater-manifest-lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const [, , repositoryArg, ...extraArgs] = process.argv;
+assert.equal(
+    extraArgs.length,
+    0,
+    '参数过多：用法 node scripts/verify-updater-assets.mjs [repository]',
+);
+// 与生成脚本相同的目标解析：显式参数 > GITHUB_REPOSITORY > 新主库。
+const repository = resolveRepositoryTarget(repositoryArg, process.env);
 const info = JSON.parse(fs.readFileSync(path.join(root, 'release/version.json'), 'utf8'));
 const bundle = path.join(root, 'src-tauri/target/release/bundle');
 const config = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri/tauri.conf.json'), 'utf8'));
@@ -44,13 +53,16 @@ if (process.env.GITHUB_REF?.startsWith('refs/tags/v')) {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'latest.json'), 'utf8'));
     assert.equal(manifest.version, info.version);
     assert.equal(manifest.notes, info.changeLog.join('\n'));
+    const releaseBase = releaseDownloadBase(repository, `v${info.version}`);
     for (const target of ['windows-x86_64', 'windows-x86_64-nsis', 'windows-x86_64-msi']) {
         const entry = manifest.platforms[target];
         assert.ok(entry, `缺少 ${target} 更新项`);
         const url = new URL(entry.url);
         assert.equal(url.origin, 'https://github.com');
+        // tauri-action 生成的初始清单必须指向本轮目标仓库，不能混用新旧库。
         assert.ok(
-            url.pathname.startsWith(`/raclen/AnhePlayer/releases/download/v${info.version}/`),
+            entry.url.startsWith(releaseBase),
+            `${target} 未指向 ${repository} 的 v${info.version} Release`,
         );
         const name = decodeURIComponent(url.pathname.split('/').at(-1));
         assert.ok(assets.has(name), `${target} 引用了本轮构建以外的安装包`);

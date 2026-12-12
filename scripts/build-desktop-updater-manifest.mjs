@@ -2,8 +2,21 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+    LEGACY_REPOSITORY,
+    buildTransitionManifests,
+    renderUpdaterManifest,
+    resolveRepositoryTarget,
+} from './desktop-updater-manifest-lib.mjs';
 
-const [, , artifactDir, tag] = process.argv;
+const [, , artifactDir, tag, repositoryArg, ...extraArgs] = process.argv;
+assert.equal(
+    extraArgs.length,
+    0,
+    '参数过多：用法 node scripts/build-desktop-updater-manifest.mjs <artifactDir> <tag> [repository]',
+);
+// 显式仓库参数 > GITHUB_REPOSITORY > 新主库；其他仓库一律报错，不做静默回退。
+const mainRepository = resolveRepositoryTarget(repositoryArg, process.env);
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const { version, changeLog } = readJson('release/version.json');
 const config = readJson('src-tauri/tauri.conf.json');
@@ -37,36 +50,26 @@ function signedAsset(group, suffix) {
     execFileSync('minisign', ['-V', '-m', file, '-p', keyFile, '-x', decodedSignature], {
         stdio: 'inherit',
     });
-    return {
-        url: `https://github.com/raclen/AnhePlayer/releases/download/${tag}/${encodeURIComponent(path.basename(file))}`,
-        signature,
-    };
+    return { fileName: path.basename(file), signature };
 }
 
-assert.ok(find(path.join(artifactDir, mac), `_${version}_aarch64.dmg`));
-const nsis = signedAsset(windows, `_${version}_x64-setup.exe`);
-const msi = signedAsset(windows, `_${version}_x64_en-US.msi`);
-const deb = signedAsset(linux, `_${version}_amd64.deb`);
 // macOS 更新器使用 .app.tar.gz，不使用用户手动安装的 .dmg。
-const app = signedAsset(mac, '.app.tar.gz');
-fs.writeFileSync(
-    'latest.json',
-    JSON.stringify(
-        {
-            version,
-            notes: changeLog.join('\n'),
-            pub_date: new Date().toISOString(),
-            platforms: {
-                'windows-x86_64': nsis,
-                'windows-x86_64-nsis': nsis,
-                'windows-x86_64-msi': msi,
-                'linux-x86_64': deb,
-                'linux-x86_64-deb': deb,
-                'darwin-aarch64': app,
-                'darwin-aarch64-app': app,
-            },
-        },
-        null,
-        2,
-    ) + '\n',
+assert.ok(find(path.join(artifactDir, mac), `_${version}_aarch64.dmg`));
+const assets = {
+    nsis: signedAsset(windows, `_${version}_x64-setup.exe`),
+    msi: signedAsset(windows, `_${version}_x64_en-US.msi`),
+    deb: signedAsset(linux, `_${version}_amd64.deb`),
+    app: signedAsset(mac, '.app.tar.gz'),
+};
+const { latest, legacy } = buildTransitionManifests({
+    version,
+    notes: changeLog.join('\n'),
+    pubDate: new Date().toISOString(),
+    mainRepository,
+    assets,
+});
+fs.writeFileSync('latest.json', renderUpdaterManifest(latest));
+fs.writeFileSync('latest-legacy.json', renderUpdaterManifest(legacy));
+console.log(
+    `更新清单已生成：latest.json -> ${mainRepository}，latest-legacy.json -> ${LEGACY_REPOSITORY}`,
 );

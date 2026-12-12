@@ -8,11 +8,11 @@ Windows 桌面音乐播放器：管理本地曲库、导入洛雪歌单、切换
 
 [English](./README_EN.md) | 简体中文 | [Android 版](https://github.com/raclen/AnhePlayer-Mobile)
 
-[![License](https://img.shields.io/github/license/raclen/AnhePlayer?style=flat&color=blue)](./LICENSE)
-[![Version](https://img.shields.io/github/package-json/v/raclen/AnhePlayer?style=flat&color=orange)](./package.json)
-[![Release](https://img.shields.io/github/v/release/raclen/AnhePlayer?style=flat&color=green)](https://anhe-player.loc.cc)
+[![License](https://img.shields.io/github/license/raclen/AnhePlayer-Desktop?style=flat&color=blue)](./LICENSE)
+[![Version](https://img.shields.io/github/package-json/v/raclen/AnhePlayer-Desktop?style=flat&color=orange)](./package.json)
+[![Release](https://img.shields.io/github/v/release/raclen/AnhePlayer-Desktop?style=flat&color=green)](https://anhe-player.loc.cc)
 [![Downloads](https://img.shields.io/github/downloads/raclen/AnhePlayer/total?style=flat&color=brightgreen)](https://anhe-player.loc.cc)
-[![Stars](https://img.shields.io/github/stars/raclen/AnhePlayer?style=flat&color=yellow)](https://github.com/raclen/AnhePlayer/stargazers)
+[![Stars](https://img.shields.io/github/stars/raclen/AnhePlayer-Desktop?style=flat&color=yellow)](https://github.com/raclen/AnhePlayer-Desktop/stargazers)
 
 </div>
 
@@ -30,19 +30,28 @@ AnhePlayer 可以直接播放电脑上的音乐，读取音频文件中的封面
 
 已安装的用户可在 **设置 → 关于 → 检查更新** 下载新版，签名校验通过后再选择「安装并重启」。
 
+### 桌面端仓库迁移
+
+从 `v1.0.89` 过渡版起，[AnhePlayer-Desktop](https://github.com/raclen/AnhePlayer-Desktop) 成为桌面端主仓库。应用名称、用户数据标识和更新签名密钥不变。
+
+- [原仓库的历史版本下载](https://github.com/raclen/AnhePlayer/releases) 长期保留，不删除或改名。
+- 原仓库需要发布同签名的 `v1.0.89` 兼容过渡包；旧用户先从原入口升级，再由新仓库提供后续版本。不能仅把旧更新清单指向新仓库安装包。
+- 新旧仓库使用同一套安装包及签名，两份 `latest.json` 分别指向各自仓库。
+- [双仓库过渡版发布说明](./DESKTOP_TRANSITION_RELEASE.md) 记录发布顺序与验收门槛。这里描述的是过渡发布要求，不代表新仓库或兼容 Release 已上线。
+
 ## 功能模块
 
-| 模块           | 支持能力                                                                                                                                                                                     |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 本地曲库与歌词 | 扫描文件夹，按歌曲、歌手、专辑或目录浏览；支持内嵌封面与歌词、歌词搜索与关联、翻译、时间偏移和独立桌面歌词窗口。                                                                             |
-| 在线发现       | 启用音源后，即可在搜索页查询它支持的平台：酷狗、网易云、QQ 音乐、酷我、咪咕或汽水。汽水歌曲可翻页；酷狗、网易云、QQ 音乐另有不需登录的排行榜和热门歌单。 |
+| 模块           | 支持能力                                                                                                                                                                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 本地曲库与歌词 | 扫描文件夹，按歌曲、歌手、专辑或目录浏览；支持内嵌封面与歌词、歌词搜索与关联、翻译、时间偏移和独立桌面歌词窗口。                                                                                                                                              |
+| 在线发现       | 启用音源后，即可在搜索页查询它支持的平台：酷狗、网易云、QQ 音乐、酷我、咪咕或汽水。汽水歌曲可翻页；酷狗、网易云、QQ 音乐另有不需登录的排行榜和热门歌单。                                                                                                      |
 | 音乐账号       | 网易云通过官方独立窗口网页登录，显示私人雷达、每日推荐和本账号的歌单；QQ 音乐提供 QQ 扫码、微信扫码、网页登录三个官方入口，显示本账号的「猜你喜欢」以及创建或收藏的歌单。扫码未自动切换时可在官方页面手动选择。汽水账号专区暂不开放，公开搜索与播放不受影响。 |
-| 歌单管理       | 创建、重命名、收藏和搜索歌单；可以从洛雪歌单文件导入，也可以选择支持的平台导入歌单链接。                                                                                                     |
-| 播放与下载     | 支持播放队列、下一首播放、循环与随机、倍速和输出设备选择。播放连续 15 秒无进度时，可按设置换源重试、跳过或暂停；换源会尝试从中断位置续播。下载可设置目录、音质、并发数和文件名。             |
-| 在线电台       | 在地球或星云场景中探索电台，或按名称搜索；每页最多 40 个结果，点「加载更多电台」继续。可收藏电台、查看收听历史，并按地区、语言或码率筛选。                                                   |
-| 启动页与外观   | 在 **设置 → 定制 → 启动页** 选择我喜欢（默认）、本地音乐、最近播放、排行榜、热门歌单、网易云推荐或电台。下次启动生效，从托盘唤回不跳页。还可更换主题和修改侧边栏名称。 |
-| 扩展功能       | 在 **设置 → 扩展功能** 管理网易云推荐、QQ 音乐和电台的侧栏入口；QQ 音乐默认关闭。关闭入口不退出账号、不清除数据。汽水账号专区没有侧栏入口或设置开关，旧链接也不能进入；不影响已有公开搜索、播放与配置。 |
-| 备份与迁移     | 将数据备份到文件或 WebDAV，或从备份恢复；支持导入旧版数据。                                                                                                                                  |
+| 歌单管理       | 创建、重命名、收藏和搜索歌单；可以从洛雪歌单文件导入，也可以选择支持的平台导入歌单链接。                                                                                                                                                                      |
+| 播放与下载     | 支持播放队列、下一首播放、循环与随机、倍速和输出设备选择。播放连续 15 秒无进度时，可按设置换源重试、跳过或暂停；换源会尝试从中断位置续播。下载可设置目录、音质、并发数和文件名。                                                                              |
+| 在线电台       | 在地球或星云场景中探索电台，或按名称搜索；每页最多 40 个结果，点「加载更多电台」继续。可收藏电台、查看收听历史，并按地区、语言或码率筛选。                                                                                                                    |
+| 启动页与外观   | 在 **设置 → 定制 → 启动页** 选择我喜欢（默认）、本地音乐、最近播放、排行榜、热门歌单、网易云推荐或电台。下次启动生效，从托盘唤回不跳页。还可更换主题和修改侧边栏名称。                                                                                        |
+| 扩展功能       | 在 **设置 → 扩展功能** 管理网易云推荐、QQ 音乐和电台的侧栏入口；QQ 音乐默认关闭。关闭入口不退出账号、不清除数据。汽水账号专区没有侧栏入口或设置开关，旧链接也不能进入；不影响已有公开搜索、播放与配置。                                                       |
+| 备份与迁移     | 将数据备份到文件或 WebDAV，或从备份恢复；支持导入旧版数据。                                                                                                                                                                                                   |
 
 ## 导入歌单
 
@@ -120,8 +129,8 @@ my-theme/
 ### 快速开始
 
 ```bash
-git clone https://github.com/raclen/AnhePlayer.git
-cd AnhePlayer
+git clone https://github.com/raclen/AnhePlayer-Desktop.git
+cd AnhePlayer-Desktop
 pnpm install
 
 # 启动 Tauri v2 开发环境
@@ -160,7 +169,7 @@ Linux / macOS 同样先执行各自的原生构建与冒烟命令，再以 `ANHE
 
 项目通过 GitHub Actions 构建桌面安装包，验证与发版严格分开：
 
-- [`Tauri Build & Release`](./.github/workflows/tauri-build.yml)：仅推送 `v*` 标签才构建 Windows x64、Linux amd64 与 macOS arm64 安装包及签名更新资产，校验成功后公开 Release。`workflow_dispatch` 只验证 Windows 原生构建与编译并上传 artifact，跳过安装包打包，不创建 tag 或 Release。
+- [`Tauri Build & Release`](./.github/workflows/tauri-build.yml)：仅在 `raclen/AnhePlayer-Desktop` 推送 `v*` 标签才构建 Windows x64、Linux amd64 与 macOS arm64 安装包及签名更新资产，校验成功后公开 Release；旧库标签不再自动构建或发版。`workflow_dispatch` 只验证 Windows 原生构建与编译并上传 artifact，跳过安装包打包，不创建 tag 或 Release。
 - [`Linux & macOS Desktop Preview`](./.github/workflows/tauri-desktop-preview.yml)：可用 `workflow_dispatch` 验证 Linux / macOS 的 WMA 原生组件、预览安装包与启动冒烟，只上传 artifact，不发 Release；正式发版由上面的工作流调用，保留签名更新流程。
 - [`Desktop Check`](./.github/workflows/desktop-check.yml)：`master` 推送、面向 `master` 的 Pull Request 或手动执行时，验证 Windows WMA 组件及非 UI 回归、类型检查和 Rust 编译，不打包、不签名、不发版。
 
@@ -176,7 +185,9 @@ bash native/wma/build.sh source wma-source/anhe-wma-source-ffmpeg-8.1.4.tar.xz
 
 欢迎提交 Issue 和 Pull Request。开发前请先阅读 [贡献指南](./CONTRIBUTING.md)。
 
-## Star 趋势
+## 原仓库 Star 历史
+
+下图保留原仓库的历史统计，不代表新仓库继承了这些 Stars。
 
 [![Star History Chart](https://api.star-history.com/svg?repos=raclen/AnhePlayer&type=Date)](https://star-history.com/#raclen/AnhePlayer&Date)
 

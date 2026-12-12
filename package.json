@@ -1,7 +1,7 @@
 {
     "name": "anhe-player",
     "productName": "AnhePlayer",
-    "version": "1.0.88",
+    "version": "1.0.89",
     "description": "一个插件化的音乐播放器",
     "private": true,
     "scripts": {
@@ -23,13 +23,13 @@
         "AnhePlayer",
         "plugin"
     ],
-    "homepage": "https://github.com/raclen/AnhePlayer",
+    "homepage": "https://github.com/raclen/AnhePlayer-Desktop",
     "repository": {
         "type": "git",
-        "url": "https://github.com/raclen/AnhePlayer.git"
+        "url": "https://github.com/raclen/AnhePlayer-Desktop.git"
     },
     "bugs": {
-        "url": "https://github.com/raclen/AnhePlayer/issues"
+        "url": "https://github.com/raclen/AnhePlayer-Desktop/issues"
     },
     "author": {
         "name": "maotoumao",

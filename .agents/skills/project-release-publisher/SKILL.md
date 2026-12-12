@@ -9,6 +9,10 @@ Use this skill to publish AnhePlayer through the repository's current Tauri work
 
 ## Current Release Architecture
 
+从 `v1.0.89` 过渡版起，自动标签发版仅允许 `raclen/AnhePlayer-Desktop`。原 `raclen/AnhePlayer` 保留历史下载，兼容过渡 Release 必须在新库发布成功后，经明确批准使用同一套签名产物手动同步，不能重新构建或把新库清单直接复制到旧库。详见 `DESKTOP_TRANSITION_RELEASE.md`。
+
+发布前必须确认 `origin` 指向新主仓库；本地准备代码、提交或推送普通分支不等于获准创建新仓库、推送发版标签或同步旧库。缺少原签名私钥的安全备份时停止，不轮换客户端公钥。
+
 There is one workflow:
 
 - `.github/workflows/tauri-build.yml`
@@ -69,7 +73,7 @@ If the user did not specify a version, increment the patch version. Before using
 ```bash
 git tag -l v<VERSION>
 git ls-remote --tags origin refs/tags/v<VERSION>
-gh release view v<VERSION> --repo raclen/AnhePlayer \
+gh release view v<VERSION> --repo raclen/AnhePlayer-Desktop \
   --json tagName,name,isDraft,isPrerelease,url,assets 2>&1 || true
 ```
 
@@ -149,21 +153,23 @@ Pushing the tag is the release trigger. Do not use `workflow_dispatch` when the 
 Locate the run whose `headSha` equals the tagged commit, `headBranch` equals `v<VERSION>`, and event is `push`:
 
 ```bash
-gh run list --repo raclen/AnhePlayer --workflow tauri-build.yml --limit 5 \
+gh run list --repo raclen/AnhePlayer-Desktop --workflow tauri-build.yml --limit 5 \
   --json databaseId,headSha,headBranch,event,status,conclusion,createdAt,url,displayTitle
 ```
 
 Watch it to completion:
 
 ```bash
-gh run watch <RUN_ID> --repo raclen/AnhePlayer --exit-status
+gh run watch <RUN_ID> --repo raclen/AnhePlayer-Desktop --exit-status
 ```
 
 Keep the user informed while the run is active. Do not declare success while the workflow is still running.
 
-The current workflow has one expected job:
+The tag workflow builds Windows, Linux and macOS packages and publishes only after all required jobs succeed:
 
 - `build-tauri (windows-latest)`
+- `build-linux-macos`
+- `publish`
 
 Important steps include:
 
@@ -190,15 +196,15 @@ AnhePlayer_<VERSION>_x64_en-US.msi
 
 应用内更新从 1.0.42 开始接入：构建依赖 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` Secrets 与客户端内置公钥。签名必须绑定发布版本，禁止随意更换密钥。标签构建先创建草稿 Release，`verify-updater-assets.mjs` 校验安装包、签名和清单后才公开；dispatch 仅验证签名产物，不发布。旧版需先手动安装含 updater 的版本，之后再进行应用内升级。
 
-The workflow currently publishes Windows only. Do not expect macOS/Linux assets or a portable ZIP.
+The workflow also requires signed Linux amd64 and macOS arm64 updater assets and the corresponding WMA source archive. It saves `latest-legacy.json` as an `AnhePlayer-Legacy-Bridge-v<VERSION>` artifact for approved manual synchronization; this artifact is not a published old-repository Release. Do not expect a Windows portable ZIP.
 
 ## Failure Handling
 
 Inspect the failed job and logs before changing code or rerunning:
 
 ```bash
-gh run view <RUN_ID> --repo raclen/AnhePlayer --json status,conclusion,jobs,url
-gh run view <RUN_ID> --repo raclen/AnhePlayer --log-failed
+gh run view <RUN_ID> --repo raclen/AnhePlayer-Desktop --json status,conclusion,jobs,url
+gh run view <RUN_ID> --repo raclen/AnhePlayer-Desktop --log-failed
 ```
 
 Rules:
@@ -211,7 +217,7 @@ Rules:
 For a validation-only build with no Release, explicitly use:
 
 ```bash
-gh workflow run tauri-build.yml --repo raclen/AnhePlayer --ref master
+gh workflow run tauri-build.yml --repo raclen/AnhePlayer-Desktop --ref master
 ```
 
 A dispatch run creating a tag or Release is a workflow regression and must be fixed before further releases.
@@ -221,8 +227,8 @@ A dispatch run creating a tag or Release is a workflow regression and must be fi
 Verify the run, tag, Release, and assets:
 
 ```bash
-gh run view <RUN_ID> --repo raclen/AnhePlayer --json status,conclusion,url,jobs
-gh release view v<VERSION> --repo raclen/AnhePlayer \
+gh run view <RUN_ID> --repo raclen/AnhePlayer-Desktop --json status,conclusion,url,jobs
+gh release view v<VERSION> --repo raclen/AnhePlayer-Desktop \
   --json tagName,name,isDraft,isPrerelease,publishedAt,url,assets
 git fetch --tags origin v<VERSION>
 git show --no-patch --pretty=fuller v<VERSION>

@@ -9,9 +9,9 @@ import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager
 import { Github, type LucideIcon } from 'lucide-react';
 import { DiagnosticsCard } from './DiagnosticsCard';
 
-const GITHUB_REPO = 'https://github.com/raclen/AnhePlayer';
+const GITHUB_REPO = 'https://github.com/raclen/AnhePlayer-Desktop';
 const GITHUB_AUTHOR = 'https://github.com/raclen';
-const GITHUB_ISSUES = 'https://github.com/raclen/AnhePlayer/issues';
+const GITHUB_ISSUES = `${GITHUB_REPO}/issues`;
 const LICENSE_URL = `${GITHUB_REPO}/blob/master/LICENSE`;
 
 const SOCIAL_LINKS_DATA: {

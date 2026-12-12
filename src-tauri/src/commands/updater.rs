@@ -11,9 +11,10 @@ use tokio::sync::Mutex;
 
 use super::network;
 
+// 过渡版由旧库兼容清单接入，安装后只从新桌面仓库获取后续更新。
 const MANIFEST_URL: &str =
-    "https://github.com/raclen/AnhePlayer/releases/latest/download/latest.json";
-const RELEASE_PREFIX: &str = "https://github.com/raclen/AnhePlayer/releases/download/";
+    "https://github.com/raclen/AnhePlayer-Desktop/releases/latest/download/latest.json";
+const RELEASE_PREFIX: &str = "https://github.com/raclen/AnhePlayer-Desktop/releases/download/";
 /// 镜像优先（官方直连在部分网络下超时严重），末位保留官方地址作为兜底
 const MIRRORS: &[&str] = &[
     "https://ghfast.top/",

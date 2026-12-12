@@ -9,6 +9,8 @@ on:
 
 jobs:
     build-tauri:
+        # 旧库只允许手动验证构建，兼容过渡 Release 使用新库已签名产物，不重复构建。
+        if: github.event_name == 'workflow_dispatch' || github.repository == 'raclen/AnhePlayer-Desktop'
         permissions:
             contents: write
         strategy:
@@ -87,7 +89,7 @@ jobs:
               run: pnpm install --frozen-lockfile
 
             - name: Run non-UI regression tests
-              run: node --test scripts/desktop-paths.test.cjs scripts/hls-playback.test.cjs scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs scripts/radio-sources.test.cjs scripts/wma-transcode.test.cjs
+              run: node --test scripts/updater-manifest.test.mjs scripts/desktop-paths.test.cjs scripts/hls-playback.test.cjs scripts/lx-worker.test.cjs scripts/mp3-stream.test.cjs scripts/playback-recovery.test.cjs scripts/radio-sources.test.cjs scripts/wma-transcode.test.cjs
 
             - name: Verify updater signing configuration
               env:
@@ -160,7 +162,7 @@ jobs:
             - name: Verify signed updater artifacts
               # dispatch 构建不产出安装包，签名校验只对标签发版有意义
               if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-              run: node ./scripts/verify-updater-assets.mjs
+              run: node ./scripts/verify-updater-assets.mjs "$env:GITHUB_REPOSITORY"
 
             - name: Upload Windows Artifacts
               uses: actions/upload-artifact@v4
@@ -186,7 +188,7 @@ jobs:
                   if-no-files-found: error
 
     build-linux-macos:
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.repository == 'raclen/AnhePlayer-Desktop' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         permissions:
             contents: read
         uses: ./.github/workflows/tauri-desktop-preview.yml
@@ -197,7 +199,7 @@ jobs:
             updater-password: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
     publish:
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.repository == 'raclen/AnhePlayer-Desktop' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         needs: [build-tauri, build-linux-macos]
         permissions:
             contents: write
@@ -212,8 +214,14 @@ jobs:
                   path: desktop-release-assets
             - name: Install signature verifier
               run: sudo apt-get update && sudo apt-get install -y minisign
-            - name: Verify all packages and generate a single updater manifest
-              run: node scripts/build-desktop-updater-manifest.mjs desktop-release-assets "$GITHUB_REF_NAME"
+            - name: Verify packages and generate desktop and legacy updater manifests
+              run: node scripts/build-desktop-updater-manifest.mjs desktop-release-assets "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+            - name: Save legacy bridge manifest for approved manual synchronization
+              uses: actions/upload-artifact@v4
+              with:
+                  name: AnhePlayer-Legacy-Bridge-${{ github.ref_name }}
+                  path: latest-legacy.json
+                  if-no-files-found: error
             - name: Upload verified artifacts to draft and publish
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -223,4 +231,4 @@ jobs:
                   test -s "$source_archive"
                   gh release upload "$GITHUB_REF_NAME" latest.json desktop-release-assets/AnhePlayer-Preview-*/* "$source_archive" --clobber
                   node scripts/gen-release-notes.mjs
-                  gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md --draft=false
+                  gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md --draft=false --latest
