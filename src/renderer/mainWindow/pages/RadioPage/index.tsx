@@ -146,8 +146,9 @@ export default function RadioPage() {
     const volume = useRadioVolume();
     const prevVolumeRef = useRef(1);
     const sceneRef = useRef<IRadioSceneHandle>(null);
-    const searchButtonRef = useRef<HTMLButtonElement>(null);
-    const panelTriggerRef = useRef<HTMLButtonElement | null>(null);
+    const searchFieldRef = useRef<HTMLInputElement>(null);
+    const searchWrapRef = useRef<HTMLDivElement>(null);
+    const panelTriggerRef = useRef<HTMLElement | null>(null);
     const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const tuneGenerationRef = useRef(0);
     const lastTuneAtRef = useRef(0);
@@ -344,13 +345,15 @@ export default function RadioPage() {
         [categoryListOpen, navigationStations, panelOpen],
     );
 
+    // 顶部搜索框是常驻控件，openSearch 只负责「切到搜索面板并把焦点交给输入框」
     const openSearch = useCallback(() => {
         closeStationPanel();
         cancelAutoTune();
         setFavoritesOpen(false);
         setHistoryOpen(false);
-        panelTriggerRef.current = searchButtonRef.current;
+        panelTriggerRef.current = searchFieldRef.current;
         setStationPanel('search');
+        searchFieldRef.current?.focus({ preventScroll: true });
     }, [cancelAutoTune, closeStationPanel]);
 
     const openHistory = useCallback(() => {
@@ -594,6 +597,64 @@ export default function RadioPage() {
         [closeStationPanel, directoryPlatform, focusStation, tuneStation],
     );
 
+    // ── 顶部搜索框（常驻控件）──
+
+    /** 聚焦即切到搜索面板：搜索框与分类列表互斥，避免两套面板同时存在 */
+    const handleSearchFocus = useCallback(() => {
+        if (stationPanel === 'search') return;
+        openSearch();
+    }, [openSearch, stationPanel]);
+
+    const handleSearchChange = useCallback(
+        (value: string) => {
+            setSearchQuery(value);
+            if (stationPanel !== 'search') {
+                cancelAutoTune();
+                setFavoritesOpen(false);
+                setHistoryOpen(false);
+                setStationPanel('search');
+            }
+        },
+        [cancelAutoTune, stationPanel],
+    );
+
+    const clearSearch = useCallback(() => {
+        setSearchQuery('');
+        searchFieldRef.current?.focus({ preventScroll: true });
+    }, []);
+
+    const handleSearchKeyDown = useCallback(
+        (event: KeyboardEvent<HTMLInputElement>) => {
+            const nativeEvent = event.nativeEvent as { isComposing?: boolean; keyCode?: number };
+            if (nativeEvent.isComposing || nativeEvent.keyCode === 229) return;
+
+            if (event.key === 'Enter' && searchResults[0]) {
+                event.preventDefault();
+                chooseExternalStation(searchResults[0]);
+                return;
+            }
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                closeStationPanel(true);
+                searchFieldRef.current?.blur();
+            }
+        },
+        [chooseExternalStation, closeStationPanel, searchResults],
+    );
+
+    // 点击搜索框与结果面板之外的区域即收起：搜索框常驻后必须能「点别处就退出」
+    useEffect(() => {
+        if (!panelOpen || categoryListOpen) return;
+
+        const handlePointerDown = (event: globalThis.PointerEvent) => {
+            if (searchWrapRef.current?.contains(event.target as Node)) return;
+            closeStationPanel();
+        };
+        document.addEventListener('pointerdown', handlePointerDown);
+        return () => document.removeEventListener('pointerdown', handlePointerDown);
+    }, [categoryListOpen, closeStationPanel, panelOpen]);
+
     const openCategoryList = (trigger: HTMLButtonElement, changed: boolean) => {
         cancelAutoTune();
         if (changed) {
@@ -713,6 +774,97 @@ export default function RadioPage() {
                               : 'radio.tuning_ready',
               );
 
+    /**
+     * 电台结果列表：顶部常驻搜索框与「分类内搜索」共用同一份渲染，
+     * 避免两处面板各自维护一套结果标记后出现样式与状态漂移。
+     * `id` 只在浮层用法下传入，供搜索框的 aria-controls 指向。
+     */
+    const renderStationResults = (id?: string) => (
+        <div
+            id={id}
+            key={`${categoryName}:${searchQuery.trim()}`}
+            className="p-radio-explorer__search-results"
+            aria-busy={searchStatus === RequestStatus.Pending}
+        >
+            {searchNotice && (
+                <span role="status" title={searchCacheHint}>
+                    {searchNotice}
+                </span>
+            )}
+            {searchResults.map((station) => {
+                const key = stationKey(station);
+                const current = key === playingKey;
+                const failed = current && radioState === 'error';
+                const label = !current
+                    ? null
+                    : radioState === 'playing'
+                      ? t('radio.now_playing')
+                      : radioState === 'buffering'
+                        ? t('radio.tuning_buffering')
+                        : failed
+                          ? playFailureLabel
+                          : null;
+                return (
+                    <button
+                        type="button"
+                        key={key}
+                        className={`p-radio-explorer__station-option${failed ? ' is-error' : label ? ' is-active' : ''}`}
+                        aria-current={label ? true : undefined}
+                        onClick={() => chooseExternalStation(station)}
+                    >
+                        <span className="p-radio-explorer__station-option-text">
+                            <strong title={station.title}>{station.title}</strong>
+                            <span>
+                                {[
+                                    stationRegion(station),
+                                    formatLanguageName(station.radioBrowser.language),
+                                    station.album,
+                                ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                            </span>
+                        </span>
+                        {label && (
+                            <span className="p-radio-explorer__station-option-state" title={label}>
+                                {label}
+                            </span>
+                        )}
+                    </button>
+                );
+            })}
+            {loadingMoreSearch && <span role="status">{t('common.loading')}…</span>}
+            {searchStatus === RequestStatus.Done &&
+                searchResults.length === 0 &&
+                !canLoadMoreSearch && (
+                    <span role="status">
+                        {t(
+                            isDomestic && domesticCategory === 'bilingual' && !searchQuery.trim()
+                                ? 'radio.bilingual_empty'
+                                : 'radio.empty',
+                        )}
+                    </span>
+                )}
+            {searchStatus === RequestStatus.Error && (
+                <button
+                    className="p-radio-explorer__search-more"
+                    type="button"
+                    onClick={retrySearch}
+                >
+                    {t('common.retry')}
+                </button>
+            )}
+            {canLoadMoreSearch && searchStatus !== RequestStatus.Pending && (
+                <button
+                    className="p-radio-explorer__search-more"
+                    type="button"
+                    onClick={loadMoreSearch}
+                >
+                    {t('radio.search_more')}
+                </button>
+            )}
+        </div>
+    );
+
     return (
         <div className="p-radio-explorer">
             <RadioScene
@@ -755,23 +907,49 @@ export default function RadioPage() {
                     </button>
                 </div>
 
-                <div className="p-radio-explorer__top-right">
-                    <div className="p-radio-explorer__tools">
-                        <button
-                            ref={searchButtonRef}
-                            className={`p-radio-explorer__icon-btn ${stationPanel === 'search' ? 'is-active' : ''}`}
-                            type="button"
-                            title={t('radio.search_station')}
+                {/*
+                    搜索框常驻在顶栏正中：它既是入口也是输入框本身，
+                    结果列表锚定在它下方（不再是右侧弹出的浮层面板）。
+                    分类内搜索仍由底部目录栏独立唤起，两者互斥。
+                */}
+                <div className="p-radio-explorer__search-wrap" ref={searchWrapRef}>
+                    <div
+                        className={`p-radio-explorer__search-field${
+                            stationPanel === 'search' ? ' is-active' : ''
+                        }`}
+                    >
+                        <Search size={15} aria-hidden="true" />
+                        <input
+                            ref={searchFieldRef}
+                            type="text"
+                            value={searchQuery}
+                            placeholder={t('radio.search_placeholder')}
                             aria-label={t('radio.search_station')}
                             aria-controls={stationPanel === 'search' ? STATION_PANEL_ID : undefined}
                             aria-expanded={stationPanel === 'search'}
-                            onClick={() => {
-                                if (stationPanel === 'search') closeStationPanel();
-                                else openSearch();
-                            }}
-                        >
-                            <Search size={16} />
-                        </button>
+                            onFocus={handleSearchFocus}
+                            onChange={(event) => handleSearchChange(event.target.value)}
+                            onKeyDown={handleSearchKeyDown}
+                        />
+                        {searchQuery.length > 0 && (
+                            <button
+                                type="button"
+                                className="p-radio-explorer__search-clear"
+                                title={t('common.clear')}
+                                aria-label={t('common.clear')}
+                                onClick={clearSearch}
+                            >
+                                <X size={13} />
+                            </button>
+                        )}
+                    </div>
+                    {stationPanel === 'search' &&
+                        (isDomestic || searchQuery.trim().length > 0) &&
+                        renderStationResults(STATION_PANEL_ID)}
+                </div>
+
+                <div className="p-radio-explorer__top-right">
+                    <div className="p-radio-explorer__tools">
                         {!isDomestic && (
                             <div
                                 className="p-radio-explorer__view-switch"
@@ -875,16 +1053,13 @@ export default function RadioPage() {
                 </div>
             </header>
 
-            {panelOpen && (
+            {/* 分类内搜索：由底部目录栏唤起，保留自己的输入框与结果列表 */}
+            {categoryListOpen && (
                 <section
                     id={STATION_PANEL_ID}
-                    key={categoryListOpen ? `category:${categoryName}` : stationPanel}
-                    className={
-                        categoryListOpen
-                            ? 'p-radio-explorer__search-panel p-radio-explorer__search-panel--category'
-                            : 'p-radio-explorer__search-panel'
-                    }
-                    aria-label={categoryListOpen ? categoryLabel : t('radio.search_station')}
+                    key={`category:${categoryName}`}
+                    className="p-radio-explorer__search-panel p-radio-explorer__search-panel--category"
+                    aria-label={categoryLabel}
                     onKeyDown={(event) => {
                         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
                             event.preventDefault();
@@ -893,21 +1068,15 @@ export default function RadioPage() {
                         }
                     }}
                 >
-                    {categoryListOpen && (
-                        <h2 className="p-radio-explorer__category-title" title={categoryLabel}>
-                            {categoryLabel}
-                        </h2>
-                    )}
+                    <h2 className="p-radio-explorer__category-title" title={categoryLabel}>
+                        {categoryLabel}
+                    </h2>
                     <Search size={16} aria-hidden="true" />
                     <input
                         autoFocus
                         value={searchQuery}
-                        aria-label={t(
-                            categoryListOpen ? 'radio.search_category' : 'radio.search_station',
-                        )}
-                        placeholder={t(
-                            categoryListOpen ? 'radio.search_category' : 'radio.search_placeholder',
-                        )}
+                        aria-label={t('radio.search_category')}
+                        placeholder={t('radio.search_category')}
                         onChange={(event) => setSearchQuery(event.target.value)}
                         onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
                             if (
@@ -927,97 +1096,7 @@ export default function RadioPage() {
                     >
                         <X size={15} />
                     </button>
-                    {(categoryListOpen || isDomestic || searchQuery.trim()) && (
-                        <div
-                            key={`${categoryName}:${searchQuery.trim()}`}
-                            className="p-radio-explorer__search-results"
-                            aria-busy={searchStatus === RequestStatus.Pending}
-                        >
-                            {searchNotice && (
-                                <span role="status" title={searchCacheHint}>
-                                    {searchNotice}
-                                </span>
-                            )}
-                            {searchResults.map((station) => {
-                                const key = stationKey(station);
-                                const current = key === playingKey;
-                                const failed = current && radioState === 'error';
-                                const label = !current
-                                    ? null
-                                    : radioState === 'playing'
-                                      ? t('radio.now_playing')
-                                      : radioState === 'buffering'
-                                        ? t('radio.tuning_buffering')
-                                        : failed
-                                          ? playFailureLabel
-                                          : null;
-                                return (
-                                    <button
-                                        type="button"
-                                        key={key}
-                                        className={`p-radio-explorer__station-option${failed ? ' is-error' : label ? ' is-active' : ''}`}
-                                        aria-current={label ? true : undefined}
-                                        onClick={() => chooseExternalStation(station)}
-                                    >
-                                        <span className="p-radio-explorer__station-option-text">
-                                            <strong title={station.title}>{station.title}</strong>
-                                            <span>
-                                                {[
-                                                    stationRegion(station),
-                                                    formatLanguageName(
-                                                        station.radioBrowser.language,
-                                                    ),
-                                                    station.album,
-                                                ]
-                                                    .filter(Boolean)
-                                                    .join(' · ')}
-                                            </span>
-                                        </span>
-                                        {label && (
-                                            <span
-                                                className="p-radio-explorer__station-option-state"
-                                                title={label}
-                                            >
-                                                {label}
-                                            </span>
-                                        )}
-                                    </button>
-                                );
-                            })}
-                            {loadingMoreSearch && <span role="status">{t('common.loading')}…</span>}
-                            {searchStatus === RequestStatus.Done &&
-                                searchResults.length === 0 &&
-                                !canLoadMoreSearch && (
-                                    <span role="status">
-                                        {t(
-                                            isDomestic &&
-                                                domesticCategory === 'bilingual' &&
-                                                !searchQuery.trim()
-                                                ? 'radio.bilingual_empty'
-                                                : 'radio.empty',
-                                        )}
-                                    </span>
-                                )}
-                            {searchStatus === RequestStatus.Error && (
-                                <button
-                                    className="p-radio-explorer__search-more"
-                                    type="button"
-                                    onClick={retrySearch}
-                                >
-                                    {t('common.retry')}
-                                </button>
-                            )}
-                            {canLoadMoreSearch && searchStatus !== RequestStatus.Pending && (
-                                <button
-                                    className="p-radio-explorer__search-more"
-                                    type="button"
-                                    onClick={loadMoreSearch}
-                                >
-                                    {t('radio.search_more')}
-                                </button>
-                            )}
-                        </div>
-                    )}
+                    {renderStationResults()}
                 </section>
             )}
 

@@ -213,3 +213,10 @@
         }
     }
 }
+
+// ── macOS 平台差异 ──
+// 窗口左上角是系统交通灯（红黄绿），侧边栏占满整高且紧贴窗口左侧，
+// 因此顶部让出约 20px 的标题栏高度，避免品牌名与交通灯重叠。
+html[data-platform='darwin'] .l-sidebar {
+    padding-top: calc(var(--space-6) + 20px);
+}

@@ -153,6 +153,114 @@
     gap: var(--space-2);
 }
 
+// ─── 常驻搜索框（顶栏正中） ───
+//
+// 搜索框不再以浮层形式弹出，而是常驻在「退出」与右侧工具之间：
+// 外层 wrap 吃掉剩余空间并让内部居中，结果列表锚定在输入框正下方。
+
+.p-radio-explorer__search-wrap {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    align-items: center;
+    justify-content: center;
+    padding: 0 var(--space-4);
+    pointer-events: auto;
+}
+
+.p-radio-explorer__search-field {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    width: min(460px, 100%);
+    height: var(--size-control-md);
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0 var(--space-4);
+    border: 1px solid var(--color-border-default);
+    border-radius: var(--radius-pill);
+    background: var(--color-bg-player);
+    backdrop-filter: blur(var(--blur-md));
+    -webkit-backdrop-filter: blur(var(--blur-md));
+    box-shadow: var(--shadow-sm);
+    transition:
+        border-color var(--duration-fast) var(--ease-standard),
+        background var(--duration-fast) var(--ease-standard),
+        box-shadow var(--duration-fast) var(--ease-standard);
+
+    > svg {
+        color: var(--color-text-secondary);
+        transition: color var(--duration-fast) var(--ease-standard);
+    }
+
+    > input {
+        min-width: 0;
+        border: 0;
+        outline: none;
+        color: var(--color-text-primary);
+        font-size: var(--text-label-size);
+        background: transparent;
+
+        &:focus-visible {
+            box-shadow: none;
+        }
+
+        &::placeholder {
+            color: var(--color-text-placeholder);
+        }
+    }
+
+    &:hover {
+        border-color: var(--color-border-brand);
+    }
+
+    // 聚焦与「结果已展开」共用一套高亮，和右侧工具按钮的 is-active 同语言
+    &:focus-within,
+    &.is-active {
+        border-color: var(--color-border-brand);
+        background: var(--color-bg-popover);
+        box-shadow: var(--shadow-md);
+
+        > svg {
+            color: var(--color-text-brand);
+        }
+    }
+
+    @media (forced-colors: active) {
+        outline: 1px solid ButtonText;
+        outline-offset: 1px;
+    }
+}
+
+.p-radio-explorer__search-clear {
+    display: grid;
+    width: 20px;
+    height: 20px;
+    place-items: center;
+    border: 0;
+    border-radius: var(--radius-pill);
+    color: var(--color-text-secondary);
+    background: transparent;
+    cursor: pointer;
+    transition:
+        color var(--duration-fast) var(--ease-standard),
+        background var(--duration-fast) var(--ease-standard);
+
+    &:hover {
+        color: var(--color-text-primary);
+        background: var(--color-fill-subtle-hover);
+    }
+}
+
+// 结果列表宽度对齐搜索框，而不是撑满整条弹性区域
+.p-radio-explorer__search-wrap > .p-radio-explorer__search-results {
+    left: 50%;
+    right: auto;
+    width: min(460px, 100%);
+    transform: translateX(-50%);
+}
+
 .p-radio-explorer__icon-btn,
 .p-radio-explorer__saved-btn,
 .p-radio-explorer__view-switch {
@@ -1275,6 +1383,232 @@
         justify-content: center;
         padding: 0;
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// macOS 平台差异
+// ═══════════════════════════════════════════════════════════════════════
+//
+// 电台页是沉浸式页面（l-app-shell--immersive-radio 会把侧边栏 / 顶栏 / 播放栏
+// 全部隐藏），本页自绘的这条顶栏就是窗口唯一的 chrome。所以 macOS 上要做四件事：
+//
+//   1. 顶栏内容右移，避开左上角的系统交通灯（红黄绿）；
+//   2. 自绘的最小化 / 最大化 / 关闭让位给系统按钮；
+//   3. 工具按钮从 Windows 的「描边药丸 + 投影」改成 macOS 工具栏的平铺样式
+//      （无边框、无底色，只有 hover 才浮出一层极淡填充）；
+//   4. 「地球 / 流派星云」二选一改成 NSSegmentedControl 的分段控件观感。
+//
+// 所有规则都以 `html[data-platform='darwin']` 起头，Windows 侧样式一行不改。
+
+html[data-platform='darwin'] .p-radio-explorer {
+    // 与系统统一工具栏同高（52px）；左内缩 = 交通灯右边界（约 70px）+ 10px 呼吸
+    --radio-topbar-h: 52px;
+    --radio-topbar-inset: 80px;
+    // mac 工具栏按钮是 28px 高、8px 圆角，比 Windows 的 36px / 全圆角更紧凑
+    --radio-toolbar-btn-h: 28px;
+    --radio-toolbar-btn-radius: 8px;
+}
+
+html[data-platform='darwin'] .p-radio-explorer__topbar {
+    height: var(--radio-topbar-h);
+    padding: 0 var(--space-5) 0 var(--radio-topbar-inset);
+}
+
+// 系统交通灯接管窗口控制
+html[data-platform='darwin'] .p-radio-explorer__win-controls {
+    display: none;
+}
+
+// ─── 工具栏按钮：去描边、去投影、去位移 ───
+
+html[data-platform='darwin'] .p-radio-explorer__exit-btn,
+html[data-platform='darwin'] .p-radio-explorer__icon-btn,
+html[data-platform='darwin'] .p-radio-explorer__saved-btn {
+    height: var(--radio-toolbar-btn-h);
+    border: 0;
+    border-radius: var(--radio-toolbar-btn-radius);
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+    color: var(--color-text-secondary);
+    font-size: var(--text-label-size);
+    font-weight: var(--font-weight-medium);
+    transition:
+        background var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard);
+
+    &:hover {
+        border-color: transparent;
+        background: var(--color-fill-subtle-hover);
+        box-shadow: none;
+        color: var(--color-text-primary);
+        transform: none;
+    }
+
+    &:active {
+        background: var(--color-fill-neutral);
+        transform: none;
+    }
+
+    // 选中态也用填充而不是品牌色描边，避免在 mac 工具栏里过于抢眼
+    &.is-active {
+        border-color: transparent;
+        background: var(--color-fill-subtle-hover);
+        color: var(--color-text-primary);
+    }
+}
+
+html[data-platform='darwin'] .p-radio-explorer__exit-btn {
+    padding: 0 var(--space-2) 0 var(--space-1-5);
+}
+
+html[data-platform='darwin'] .p-radio-explorer__icon-btn {
+    width: var(--radio-toolbar-btn-h);
+}
+
+html[data-platform='darwin'] .p-radio-explorer__saved-btn {
+    padding: 0 var(--space-2);
+    font-size: var(--text-caption-size);
+}
+
+html[data-platform='darwin'] .p-radio-explorer__tools {
+    gap: 2px;
+}
+
+// ─── 分段控件（地球 / 流派星云） ───
+
+html[data-platform='darwin'] .p-radio-explorer__view-switch {
+    height: var(--radio-toolbar-btn-h);
+    padding: 2px;
+    border: 0;
+    border-radius: var(--radio-toolbar-btn-radius);
+    background: var(--color-fill-subtle);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: inset 0 0 0 1px var(--color-fill-neutral);
+
+    button {
+        height: calc(var(--radio-toolbar-btn-h) - 4px);
+        padding: 0 var(--space-2);
+        border-radius: calc(var(--radio-toolbar-btn-radius) - 2px);
+        color: var(--color-text-secondary);
+        font-size: var(--text-caption-size);
+        font-weight: var(--font-weight-medium);
+
+        &:hover {
+            background: transparent;
+            color: var(--color-text-primary);
+        }
+
+        // 选中段是「浮起的白色小块」，不是品牌色实心
+        &.is-active {
+            background: var(--color-bg-popover);
+            box-shadow:
+                0 1px 2px rgba(0, 0, 0, 0.22),
+                0 0 0 0.5px rgba(0, 0, 0, 0.1);
+            color: var(--color-text-primary);
+            font-weight: var(--font-weight-semibold);
+        }
+    }
+}
+
+// ─── 底部目录分类：同款平铺观感 ───
+
+html[data-platform='darwin'] .p-radio-explorer__chips > button {
+    border: 0;
+    background: var(--color-fill-subtle);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+    color: var(--color-text-secondary);
+
+    &:hover {
+        border-color: transparent;
+        background: var(--color-fill-subtle-hover);
+        box-shadow: none;
+        color: var(--color-text-primary);
+        transform: none;
+    }
+
+    // 当前分类保留品牌色实心：这是 mac 上唯一还能承接强调色的地方
+    &.is-active {
+        background: var(--color-fill-brand);
+        box-shadow: none;
+        color: var(--color-text-on-brand);
+        font-weight: var(--font-weight-semibold);
+    }
+}
+
+html[data-platform='darwin'] .p-radio-explorer__chips-arrow {
+    border: 0;
+    background: var(--color-fill-subtle);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+    color: var(--color-text-secondary);
+
+    &:hover {
+        border-color: transparent;
+        background: var(--color-fill-subtle-hover);
+        color: var(--color-text-primary);
+    }
+}
+
+html[data-platform='darwin'] .p-radio-explorer__directory-label {
+    color: var(--color-text-muted);
+}
+
+// ─── 浮层面板：贴齐新顶栏高度，圆角收到 mac 的 12px ───
+
+html[data-platform='darwin'] .p-radio-explorer__search-panel,
+html[data-platform='darwin'] .p-radio-explorer__favorites {
+    top: calc(var(--radio-topbar-h, 52px) + var(--space-2));
+    border-radius: 12px;
+}
+
+// ─── 搜索框：NSSearchField 的凹槽观感 ───
+
+html[data-platform='darwin'] .p-radio-explorer__search-field {
+    // mac 上搜索框更长更扁：28px 高、8px 圆角，靠一层内描边做出凹槽
+    width: min(560px, 100%);
+    height: var(--radio-toolbar-btn-h);
+    padding: 0 var(--space-2) 0 var(--space-3);
+    border: 0;
+    border-radius: var(--radio-toolbar-btn-radius);
+    background: var(--color-fill-subtle);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: inset 0 0 0 1px var(--color-fill-neutral);
+
+    > input {
+        font-size: var(--text-label-size);
+    }
+
+    &:hover {
+        background: var(--color-fill-subtle-hover);
+        box-shadow: inset 0 0 0 1px var(--color-fill-neutral);
+    }
+
+    // 聚焦时是系统强调色的聚焦环，而不是把整条描成品牌色
+    &:focus-within,
+    &.is-active {
+        background: var(--color-bg-popover);
+        box-shadow:
+            inset 0 0 0 1px var(--color-fill-neutral),
+            0 0 0 3px var(--color-fill-brand-muted);
+    }
+}
+
+html[data-platform='darwin'] .p-radio-explorer__search-wrap > .p-radio-explorer__search-results {
+    top: calc(100% + var(--space-1));
+    width: min(560px, 100%);
+    border-radius: 12px;
+}
+
+html[data-platform='darwin'] .p-radio-explorer__station-hud {
+    border-radius: 12px;
+    box-shadow: var(--shadow-md);
 }
 
 @media (prefers-reduced-motion: reduce) {

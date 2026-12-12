@@ -1,5 +1,26 @@
 /** 跨平台路径工具（renderer 无 node:path） */
 
+/**
+ * 宿主平台标识，统一为 Node 的取值：'win32' | 'darwin' | 'linux'。
+ * 优先取 Rust 回填的 globalContext.platform，尚未就绪时退回 UA 判断。
+ */
+export function hostPlatform(): string {
+    const platform = globalThis.globalContext?.platform as string | undefined;
+    if (platform) {
+        if (platform === 'windows') return 'win32';
+        if (platform === 'macos') return 'darwin';
+        return platform;
+    }
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    if (/Windows/i.test(ua)) return 'win32';
+    if (/Mac OS X|Macintosh/i.test(ua)) return 'darwin';
+    return 'linux';
+}
+
+export function isMacHost(): boolean {
+    return hostPlatform() === 'darwin';
+}
+
 export function isWindowsHost(): boolean {
     const platform = globalThis.globalContext?.platform as string | undefined;
     if (platform) return platform === 'win32' || platform === 'windows';

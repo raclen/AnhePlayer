@@ -332,6 +332,8 @@ class TrackPlayer {
     private nextAddress: NextAddressAttempt | null = null;
     /** 本地曲库重建后同步队列展示快照 */
     private disposeLocalLibraryListener: (() => void) | null = null;
+    /** devicechange 监听句柄：仅在配置了非默认输出设备时挂载 */
+    private deviceChangeHandler: (() => void) | null = null;
 
     // ─── 启动恢复 ───
 
@@ -430,35 +432,13 @@ class TrackPlayer {
                 this.audioController
                     .setSinkId(patch['playMusic.audioOutputDevice']?.deviceId ?? '')
                     .catch(() => {});
+                this.syncDeviceChangeListener();
             }
         });
         store.sub(musicQueueAtom, () => this.cancelNextAddress());
 
-        // 9. 监听音频输出设备断开
-        navigator.mediaDevices?.addEventListener('devicechange', async () => {
-            try {
-                const savedDevice = appConfig.getConfigByKey('playMusic.audioOutputDevice');
-                if (!savedDevice?.deviceId || savedDevice.deviceId === 'default') return;
-
-                await delay(100);
-                const devices = await navigator.mediaDevices.enumerateDevices();
-                const stillExists = devices.some(
-                    (d) => d.kind === 'audiooutput' && d.deviceId === savedDevice.deviceId,
-                );
-
-                if (!stillExists) {
-                    this.audioController.setSinkId('').catch(() => {});
-
-                    const behavior =
-                        appConfig.getConfigByKey('playMusic.whenDeviceRemoved') ?? 'play';
-                    if (behavior === 'pause') {
-                        this.pause();
-                    }
-                }
-            } catch {
-                /* enumerateDevices 失败时静默忽略 */
-            }
-        });
+        // 9. 监听音频输出设备断开（懒挂载，见 syncDeviceChangeListener）
+        this.syncDeviceChangeListener();
     }
 
     // ─── 播放控制 ───
@@ -2032,6 +2012,58 @@ class TrackPlayer {
     private getQualityFallbackOrder(): 'higher' | 'lower' {
         const config = appConfig.getConfigByKey('playMusic.whenQualityMissing');
         return config === 'higher' ? 'higher' : 'lower';
+    }
+
+    /**
+     * 按当前配置决定是否挂载 devicechange 监听。
+     *
+     * 只要触碰 navigator.mediaDevices（含仅注册 devicechange），Chromium 就会拉起
+     * 常驻的 VideoCaptureService 进程并持有额外内存（PROJECT_RULES 1.4，实测约 8.5MB）。
+     * 播放器只在用户确实选了非默认输出设备时才需要感知设备断开，因此改为懒挂载；
+     * 未配置设备时原本的监听也会在内部直接 return，行为完全等价。
+     */
+    private syncDeviceChangeListener(): void {
+        const deviceId = appConfig.getConfigByKey('playMusic.audioOutputDevice')?.deviceId;
+        const shouldListen = !!deviceId && deviceId !== 'default';
+
+        if (shouldListen && !this.deviceChangeHandler) {
+            const handler: () => void = () => {
+                void this.handleDeviceChange();
+            };
+            this.deviceChangeHandler = handler;
+            navigator.mediaDevices?.addEventListener('devicechange', handler);
+            return;
+        }
+
+        if (!shouldListen && this.deviceChangeHandler) {
+            navigator.mediaDevices?.removeEventListener('devicechange', this.deviceChangeHandler);
+            this.deviceChangeHandler = null;
+        }
+    }
+
+    /** 已配置的输出设备被拔出时，按设置回落默认设备或暂停 */
+    private async handleDeviceChange(): Promise<void> {
+        try {
+            const savedDevice = appConfig.getConfigByKey('playMusic.audioOutputDevice');
+            if (!savedDevice?.deviceId || savedDevice.deviceId === 'default') return;
+
+            await delay(100);
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const stillExists = devices.some(
+                (d) => d.kind === 'audiooutput' && d.deviceId === savedDevice.deviceId,
+            );
+
+            if (!stillExists) {
+                this.audioController.setSinkId('').catch(() => {});
+
+                const behavior = appConfig.getConfigByKey('playMusic.whenDeviceRemoved') ?? 'play';
+                if (behavior === 'pause') {
+                    this.pause();
+                }
+            }
+        } catch {
+            /* enumerateDevices 失败时静默忽略 */
+        }
     }
 }
 

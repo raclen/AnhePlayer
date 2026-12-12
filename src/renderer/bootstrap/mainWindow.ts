@@ -30,6 +30,7 @@ import { setupDesktopLyricController } from '@renderer/mainWindow/core/desktopLy
 import { setupTrayPlayback } from '@renderer/mainWindow/core/trayPlayback';
 import { setupWindowChrome } from '@renderer/mainWindow/core/windowChrome';
 import { syncKV } from '@renderer/common/kvStore';
+import { setupAppearance } from '@renderer/common/appearance';
 import { logPlayback } from '@renderer/mainWindow/core/trackPlayer/diagnostics';
 
 // TODO(v1.1.0): Remove this function and its call in bootstrapMainWindow
@@ -54,6 +55,9 @@ export default async function bootstrapMainWindow(): Promise<void> {
 
     // Phase 1: appConfig 必须最先初始化
     await appConfig.setup();
+
+    // Phase 1.2: 外观降级开关（减少模糊），越早应用越好，避免首帧闪一次模糊
+    setupAppearance({ appConfig });
 
     // Phase 1.5: 旧版 localStorage key 迁移（同步，须在 trackPlayer.setup 之前）
     // TODO(v1.1.0): Remove this call

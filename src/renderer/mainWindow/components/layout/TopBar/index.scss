@@ -120,6 +120,11 @@
         z-index: 1;
     }
 
+    // macOS 使用系统交通灯（左上角红黄绿），自绘的最小化/最大化/关闭按钮让位
+    html[data-platform='darwin'] &__window-controls {
+        display: none;
+    }
+
     &__win-btn {
         width: 46px;
         height: 32px;

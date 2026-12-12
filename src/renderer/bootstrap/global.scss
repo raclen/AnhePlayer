@@ -455,6 +455,26 @@ html.is-maximized body[data-window='main'] {
     --window-radius: 0px;
 }
 
+// ── macOS 平台差异 ──
+// 主窗口在 macOS 走系统标题栏（tauri.macos.conf.json：titleBarStyle=Overlay），
+// 交通灯由系统绘制，但窗口本身仍是 transparent，圆角继续由 .l-app-shell 自绘。
+// 半径取 10px 对齐 macOS Big Sur 之后的系统窗口圆角（Windows 11 用 12px），
+// 两端各按自己的系统观感走。最大化 / 全屏时交给下面的 is-maximized 规则归零，
+// 所以这里必须带 :not(.is-maximized)，否则同特异性下会把归零覆盖掉。
+html[data-platform='darwin']:not(.is-maximized) body[data-window='main'] {
+    --window-radius: 10px;
+}
+
+// 字体栈：两端的系统字体并不相同。Windows 下 system-ui 落到 Segoe UI，
+// macOS 下应显式点名 SF Pro，中文才是苹方 —— 只写 system-ui 时，
+// 部分 WebKit 版本会先命中 Helvetica 再回退，中英文混排的字重对不齐。
+// 拉丁优先 SF Pro / Helvetica Neue，CJK 交给苹方与冬青黑，与系统原生界面一致。
+html[data-platform='darwin'] {
+    --font-family:
+        -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'PingFang SC',
+        'Hiragino Sans GB', sans-serif;
+}
+
 // 3.4 排版元素重置
 h1,
 h2,
@@ -616,6 +636,33 @@ dialog {
 
 ::-webkit-scrollbar-corner {
     background: transparent;
+}
+
+// 4.3.1 macOS 覆盖式滚动条
+// 系统在「滚动时显示」模式下是半透明细条、静止即淡出；Windows 的常驻 6px 滑轨
+// 在 macOS 上会显得很重，这里改成 8px 覆盖式滑块，静止时透明、指针进入才显形。
+html[data-platform='darwin'] {
+    ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+    }
+
+    ::-webkit-scrollbar-thumb {
+        // 2px 透明边框 + padding-box 裁切，让滑块视觉宽度约 4px
+        background-color: transparent;
+        background-clip: padding-box;
+        border: 2px solid transparent;
+        border-radius: var(--radius-pill);
+        transition: background-color var(--duration-fast) var(--ease-standard);
+    }
+
+    :hover::-webkit-scrollbar-thumb {
+        background-color: var(--color-fill-neutral);
+    }
+
+    :hover::-webkit-scrollbar-thumb:hover {
+        background-color: var(--color-fill-neutral-hover);
+    }
 }
 
 // 4.4 平滑滚动（仅对非 reduced-motion 用户）

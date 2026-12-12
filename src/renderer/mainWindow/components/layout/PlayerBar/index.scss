@@ -32,14 +32,18 @@
         padding: 0 var(--space-4);
         gap: var(--space-4);
 
-        // 背景 + 模糊放到伪元素，避免 backdrop-filter 创建层叠上下文
-        // 从而使气泡面板可以凭 z-index 盖过进度条
+        // 背景放到伪元素：气泡面板需要凭 z-index 盖过进度条。
+        //
+        // 这里不叠 backdrop-filter：各主题的 --color-bg-player 不透明度为 0.88~0.95，
+        // 模糊在视觉上几乎不可见，却会让这条横跨窗口的常驻层一直持有 GPU 合成层与
+        // 背景纹理（PROJECT_RULES 1.3 实测 GPU 进程约省 30MB）。改为「不透明底色 +
+        // 主题色叠加」，观感等效且不透视，也不再创建合成层。
         &::before {
             content: '';
             position: absolute;
             inset: 0;
-            background-color: var(--color-bg-player);
-            backdrop-filter: blur(var(--blur-xl));
+            background-color: var(--color-bg-base);
+            background-image: linear-gradient(var(--color-bg-player), var(--color-bg-player));
             z-index: -1;
         }
     }

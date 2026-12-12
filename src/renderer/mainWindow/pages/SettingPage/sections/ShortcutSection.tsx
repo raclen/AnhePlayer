@@ -6,6 +6,7 @@ import { SettingRow } from '../components/SettingRow';
 import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import appConfig from '@infra/appConfig/renderer';
+import { isMacHost } from '@infra/tauriBridge/bridges/data/pathUtils';
 import type { ShortCutAction, IShortCutBinding, IShortCutMap } from '@appTypes/infra/shortCut';
 
 type ShortcutScope = 'local';
@@ -54,12 +55,30 @@ const KEY_DISPLAY_MAP: Record<string, string> = {
     Tab: 'Tab',
 };
 
+/**
+ * macOS 修饰键符号。
+ * 与 Windows 不同，⌘ 和 ⌃ 是两个不同修饰键，不能都折叠成 CmdOrCtrl；
+ * 组合键按系统惯例用符号直连（⌘⇧P），不加 `+`。
+ */
+const MAC_MODIFIER_SYMBOL: Record<string, string> = {
+    CmdOrCtrl: '⌘',
+    Meta: '⌘',
+    Control: '⌃',
+    Alt: '⌥',
+    Shift: '⇧',
+};
+
+/** 参与「是否只有修饰键」判断的键名 */
+const MODIFIER_KEYS = ['CmdOrCtrl', 'Control', 'Meta', 'Alt', 'Shift'];
+
+const IS_MAC = isMacHost();
+
 function formatKeyDisplay(accelerator: string): string {
     if (!accelerator) return '';
-    return accelerator
+    const parts = accelerator
         .split('+')
-        .map((k) => KEY_DISPLAY_MAP[k] ?? k)
-        .join(' + ');
+        .map((k) => (IS_MAC ? MAC_MODIFIER_SYMBOL[k] : undefined) ?? KEY_DISPLAY_MAP[k] ?? k);
+    return IS_MAC ? parts.join('') : parts.join(' + ');
 }
 
 /**
@@ -110,7 +129,13 @@ export function ShortcutSection() {
             }
 
             const keys: string[] = [];
-            if (event.ctrlKey || event.metaKey) keys.push('CmdOrCtrl');
+            if (IS_MAC) {
+                // macOS：⌘ 与 ⌃ 是两个不同修饰键，分别记录
+                if (event.metaKey) keys.push('CmdOrCtrl');
+                if (event.ctrlKey) keys.push('Control');
+            } else if (event.ctrlKey || event.metaKey) {
+                keys.push('CmdOrCtrl');
+            }
             if (event.altKey) keys.push('Alt');
             if (event.shiftKey) keys.push('Shift');
 
@@ -122,7 +147,7 @@ export function ShortcutSection() {
 
             if (keys.length === 0) return;
 
-            const hasNonModifier = keys.some((k) => !['CmdOrCtrl', 'Alt', 'Shift'].includes(k));
+            const hasNonModifier = keys.some((k) => !MODIFIER_KEYS.includes(k));
             if (!hasNonModifier) return;
 
             const currentMap =
