@@ -731,3 +731,19 @@
         transform: rotate(1turn);
     }
 }
+
+// ── macOS 平台差异 ──
+// 详情页是 position: fixed; inset: 0 的整窗浮层，会盖住侧边栏与顶栏，
+// 但系统交通灯由窗口层绘制、始终在最上层：12px 圆点落在 x=18..70、y=20..32。
+//
+// 默认头部 padding 是 24px 40px、关闭按钮 40×40，即按钮占 x=40..80、y=24..64，
+// 左上角会被红黄绿压住。mac 侧改成与 RadioPage 顶栏一致的系统统一工具栏：
+// 整条 52px 高、按钮垂直居中（y=6..46，中心 26 与交通灯中心对齐）、
+// 左内缩让开交通灯从 x=80 起排。这样按钮既不被遮挡，也仍落在
+// 全站统一的 40px 左栅格附近，不会像单纯右移那样浮在内容之外。
+// Windows 侧不加此规则，保持原内边距。
+html[data-platform='darwin'] .l-fullscreen-player__header {
+    // 兜底值同 global.scss 的 token 定义处：token 与使用分属不同 CSS chunk
+    height: var(--titlebar-height, 52px);
+    padding: 0 var(--space-5) 0 var(--titlebar-inset, 80px);
+}

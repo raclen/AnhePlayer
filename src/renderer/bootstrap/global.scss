@@ -473,6 +473,14 @@ html[data-platform='darwin'] {
     --font-family:
         -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'PingFang SC',
         'Hiragino Sans GB', sans-serif;
+
+    // ── 统一工具栏尺寸 ──
+    // macOS 窗口顶部是一条 52px 高的统一工具栏：交通灯 12px 圆点，
+    // 垂直居中落在 y=20..32，控件从交通灯右边界（约 x=70）往右 80px 起排，
+    // 与系统原生工具栏的视觉节奏一致。铺满整个窗口的浮层（全屏播放详情页）
+    // 自己在左上角放按钮时，直接复用这两个 token，不要另起一套数值。
+    --titlebar-height: 52px;
+    --titlebar-inset: 80px;
 }
 
 // 3.4 排版元素重置
